@@ -5822,7 +5822,7 @@ const make = Effect.gen(function* () {
           reason: "invalid-package",
         });
       }
-      const nextInstallation = yield* syncLock.withPermits(1)(
+      const { nextInstallation, target } = yield* syncLock.withPermits(1)(
         Effect.gen(function* () {
           const definition = yield* syncStore.getDefinition(input.skillId);
           const installation = yield* syncStore.getInstallation(input.skillId);
@@ -5839,9 +5839,6 @@ const make = Effect.gen(function* () {
               operation: "cli-export",
               reason: "target-disabled",
             });
-          }
-          if (yield* host.busy) {
-            return yield* new SkillManagerError({ operation: "cli-export", reason: "busy" });
           }
           const existingExport = installation.cliExports.find(
             (entry) => entry.targetId === target.id || entry.directory === target.directory,
@@ -5951,12 +5948,12 @@ const make = Effect.gen(function* () {
             cliExports: [...remaining, nextExport],
           });
           yield* syncStore.saveInstallation(nextInstallation);
-          yield* host.refresh([target]);
           yield* SubscriptionRef.update(revision, (n) => n + 1);
           yield* bumpSyncedRevision;
-          return nextInstallation;
+          return { nextInstallation, target };
         }),
       );
+      yield* host.refresh([target]);
       yield* refreshDiscovery;
       return nextInstallation;
     },

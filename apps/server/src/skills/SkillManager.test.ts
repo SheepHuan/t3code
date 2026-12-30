@@ -3679,7 +3679,7 @@ if (selected === "*" || !selected) {
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(1_700_000_000_000);
-        const { fs, stateDir, source, target, manager, busy } = yield* harness;
+        const { fs, stateDir, source, target, manager, busy, refreshed } = yield* harness;
         yield* manager.mutate({
           type: "install",
           sourceId: "local",
@@ -3697,20 +3697,15 @@ if (selected === "*" || !selected) {
         yield* fs.makeDirectory(`${target}/review`, { recursive: true });
         yield* fs.writeFileString(`${target}/review/legacy.txt`, "pre-existing");
 
-        // Explicit external CLI export still honors targeted host.busy protection.
+        // Explicit external CLI export writes atomically without blocking on host.busy.
+        yield* Ref.set(refreshed, []);
         yield* Ref.set(busy, true);
-        const busyResult = yield* manager
-          .setCliExport({ skillId: def.id, targetId: "fixture", enabled: true })
-          .pipe(Effect.result);
-        expect(busyResult._tag).toBe("Failure");
-        if (busyResult._tag === "Failure") expect(busyResult.failure.reason).toBe("busy");
-        yield* Ref.set(busy, false);
-
         const exported = yield* manager.setCliExport({
           skillId: def.id,
           targetId: "fixture",
           enabled: true,
         });
+        expect((yield* Ref.get(refreshed)).map((entry) => entry.id)).toContain("fixture");
         expect(exported.cliExports).toHaveLength(1);
         expect(exported.cliExports[0]).toMatchObject({
           targetId: "fixture",
@@ -3730,6 +3725,34 @@ if (selected === "*" || !selected) {
             `${stateDir}/skills/backups/cli-exports/${def.id}/${backupEntries[0]}/legacy.txt`,
           ),
         ).toBe("pre-existing");
+
+        // Disabling and re-enabling CLI export also succeed while agents are active.
+        const disabledWhileBusy = yield* manager.setCliExport({
+          skillId: def.id,
+          targetId: "fixture",
+          enabled: false,
+        });
+        expect(disabledWhileBusy.cliExports[0]).toMatchObject({
+          targetId: "fixture",
+          entryName: "review",
+          exportedDigest: null,
+          status: "disabled",
+        });
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+
+        const reexportedWhileBusy = yield* manager.setCliExport({
+          skillId: def.id,
+          targetId: "fixture",
+          enabled: true,
+        });
+        expect(reexportedWhileBusy.cliExports[0]).toMatchObject({
+          targetId: "fixture",
+          entryName: "review",
+          exportedDigest: v1Digest,
+          status: "exported",
+        });
+        expect((yield* fs.lstat(`${target}/review`)).type).toBe("Directory");
+        yield* Ref.set(busy, false);
 
         // Editing the external copy detects local-modified while immutable versions/ remains pristine.
         yield* fs.writeFileString(`${target}/review/script.sh`, "user-local-edit");
