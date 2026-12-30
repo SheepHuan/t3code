@@ -16,11 +16,7 @@ import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettled } from "./olderSettledThreads.ts";
-import {
-  isMultiRootProject,
-  resolveRepositoryDisplayName,
-  SCRATCH_PROJECT_TITLE,
-} from "./projectGrouping.ts";
+import { resolveRepositoryDisplayName, SCRATCH_PROJECT_TITLE } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { type MergedTagRegistry, resolveActiveCanonicalTagIds } from "./tags.ts";
 import { resolveThreadActivityTimestamp, toSortableTimestamp } from "./threadSort.ts";
@@ -453,7 +449,10 @@ export function resolveInitialPickerEnvironmentScope(input: {
   return "all";
 }
 
-export { isMultiRootProject };
+/** Returns true for any multi-root project, including manually named combinations. */
+export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig">): boolean {
+  return project.workspaceConfig !== undefined && project.workspaceConfig.roots.length >= 2;
+}
 
 export type ThreadRepositoryPathInput = {
   readonly environmentId: EnvironmentId;

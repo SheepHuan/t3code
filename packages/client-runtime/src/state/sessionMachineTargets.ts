@@ -17,12 +17,11 @@ import {
 import type { EnvironmentProject } from "./models.ts";
 import {
   findSameRepositoryFolderProject,
-  isMultiRootProject,
   isPickableProjectMember,
   isRepositoryRootProject,
 } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
-import { isScratchLikeProject } from "./repositoryScopePicker.ts";
+import { isMultiRootProject, isScratchLikeProject } from "./repositoryScopePicker.ts";
 
 export interface RequiredSessionRepository {
   readonly repositoryKey: string;
