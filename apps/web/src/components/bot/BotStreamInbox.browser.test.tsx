@@ -1011,7 +1011,7 @@ it("localizes the continue_thread toast instead of showing the server message", 
   expect(toast.description).toBe("The issue was sent to the existing thread.");
 });
 
-it("renders a collapsed inline pill switcher that expands on click or hover and hides when single", async () => {
+it("renders a popup machine switcher that opens on click, shows status, and hides when single", async () => {
   const onSelect = vi.fn();
   const envA = EnvironmentId.make("env:a");
   const envB = EnvironmentId.make("env:b");
@@ -1060,166 +1060,111 @@ it("renders a collapsed inline pill switcher that expands on click or hover and 
         activeEnvironmentId={envA}
         onSelectEnvironment={onSelect}
       />
-      <button type="button" data-testid="outside-hover-target">
-        Outside
-      </button>
     </div>,
     { router: false },
   );
 
-  const switcher = page.getByTestId("bot-environment-switcher");
   const trigger = page.getByRole("button", {
     name: "Switch Bot machine, GM5pro, 2 pending elsewhere",
   });
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
   await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
   expect(laneDot(trigger.element())).toContain("bg-info");
 
-  // Click expands sibling machines horizontally on the same row.
+  // Hovering the collapsed trigger reveals the active machine status tooltip.
+  await userEvent.hover(trigger);
+  await expect.element(page.getByText("Connected · Running")).toBeVisible();
+
+  // Click opens the popup menu with every machine and its status metadata.
   await userEvent.click(trigger);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
-  const macMiniBtn = page.getByRole("button", { name: "MacMini, 2 pending" });
-  const cloudVpsBtn = page.getByRole("button", { name: "Cloud-VPS" });
-  await expect.element(macMiniBtn).toBeVisible();
-  expect(laneDot(macMiniBtn.element())).toContain("bg-warning");
-  expect(laneDot(cloudVpsBtn.element())).toBe("");
-  const switcherPanel = switcher.element().querySelector<HTMLElement>('[role="group"]')!;
-  await expect
-    .poll(
-      () =>
-        cloudVpsBtn.element().getBoundingClientRect().right <=
-        switcherPanel.getBoundingClientRect().right + 1,
-    )
-    .toBe(true);
-  await userEvent.hover(cloudVpsBtn);
-  await expect.element(page.getByText("Connected · Idle")).toBeVisible();
+  const gm5Option = page.getByRole("menuitemradio", { name: "GM5pro" });
+  const macMiniOption = page.getByRole("menuitemradio", { name: "MacMini, 2 pending" });
+  const cloudVpsOption = page.getByRole("menuitemradio", { name: "Cloud-VPS" });
+  await expect.element(gm5Option).toHaveAttribute("aria-checked", "true");
+  await expect.element(macMiniOption).toBeVisible();
+  expect(laneDot(macMiniOption.element())).toContain("bg-warning");
+  expect(laneDot(cloudVpsOption.element())).toBe("");
 
-  // Escape collapses and returns focus to the active machine pill.
+  // Escape dismisses the popup menu cleanly.
   await userEvent.keyboard("{Escape}");
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
-  await expect.element(trigger).toHaveFocus();
+  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
 
-  // ArrowRight expands and moves keyboard focus across sibling machines; Enter selects.
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
-  await expect.element(macMiniBtn).toHaveFocus();
-  await userEvent.keyboard("{End}");
-  await expect.element(page.getByRole("button", { name: "Cloud-VPS" })).toHaveFocus();
-  await userEvent.keyboard("{Home}");
-  await expect.element(trigger).toHaveFocus();
-  await userEvent.keyboard("{ArrowRight}{Enter}");
-  expect(onSelect).toHaveBeenCalledWith(envB);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
-
-  // Mouse hover opens the horizontal strip after the short hover delay; clicking the active pill
-  // while hover-open pins it open instead of collapsing under the cursor.
-  const outside = page.getByTestId("outside-hover-target");
-  await userEvent.hover(outside);
-  await userEvent.hover(trigger);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
+  // Re-open and select a sibling machine.
   await userEvent.click(trigger);
-  await userEvent.hover(outside);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
-
-  // Clicking outside dismisses the pinned switcher.
-  await userEvent.click(outside);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
-
-  // Mouse hover leave without pinning collapses cleanly.
-  await userEvent.hover(trigger);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
-  await userEvent.hover(outside);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
+  await userEvent.click(macMiniOption);
+  expect(onSelect).toHaveBeenCalledWith(envB);
+  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
   void screen;
 });
 
-it("keeps the inline switcher readable beside header controls in a narrow header and supports RTL", async () => {
+it("supports All machines option in brief mode and round-trips selection", async () => {
   const onSelect = vi.fn();
-  const fiveItems = [
+  const envA = EnvironmentId.make("env:1");
+  const envB = EnvironmentId.make("env:2");
+  const items = [
     {
-      environmentId: EnvironmentId.make("env:1"),
+      environmentId: envA,
       label: "GM5pro",
       status: { tone: "working" as const, pendingCount: 0 },
     },
     {
-      environmentId: EnvironmentId.make("env:2"),
+      environmentId: envB,
       label: "MacMini",
       status: { tone: "attention" as const, pendingCount: 2 },
     },
-    {
-      environmentId: EnvironmentId.make("env:3"),
-      label: "Cloud-VPS",
-      status: { tone: "danger" as const, pendingCount: 1 },
-    },
-    {
-      environmentId: EnvironmentId.make("env:4"),
-      label: "Build-Box",
-      status: { tone: "idle" as const, pendingCount: 0 },
-    },
-    {
-      environmentId: EnvironmentId.make("env:5"),
-      label: "Lab-Node",
-      status: { tone: "idle" as const, pendingCount: 0 },
-    },
   ];
 
-  const onSiblingClick = vi.fn();
-  await using narrowScreen = await render(
-    <div
-      className="@container/chat-header flex items-center gap-2 overflow-hidden"
-      style={{ width: 420 }}
-    >
+  {
+    await using allScreen = await render(
+      <div className="@container/chat-header flex items-center gap-2" style={{ width: 420 }}>
+        <BotEnvironmentSwitcher
+          allowAll
+          items={items}
+          activeEnvironmentId={null}
+          onSelectEnvironment={onSelect}
+        />
+      </div>,
+      { router: false },
+    );
+
+    const allTrigger = page.getByRole("button", {
+      name: "Switch Bot machine, All machines",
+    });
+    await expect.element(allTrigger).toBeVisible();
+    expect(allTrigger.element().textContent).toContain("All machines");
+    expect(allTrigger.element().textContent).toContain("2");
+    expect(laneDot(allTrigger.element())).toContain("bg-warning");
+
+    await userEvent.click(allTrigger);
+    const allOption = page.getByRole("menuitemradio", { name: "All machines" });
+    const gm5Option = page.getByRole("menuitemradio", { name: "GM5pro" });
+    await expect.element(allOption).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(gm5Option);
+    expect(onSelect).toHaveBeenCalledWith(envA);
+    await expect.element(allTrigger).toHaveAttribute("aria-expanded", "false");
+    void allScreen;
+  }
+
+  // Switching back from a specific machine to All machines passes null.
+  await using singleSelectedScreen = await render(
+    <div className="@container/chat-header flex items-center gap-2" style={{ width: 420 }}>
       <BotEnvironmentSwitcher
-        items={fiveItems}
-        activeEnvironmentId={fiveItems[0]!.environmentId}
-        onSelectEnvironment={onSelect}
-      />
-      <button type="button" onClick={onSiblingClick}>
-        Brief
-      </button>
-    </div>,
-    { router: false },
-  );
-
-  const switcher = page.getByTestId("bot-environment-switcher");
-  const trigger = page.getByRole("button", {
-    name: "Switch Bot machine, GM5pro, 3 pending and error elsewhere",
-  });
-  await userEvent.click(trigger);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "true");
-
-  // Clicking a sibling header button while expanded delivers its click and collapses the switcher.
-  await userEvent.click(page.getByRole("button", { name: "Brief" }));
-  expect(onSiblingClick).toHaveBeenCalledTimes(1);
-  await expect.element(switcher).toHaveAttribute("data-expanded", "false");
-
-  // Re-expand and pick a sibling machine from the scrollable strip.
-  await userEvent.click(trigger);
-  const cloudVps = page.getByRole("button", { name: "Cloud-VPS, 1 pending, error" });
-  await expect.element(cloudVps).toBeVisible();
-  await userEvent.click(cloudVps);
-  expect(onSelect).toHaveBeenCalledWith(fiveItems[2]!.environmentId);
-  void narrowScreen;
-
-  // RTL uses ArrowLeft to expand and navigate forward.
-  await using rtlScreen = await render(
-    <div dir="rtl" className="@container/chat-header" style={{ width: 640 }}>
-      <BotEnvironmentSwitcher
-        items={fiveItems.slice(0, 2)}
-        activeEnvironmentId={fiveItems[0]!.environmentId}
+        allowAll
+        items={items}
+        activeEnvironmentId={envA}
         onSelectEnvironment={onSelect}
       />
     </div>,
     { router: false },
   );
-  const rtlTrigger = page.getByRole("button", {
+  const scopedTrigger = page.getByRole("button", {
     name: "Switch Bot machine, GM5pro, 2 pending elsewhere",
   });
-  (rtlTrigger.element() as HTMLButtonElement).focus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(page.getByRole("button", { name: "MacMini, 2 pending" })).toHaveFocus();
-  void rtlScreen;
+  await userEvent.click(scopedTrigger);
+  await userEvent.click(page.getByRole("menuitemradio", { name: "All machines" }));
+  expect(onSelect).toHaveBeenLastCalledWith(null);
+  await expect.element(scopedTrigger).toHaveAttribute("aria-expanded", "false");
+  void singleSelectedScreen;
 });
 
 it("announces danger elsewhere on the collapsed switcher when no pending items exist", async () => {
@@ -1254,10 +1199,9 @@ it("announces danger elsewhere on the collapsed switcher when no pending items e
   // Active idle machine renders no leading dot; only the collapsed danger-elsewhere dot appears.
   expect(laneDot(trigger.element())).toContain("bg-destructive");
   await userEvent.click(trigger);
-  expect(laneDot(trigger.element())).toBe("");
-  const macMiniBtn = page.getByRole("button", { name: "MacMini, error" });
-  expect(laneDot(macMiniBtn.element())).toContain("bg-destructive");
-  await userEvent.click(macMiniBtn);
+  const macMiniOption = page.getByRole("menuitemradio", { name: "MacMini, error" });
+  expect(laneDot(macMiniOption.element())).toContain("bg-destructive");
+  await userEvent.click(macMiniOption);
   expect(onSelect).toHaveBeenCalledWith(items[1]!.environmentId);
   void dangerScreen;
 });
