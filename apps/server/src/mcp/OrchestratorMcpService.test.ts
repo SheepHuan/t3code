@@ -7003,6 +7003,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             assert.equal(localCommands.length, 1);
 
             remoteFailureMode = "succeed";
+            const catalogCallsBeforeProfile = catalogCalls.length;
             const profileRes = yield* service.delegateTask(scope, {
               task: "Check design",
               profile: "astra-review",
@@ -7014,6 +7015,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               (remoteCalls.at(-1)?.target as { environmentId?: EnvironmentId })?.environmentId,
               gm3EnvId,
             );
+            assert.equal(catalogCalls.length, catalogCallsBeforeProfile);
           }).pipe(
             Effect.provide(
               layerOrchestratorMcp({
@@ -7575,6 +7577,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             });
             assert.equal(fellBack.providerInstanceId, claudeInstanceId);
             assert.equal(expiredRemoteAttempts, 1);
+            assert.equal(capCatalogCalls.length, 0);
             const dispatched = expiredLocalCommands[0] as {
               readonly projectId?: ProjectId;
               readonly modelSelection: { readonly options?: ReadonlyArray<unknown> };
