@@ -373,7 +373,17 @@ describe("layer", () => {
         yield* TestClock.adjust("1 second");
         expect(reports.map((report) => report.environmentId)).toEqual([envA]);
 
+        // Unrelated scope changes past the 15s renewal skip window still skip unchanged envs
+        // until the 75s periodic renewal fires.
+        reports.length = 0;
+        yield* TestClock.adjust("25 seconds");
         yield* release;
+        yield* TestClock.adjust("1 second");
+        expect(reports.map((report) => report.environmentId)).toEqual([envA]);
+
+        reports.length = 0;
+        yield* TestClock.adjust("50 seconds");
+        expect(reports.map((report) => report.environmentId)).toEqual([envA, envB]);
       }),
   );
 

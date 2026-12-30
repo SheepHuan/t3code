@@ -60,6 +60,7 @@ interface ReportAttempt extends ReportStateKey {
 interface PendingGenerationLookup {
   readonly entry: unknown;
   isRetry: boolean;
+  isRenewal: boolean;
   fiber: Fiber.Fiber<void, never> | undefined;
   cancelled: boolean;
 }
@@ -243,7 +244,12 @@ export const layer = Layer.effectDiscard(
     const clock = yield* Clock.Clock;
     const layerScope = yield* Effect.scope;
     const reportRequests = yield* Queue.sliding<void>(1);
+    let renewalPending = false;
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    const requestRenewal = () => {
+      renewalPending = true;
+      requestReport();
+    };
     const lastSentByEnvironment = new Map<EnvironmentId, LastSentReport>();
     const inFlightByEnvironment = new Map<EnvironmentId, ReportAttempt>();
     const latestAttemptByEnvironment = new Map<EnvironmentId, ReportAttempt>();
@@ -450,14 +456,18 @@ export const layer = Layer.effectDiscard(
     })(function* (
       environmentId: EnvironmentId,
       entry: unknown,
-      reportOptions?: { readonly isRetry?: boolean },
+      reportOptions?: { readonly isRetry?: boolean; readonly isRenewal?: boolean },
     ): Effect.fn.Return<void> {
       const isRetry = reportOptions?.isRetry === true;
+      const isRenewal = reportOptions?.isRenewal === true;
       const existingLookup = lookupInFlightByEnvironment.get(environmentId);
       if (existingLookup !== undefined) {
         if (existingLookup.entry === entry) {
           if (!isRetry) {
             existingLookup.isRetry = false;
+          }
+          if (isRenewal) {
+            existingLookup.isRenewal = true;
           }
           return;
         }
@@ -466,6 +476,7 @@ export const layer = Layer.effectDiscard(
       const lookupRecord: PendingGenerationLookup = {
         entry,
         isRetry,
+        isRenewal,
         fiber: undefined,
         cancelled: false,
       };
@@ -501,6 +512,7 @@ export const layer = Layer.effectDiscard(
           return;
         }
         const attemptIsRetry = lookupRecord.isRetry;
+        const attemptIsRenewal = lookupRecord.isRenewal;
         const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
         const observedAtMs = yield* Clock.currentTimeMillis;
         const observedAtNanos = yield* Clock.monotonicTimeNanos;
@@ -518,8 +530,9 @@ export const layer = Layer.effectDiscard(
           previous.fingerprint === fingerprint;
         if (
           unchanged &&
-          observedAtNanos >= previous.sentAtNanos &&
-          observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS
+          (!attemptIsRenewal ||
+            (observedAtNanos >= previous.sentAtNanos &&
+              observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
         ) {
           return;
         }
@@ -605,16 +618,18 @@ export const layer = Layer.effectDiscard(
       }
     });
 
-    const report = Effect.gen(function* () {
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      const enabledEntries = [...entries.entries()].filter(([, entry]) => entry.enabled);
-      const enabledIds = new Set(enabledEntries.map(([environmentId]) => environmentId));
-      pruneDisabledEnvironments(enabledIds);
-      if (enabledEntries.length === 0) return;
-      for (const [environmentId, entry] of enabledEntries) {
-        yield* forkEnvironmentReport(environmentId, entry);
-      }
-    }).pipe(Effect.withSpan("web.backgroundActivity.report", { attributes: routineSpan }));
+    const report = Effect.fn("web.backgroundActivity.report", { attributes: routineSpan })(
+      function* (isRenewal: boolean) {
+        const entries = yield* SubscriptionRef.get(registry.entries);
+        const enabledEntries = [...entries.entries()].filter(([, entry]) => entry.enabled);
+        const enabledIds = new Set(enabledEntries.map(([environmentId]) => environmentId));
+        pruneDisabledEnvironments(enabledIds);
+        if (enabledEntries.length === 0) return;
+        for (const [environmentId, entry] of enabledEntries) {
+          yield* forkEnvironmentReport(environmentId, entry, { isRenewal });
+        }
+      },
+    );
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -656,10 +671,14 @@ export const layer = Layer.effectDiscard(
     );
     yield* Stream.fromQueue(reportRequests).pipe(
       Stream.debounce("250 millis"),
-      Stream.runForEach(() => report),
+      Stream.runForEach(() => {
+        const isRenewal = renewalPending;
+        renewalPending = false;
+        return report(isRenewal);
+      }),
       Effect.forkScoped,
     );
-    yield* Effect.sync(requestReport).pipe(
+    yield* Effect.sync(requestRenewal).pipe(
       Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)),
       Effect.forkScoped,
     );
