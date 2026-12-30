@@ -1,8 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { SourceControlProviderKind, VcsProcessSpawnError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
@@ -218,4 +221,36 @@ describe("refineUnknownRemoteProvider", () => {
       assert.equal(refineCalls, 2);
     });
   });
+
+  it.effect("keeps the probed version when the auth check outlives its timeout budget", () =>
+    Effect.gen(function* () {
+      const authStarted = yield* Deferred.make<void>();
+      const authTimeouts: Array<number | undefined> = [];
+      const process: ProcessService = {
+        run: ({ operation, timeoutMs }) => {
+          if (operation === "source-control.discovery.auth") {
+            authTimeouts.push(timeoutMs);
+            return Deferred.succeed(authStarted, undefined).pipe(Effect.andThen(Effect.never));
+          }
+          return Effect.succeed(processOutput("glab 1.0"));
+        },
+      };
+      const probing = yield* probeSourceControlProvider({
+        spec: discoverySpec,
+        process,
+        cwd: "/repo",
+      }).pipe(
+        Effect.provideService(SpawnExecutableResolution, () => Promise.resolve("/usr/bin/glab")),
+        Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" }),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(authStarted);
+      yield* TestClock.adjust(Duration.seconds(4));
+      const probe = yield* Fiber.join(probing);
+      assert.equal(probe.status, "available");
+      assert.deepStrictEqual(probe.version, Option.some("glab 1.0"));
+      assert.equal(probe.auth.status, "unknown");
+      assert.deepStrictEqual(authTimeouts, [4_000]);
+    }),
+  );
 });

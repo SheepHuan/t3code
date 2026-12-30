@@ -12,6 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
@@ -90,11 +91,20 @@ type SourceControlCliRemoteRefinementSpec = SourceControlCliDiscoverySpec & {
 };
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+/** Auth settles inside the registry's probe deadline so a slow check keeps the version answer. */
+const AUTH_PROBE_TIMEOUT_HEADROOM_MS = 1_000;
 /** An API host that stalls must not hold the whole discovery answer behind it. */
 const API_PROBE_TIMEOUT = "3 seconds";
 
 function probeTimeoutMs(spec: SourceControlCliDiscoverySpec): number {
   return spec.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+}
+
+function authProbeTimeoutMs(spec: SourceControlCliDiscoverySpec): number {
+  const total = probeTimeoutMs(spec);
+  return total > AUTH_PROBE_TIMEOUT_HEADROOM_MS
+    ? total - AUTH_PROBE_TIMEOUT_HEADROOM_MS
+    : Math.max(1, Math.floor(total * 0.8));
 }
 
 interface DiscoveryProbeResult {
@@ -289,6 +299,7 @@ export function probeSourceControlProvider(input: {
   }
 
   const spec = input.spec;
+  const authTimeoutMs = authProbeTimeoutMs(spec);
   const runAuth = (args: ReadonlyArray<string>, environment: NodeJS.ProcessEnv) =>
     input.process
       .run({
@@ -298,7 +309,7 @@ export function probeSourceControlProvider(input: {
         cwd: input.cwd,
         ...(spec.probeEnv ? { env: spec.probeEnv(args, environment) } : {}),
         allowNonZeroExit: true,
-        timeoutMs: probeTimeoutMs(spec),
+        timeoutMs: authTimeoutMs,
         maxOutputBytes: 8_000,
         appendTruncationMarker: true,
       })
@@ -317,7 +328,14 @@ export function probeSourceControlProvider(input: {
       if (retry.status === "authenticated") return retry;
     }
     return first;
-  });
+  }).pipe(
+    Effect.timeoutOption(Duration.millis(authTimeoutMs)),
+    Effect.map(
+      Option.getOrElse(() =>
+        unknownAuth("The provider authentication check timed out. Refresh to try again."),
+      ),
+    ),
+  );
 
   const missing = (item: DiscoveryProbeResult): SourceControlProviderDiscoveryItem => ({
     ...item,

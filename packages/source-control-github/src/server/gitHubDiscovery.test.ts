@@ -3,12 +3,15 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { TestClock } from "effect/testing";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
@@ -214,6 +217,7 @@ it.effect(
               rest: (input) =>
                 Effect.gen(function* () {
                   assert.strictEqual(input.path, "user");
+                  assert.strictEqual(Duration.toMillis(input.timeout ?? 0), 4_000);
                   yield* Deferred.succeed(restStarted, undefined);
                   yield* Deferred.await(cliStarted);
                   return {
@@ -251,4 +255,47 @@ it.effect(
       assert.strictEqual(item.auth.status, "authenticated");
       assert.deepStrictEqual(item.auth.account, Option.some("octocat"));
     }),
+);
+
+it.effect("keeps the REST viewer result when gh auth status hangs past its probe budget", () =>
+  Effect.gen(function* () {
+    const authStarted = yield* Deferred.make<void>();
+    const discovery = yield* GitHubSourceControlProvider.makeDiscovery.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(GitHubRest.GitHubRest)({
+            rest: () =>
+              Effect.succeed({
+                status: 200,
+                headers: {},
+                body: JSON.stringify({ login: "octocat" }),
+                truncated: false,
+                invalidUtf8: false,
+              }),
+          }),
+          Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({ enabled: false }),
+          FileSystem.layerNoop({}),
+          TestSourceControlHost.layer({
+            process: {
+              run: (input) =>
+                input.args[0] === "--version"
+                  ? Effect.succeed(TestSourceControlHost.processOutput("gh version 2.81.0\n"))
+                  : Deferred.succeed(authStarted, undefined).pipe(Effect.andThen(Effect.never)),
+            },
+          }),
+        ),
+      ),
+      Effect.provideService(HostProcess.Environment, { GH_TOKEN: "environment-token" }),
+      Effect.provideService(SpawnExecutableResolution, (command) => `/usr/local/bin/${command}`),
+    );
+    if (discovery.type !== "managed-cli") return assert.fail("expected a managed CLI");
+    const probing = yield* discovery.probe("/repo").pipe(Effect.forkChild);
+    yield* Deferred.await(authStarted);
+    yield* TestClock.adjust("4 seconds");
+    const item = yield* Fiber.join(probing);
+    assert.strictEqual(item.status, "available");
+    assert.deepStrictEqual(item.version, Option.some("gh version 2.81.0"));
+    assert.strictEqual(item.auth.status, "authenticated");
+    assert.deepStrictEqual(item.auth.account, Option.some("octocat"));
+  }),
 );

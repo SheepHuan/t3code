@@ -298,15 +298,19 @@ export const makeDiscovery = Effect.gen(function* () {
       if (tokenSource === null || settings.hosts["github.com"]?.enabled === false) {
         return offerAppSignIn(yield* cliProbe);
       }
-      const [cli, viewer] = yield* Effect.all(
-        [
-          cliProbe,
-          api
-            .rest({ host: "github.com", operation: "discovery", path: "user" })
-            .pipe(Effect.result),
-        ],
-        { concurrency: "unbounded" },
-      );
+      // Match the CLI auth probe's 4s budget so a stalled user check settles inside the
+      // registry's 5s probe deadline instead of discarding the CLI results.
+      const viewerProbe = api
+        .rest({
+          host: "github.com",
+          operation: "discovery",
+          path: "user",
+          timeout: Duration.seconds(4),
+        })
+        .pipe(Effect.result);
+      const [cli, viewer] = yield* Effect.all([cliProbe, viewerProbe], {
+        concurrency: "unbounded",
+      });
       const login = Result.isSuccess(viewer)
         ? Option.getOrUndefined(decodeViewer(viewer.success.body))?.login
         : undefined;
