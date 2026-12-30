@@ -2303,6 +2303,152 @@ describe("PiAdapter", () => {
     }),
   );
 
+  piTest(
+    "tracks active Pi generation duration excluding TTFT, tool execution, and failed messages",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi({
+        setup: (f) =>
+          f.queueState({
+            sessionFile: FAKE_SESSION_FILE,
+            model: { provider: "anthropic", id: "claude-haiku-4-5", contextWindow: 200_000 },
+          }),
+      });
+      yield* thread.startTurn("Inspect and answer");
+      yield* fake.takeRequest("prompt");
+      yield* fake.emitAll(
+        pi.promptAck(),
+        pi.agentStart,
+        pi.assistantStart,
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Checking" },
+        },
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "thinking_end", contentIndex: 0, thinking: "Checking" },
+        },
+      );
+      yield* harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "reasoning" && e.turnItem.status === "completed",
+      );
+      yield* TestClock.adjust(Duration.millis(1_000));
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          stopReason: "toolUse",
+          content: [],
+          usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 150, totalTokens: 250 },
+        },
+      });
+      yield* harness.awaitEventOf(
+        "provider_turn.updated",
+        (e) => e.providerTurn.tokenUsage?.turnGenerationOutputTokens === 150,
+      );
+      // 5s tool execution gap + failed assistant attempt discarded.
+      yield* TestClock.adjust(Duration.seconds(5));
+      yield* fake.emitAll(
+        pi.assistantStart,
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "partial" },
+        },
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "partial" },
+        },
+      );
+      yield* harness.awaitEventOf("message.updated", (e) => e.message.text === "partial");
+      yield* TestClock.adjust(Duration.seconds(3));
+      yield* fake.emitAll(
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            stopReason: "error",
+            errorMessage: "temporary upstream error",
+            content: [],
+            usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, totalTokens: 120 },
+          },
+        },
+        {
+          type: "auto_retry_start",
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 500,
+          errorMessage: "temporary upstream error",
+        },
+      );
+      yield* harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "error" && e.turnItem.retry !== undefined,
+      );
+      // Second succeeded message: 1s TTFT + 500ms streaming.
+      yield* fake.emit(pi.assistantStart);
+      yield* TestClock.adjust(Duration.seconds(1));
+      yield* fake.emitAll(
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "Done." },
+        },
+        {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "Done." },
+        },
+      );
+      yield* harness.awaitEventOf("message.updated", (e) => e.message.text === "Done.");
+      yield* TestClock.adjust(Duration.millis(500));
+      yield* fake.emitAll(
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            stopReason: "stop",
+            content: [],
+            usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 50, totalTokens: 250 },
+          },
+        },
+        { type: "auto_retry_end", success: true, attempt: 1 },
+        pi.agentEnd(),
+        pi.settled(),
+      );
+      const completed = yield* harness.awaitEventOf(
+        "provider_turn.updated",
+        (e) => e.providerTurn.status === "completed",
+      );
+      const liveGen = harness
+        .eventsOf("provider_turn.updated")
+        .flatMap((e) =>
+          e.providerTurn.tokenUsage?.turnGenerationDurationMs !== undefined
+            ? [
+                [
+                  e.providerTurn.tokenUsage.turnGenerationDurationMs,
+                  e.providerTurn.tokenUsage.turnGenerationOutputTokens,
+                ],
+              ]
+            : [],
+        );
+      assert.deepEqual(liveGen, [
+        [1_000, 150],
+        [1_000, 150],
+        [1_500, 200],
+      ]);
+      assert.deepInclude(completed.providerTurn.turnTokenUsage, {
+        usageStatus: "complete",
+        outputTokens: 220,
+        generationDurationMs: 1_500,
+        generationOutputTokens: 200,
+      });
+    }),
+  );
+
   piEach(
     [false, true],
     "does not publish a whitespace-only text block (completes after a stream flush: %s)",

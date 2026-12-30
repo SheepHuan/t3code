@@ -5066,6 +5066,143 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect(
+    "tracks active OpenCode2 generation duration from event timestamps excluding TTFT, tools, and failed steps",
+    () =>
+      Effect.gen(function* () {
+        const at = (
+          created: number,
+          type: string,
+          data: Record<string, unknown>,
+        ): ProviderReplayEntry => ({
+          type: "emit_inbound",
+          frame: {
+            type: "sdk.event",
+            event: {
+              id: `evt_${type.replaceAll(".", "")}_${created}`,
+              created,
+              type,
+              data,
+              durable: { aggregateID: SESSION, seq: 1, version: 1 },
+            },
+          },
+        });
+        const { harness, thread } = yield* openResumed([
+          ...promptSeq(),
+          // Step 1: 2s TTFT (1000->3000), 1.5s streaming (3000->4500), 10s tool execution (4500->14500).
+          at(1_000, "session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_1",
+            agent: "build",
+            model: defaultModel,
+            started: 1_000,
+          }),
+          at(3_000, "session.text.delta", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_1",
+            ordinal: 0,
+            delta: "Checking",
+          }),
+          at(4_200, "session.tool.input.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_1",
+            id: "call_1",
+            name: "read",
+          }),
+          at(4_500, "session.step.streamed", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_1",
+          }),
+          at(14_500, "session.step.ended", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_1",
+            finish: "tool-calls",
+            cost: 0,
+            tokens: { input: 500, output: 120, reasoning: 30, cache: { read: 0, write: 0 } },
+          }),
+          // Failed step discarded from generation totals.
+          at(15_000, "session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_fail",
+            agent: "build",
+            model: defaultModel,
+            started: 15_000,
+          }),
+          at(16_000, "session.text.delta", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_fail",
+            ordinal: 0,
+            delta: "oops",
+          }),
+          at(19_000, "session.step.streamed", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_fail",
+          }),
+          at(19_100, "session.step.failed", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_fail",
+            error: { type: "api", message: "transient", retryable: true },
+            cost: 0,
+            tokens: { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+          // Step 2: 1s TTFT (20000->21000), 500ms streaming (21000->21500).
+          at(20_000, "session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_2",
+            agent: "build",
+            model: defaultModel,
+            started: 20_000,
+          }),
+          at(21_000, "session.text.delta", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_2",
+            ordinal: 0,
+            delta: "Done.",
+          }),
+          at(21_500, "session.step.streamed", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_2",
+          }),
+          at(21_600, "session.step.ended", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_step_2",
+            finish: "stop",
+            cost: 0,
+            tokens: { input: 600, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+          execOk(),
+        ]);
+        yield* thread.turn("Inspect.");
+        const runningGen = harness
+          .eventsOf("provider_turn.updated")
+          .filter((e) => e.providerTurn.status === "running")
+          .flatMap((e) =>
+            e.providerTurn.tokenUsage?.turnGenerationDurationMs !== undefined
+              ? [
+                  [
+                    e.providerTurn.tokenUsage.turnGenerationDurationMs,
+                    e.providerTurn.tokenUsage.turnGenerationOutputTokens,
+                  ],
+                ]
+              : [],
+          );
+        assert.deepEqual(runningGen, [
+          [1_500, 150],
+          [1_500, 150],
+          [2_000, 200],
+        ]);
+        assert.deepInclude(
+          harness.providerTurns().findLast((t) => t.completedAt !== null)?.turnTokenUsage,
+          {
+            usageStatus: "complete",
+            outputTokens: 210,
+            generationDurationMs: 2_000,
+            generationOutputTokens: 200,
+          },
+        );
+      }),
+  );
+
   it.effect.each(["model.updated", "turn-settlement"] as const)(
     "refreshes unknown context window after cold start via %s",
     (trigger) =>

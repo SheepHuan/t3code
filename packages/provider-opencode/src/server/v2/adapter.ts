@@ -58,6 +58,17 @@ import * as Fiber from "effect/Fiber";
 import * as P from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
+import {
+  closeGenerationStep,
+  commitGenerationStep,
+  createStepGenerationTracker,
+  extendGenerationStep,
+  readLiveTurnGenerationMetrics,
+  readTurnGenerationMetrics,
+  recordGenerationOutput,
+  resetGenerationStep,
+  type StepGenerationTracker,
+} from "@t3tools/provider-core/server/usage";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -199,6 +210,7 @@ interface ActiveTurn {
     output: number;
     reasoning: number;
   };
+  readonly generation: StepGenerationTracker;
   // Steps OpenCode started; a step that ends without tokens leaves the total partial.
   startedSteps: number;
   // A reconnect dropped events, so steps may have ended unseen.
@@ -887,6 +899,7 @@ const skillMentions = (text: string) => [
 ];
 
 const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["status"]) => {
+  const turnGeneration = readTurnGenerationMetrics(turn.generation);
   // A step whose start was missed, in a reconnect gap or as an unreadable event, ran on an unreported model.
   const models =
     turn.models.size === 0 || turn.missedEvents || turn.steps > turn.startedSteps
@@ -912,18 +925,30 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
         outputTokens: turn.usage.output,
         reasoningTokens: turn.usage.reasoning,
         hasSubagents: turn.usedSubagents,
+        ...(turnGeneration === undefined ? {} : turnGeneration),
       };
 };
 
-const stepTokenUsage = (step: Tokens, maxTokens: number | undefined, updatedAt: DateTime.Utc) => ({
-  usedTokens: step.input + step.cache.read + step.cache.write + step.output,
-  maxTokens: maxTokens ?? null,
-  inputTokens: step.input + step.cache.read + step.cache.write,
-  cachedInputTokens: step.cache.read,
-  outputTokens: step.output,
-  reasoningOutputTokens: step.reasoning,
-  updatedAt: DateTime.formatIso(updatedAt),
-});
+const stepTokenUsage = (
+  step: Tokens,
+  maxTokens: number | undefined,
+  updatedAt: DateTime.Utc,
+  turn?: Pick<ActiveTurn, "usage" | "generation">,
+) => {
+  const liveGeneration =
+    turn === undefined ? undefined : readLiveTurnGenerationMetrics(turn.generation);
+  return {
+    usedTokens: step.input + step.cache.read + step.cache.write + step.output,
+    maxTokens: maxTokens ?? null,
+    inputTokens: step.input + step.cache.read + step.cache.write,
+    cachedInputTokens: step.cache.read,
+    outputTokens: step.output,
+    reasoningOutputTokens: step.reasoning,
+    ...(turn !== undefined && turn.usage.output > 0 ? { turnOutputTokens: turn.usage.output } : {}),
+    ...(liveGeneration === undefined ? {} : liveGeneration),
+    updatedAt: DateTime.formatIso(updatedAt),
+  };
+};
 
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
   const server = yield* OpenCode2Server.OpenCode2Server;
@@ -2063,6 +2088,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       ordinals: new Map(),
       nextOrdinal: providerTurn.ordinal * 100 + 1,
       usage: { input: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0 },
+      generation: createStepGenerationTracker(),
       startedSteps: 0,
       missedEvents: false,
       steps: 0,
@@ -3141,7 +3167,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         turnTokenUsage: turnTokenUsage(turn, terminal.status),
         ...(lastStep === undefined
           ? {}
-          : { tokenUsage: stepTokenUsage(lastStep, window, completedAt) }),
+          : { tokenUsage: stepTokenUsage(lastStep, window, completedAt, turn) }),
       });
       // Subagent turns are runless; their calls own settlement.
       if (state.subagent !== undefined) {
@@ -3721,18 +3747,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         case "session.text.ended":
         case "session.reasoning.ended": {
           const data = event.data;
+          if ("delta" in data && data.delta.length > 0) {
+            recordGenerationOutput(turn.generation, event.created);
+          } else if ("text" in data && data.text.length > 0) {
+            extendGenerationStep(turn.generation, event.created);
+          }
           const kind = event.type.startsWith("session.text.") ? "text" : "reasoning";
           return yield* emitText(state, turn, data, kind, (text) =>
             "delta" in data ? text + data.delta : "text" in data ? data.text : text,
           );
         }
         case "session.tool.input.started":
+          recordGenerationOutput(turn.generation, event.created);
           turn.closingText = undefined;
           if (event.data.name === "question") return;
           if (event.data.name === "subagent") return yield* startCall(state, turn, event.data.id);
           turn.tools.set(event.data.id, { name: event.data.name, input: {} });
           turn.startedAt.set(event.data.id, yield* DateTime.now);
           return yield* emitTool(state, turn, event.data.id, "running");
+        case "session.tool.input.delta":
+          recordGenerationOutput(turn.generation, event.created);
+          return;
+        case "session.tool.input.ended":
+          extendGenerationStep(turn.generation, event.created);
+          return;
         case "session.tool.called": {
           const call = state.calls.get(event.data.id);
           if (call !== undefined) {
@@ -3877,13 +3915,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         case "session.compaction.failed":
           return yield* emitCompaction(state, turn, "failed");
         case "session.step.started":
+          resetGenerationStep(turn.generation);
           turn.startedSteps += 1;
           turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          return;
+        case "session.step.streamed":
+          closeGenerationStep(turn.generation, event.created);
           return;
         case "session.step.ended":
         case "session.step.failed": {
           const tokens = event.data.tokens;
-          if (tokens === undefined) return;
+          if (tokens === undefined) {
+            resetGenerationStep(turn.generation);
+            return;
+          }
           turn.steps += 1;
           turn.lastStep = tokens;
           turn.usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
@@ -3891,6 +3936,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.usage.cacheWrite += tokens.cache.write;
           turn.usage.output += tokens.output + tokens.reasoning;
           turn.usage.reasoning += tokens.reasoning;
+          if (event.type === "session.step.ended") {
+            commitGenerationStep(turn.generation, tokens.output + tokens.reasoning);
+          } else {
+            resetGenerationStep(turn.generation);
+          }
           const stepWindow = windowOf(
             turn.input.runtimePolicy.cwd,
             turn.input.modelSelection.model,
@@ -3901,10 +3951,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           // A long turn, like a subagent's only one, would otherwise show no context usage until it ends.
           return yield* emitProviderTurn(turn, {
             ...turn.providerTurn,
-            tokenUsage: stepTokenUsage(tokens, stepWindow, yield* DateTime.now),
+            tokenUsage: stepTokenUsage(tokens, stepWindow, yield* DateTime.now, turn),
           });
         }
         case "session.retry.scheduled":
+          resetGenerationStep(turn.generation);
           return yield* updateRetry(state, turn, event.data, event.data.at - event.created);
         case "session.execution.started":
           return yield* clearHeldEnd(turn);

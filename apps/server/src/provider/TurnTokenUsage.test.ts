@@ -6,9 +6,14 @@ import {
 } from "./ClaudeTurnTokenUsage.ts";
 import {
   accumulateCodexTurnTokenUsage,
+  closeCodexTurnGenerationStep,
   completeCodexTurnTokenUsage,
   getCodexTurnAccumulator,
   makeCodexTurnTokenUsageState,
+  readCodexTurnLiveGenerationMetrics,
+  recordCodexTurnOutputItemCompleted,
+  recordCodexTurnOutputItemStarted,
+  resetCodexTurnGenerationStep,
 } from "./CodexTurnTokenUsage.ts";
 
 const breakdown = (input: number, cached: number, output: number) => ({
@@ -187,5 +192,125 @@ describe("billable native turn usage", () => {
         [{ input_tokens: 4, output_tokens: 2 }],
       ),
     ).toMatchObject({ usageStatus: "complete", inputTokens: 9, outputTokens: 5 });
+  });
+
+  it("tracks Codex per-step generation duration excluding tool execution, retries, and unmeasured steps", () => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "turn";
+
+    // Step 1: reasoning + tool call argument generation, then a 10s tool execution gap.
+    recordCodexTurnOutputItemStarted(state, "turn", 2_000);
+    recordCodexTurnOutputItemCompleted(state, "turn", 3_200);
+    closeCodexTurnGenerationStep(state, "turn", 3_500);
+    // A second tool starting later does not extend generation time.
+    closeCodexTurnGenerationStep(state, "turn", 13_500);
+    accumulateCodexTurnTokenUsage(state, "turn", update(breakdown(100, 0, 150)));
+    expect(readCodexTurnLiveGenerationMetrics(state, "turn")).toEqual({
+      turnGenerationDurationMs: 1_500,
+      turnGenerationOutputTokens: 150,
+    });
+
+    // Step 2: retried partial output is discarded before the succeeding attempt.
+    recordCodexTurnOutputItemStarted(state, "turn", 15_000);
+    resetCodexTurnGenerationStep(state, "turn");
+
+    // Step 2 (unmeasured tool-only step with no reasoning/message output): skipped from generation totals.
+    closeCodexTurnGenerationStep(state, "turn", 18_000);
+    accumulateCodexTurnTokenUsage(
+      state,
+      "turn",
+      update(breakdown(120, 0, 180), breakdown(20, 0, 30)),
+    );
+
+    // Step 3: final answer streams over 500ms.
+    recordCodexTurnOutputItemStarted(state, "turn", 20_000);
+    recordCodexTurnOutputItemCompleted(state, "turn", 20_500);
+    accumulateCodexTurnTokenUsage(
+      state,
+      "turn",
+      update(breakdown(150, 0, 230), breakdown(30, 0, 50)),
+    );
+
+    expect(completeCodexTurnTokenUsage(state, "turn", true)).toEqual({
+      usageStatus: "complete",
+      usageScope: "main_agent",
+      hasSubagents: false,
+      inputTokens: 150,
+      cachedInputTokens: 0,
+      outputTokens: 230,
+      reasoningTokens: 0,
+      generationDurationMs: 2_000,
+      generationOutputTokens: 200,
+    });
+  });
+
+  it("pairs Claude generation duration with complete totals when all messages were measured and excludes local commands", () => {
+    // Third-party gateways may omit per-message delta output_tokens while result.usage has totals.
+    expect(
+      normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: { input_tokens: 100, output_tokens: 400 } },
+        false,
+        "completed",
+        [],
+        {
+          generation: {
+            pairedDurationMs: 0,
+            pairedOutputTokens: 0,
+            totalMeasuredDurationMs: 2_000,
+            allMessagesMeasured: true,
+          },
+        },
+      ),
+    ).toMatchObject({
+      usageStatus: "complete",
+      outputTokens: 400,
+      generationDurationMs: 2_000,
+      generationOutputTokens: 400,
+    });
+
+    // Mixed measured + unmeasured steps only pair the measured steps' tokens and duration.
+    expect(
+      normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: { input_tokens: 100, output_tokens: 400 } },
+        false,
+        "completed",
+        [],
+        {
+          generation: {
+            pairedDurationMs: 1_500,
+            pairedOutputTokens: 250,
+            totalMeasuredDurationMs: 1_500,
+            allMessagesMeasured: false,
+          },
+        },
+      ),
+    ).toMatchObject({
+      usageStatus: "complete",
+      outputTokens: 400,
+      generationDurationMs: 1_500,
+      generationOutputTokens: 250,
+    });
+
+    // Local commands never record generation speed.
+    const localCommandUsage = normalizeClaudeTurnTokenUsage(
+      {
+        subtype: "success",
+        local_command: "/compact",
+        usage: { input_tokens: 10, output_tokens: 20 },
+      },
+      false,
+      "completed",
+      [],
+      {
+        generation: {
+          pairedDurationMs: 1_000,
+          pairedOutputTokens: 20,
+          totalMeasuredDurationMs: 1_000,
+          allMessagesMeasured: true,
+        },
+      },
+    );
+    expect(localCommandUsage.generationDurationMs).toBeUndefined();
+    expect(localCommandUsage.generationOutputTokens).toBeUndefined();
   });
 });

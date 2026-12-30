@@ -1,4 +1,17 @@
 import type { TurnTokenUsage } from "@t3tools/contracts";
+import {
+  closeGenerationStep,
+  commitGenerationStep,
+  createStepGenerationTracker,
+  extendGenerationStep,
+  readLiveTurnGenerationMetrics,
+  readTurnGenerationMetrics,
+  recordGenerationOutput,
+  reopenGenerationBurst,
+  resetGenerationStep,
+  type LiveTurnGenerationMetrics,
+  type StepGenerationTracker,
+} from "@t3tools/provider-core/server/usage";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 type CodexCumulativeTokenUsage = {
@@ -17,6 +30,7 @@ interface CodexTurnTokenUsageAccumulator {
   reasoningTokens: number;
   observed: boolean;
   hasSubagents: boolean;
+  readonly generation: StepGenerationTracker;
 }
 
 export interface CodexTurnTokenUsageState {
@@ -61,9 +75,60 @@ export function getCodexTurnAccumulator(
     reasoningTokens: 0,
     observed: false,
     hasSubagents: false,
+    generation: createStepGenerationTracker(),
   };
   state.byTurnId.set(turnId, created);
   return created;
+}
+
+export function recordCodexTurnOutputItemStarted(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  timestampMs: number,
+): void {
+  const { generation } = getCodexTurnAccumulator(state, turnId);
+  if (generation.stepClosed) {
+    reopenGenerationBurst(generation);
+  }
+  recordGenerationOutput(generation, timestampMs);
+}
+
+export function recordCodexTurnOutputItemCompleted(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  timestampMs: number,
+): void {
+  const accumulator = state.byTurnId.get(turnId);
+  if (accumulator === undefined) return;
+  extendGenerationStep(accumulator.generation, timestampMs);
+}
+
+export function closeCodexTurnGenerationStep(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  timestampMs: number,
+): void {
+  const accumulator = state.byTurnId.get(turnId);
+  if (accumulator === undefined) return;
+  closeGenerationStep(accumulator.generation, timestampMs);
+}
+
+export function resetCodexTurnGenerationStep(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+): void {
+  const accumulator = state.byTurnId.get(turnId);
+  if (accumulator === undefined) return;
+  resetGenerationStep(accumulator.generation);
+}
+
+export function readCodexTurnLiveGenerationMetrics(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+): LiveTurnGenerationMetrics | undefined {
+  const accumulator = state.byTurnId.get(turnId);
+  if (accumulator === undefined) return undefined;
+  return readLiveTurnGenerationMetrics(accumulator.generation);
 }
 
 function codexCountersRegressed(
@@ -141,6 +206,9 @@ export function accumulateCodexTurnTokenUsage(
   accumulator.cachedInputTokens += delta.cachedInputTokens;
   accumulator.outputTokens += delta.outputTokens;
   accumulator.reasoningTokens += delta.reasoningTokens;
+  if (delta.outputTokens > 0) {
+    commitGenerationStep(accumulator.generation, delta.outputTokens);
+  }
   if (delta.cacheCreationTokens === undefined) {
     accumulator.cacheCreationTokens = undefined;
   } else if (accumulator.cacheCreationTokens !== undefined) {
@@ -169,6 +237,7 @@ export function completeCodexTurnTokenUsage(
     };
   }
 
+  const generation = readTurnGenerationMetrics(usage.generation);
   // Codex counts cache reads and writes inside inputTokens.
   return {
     usageStatus: completed ? "complete" : "partial",
@@ -182,5 +251,6 @@ export function completeCodexTurnTokenUsage(
     reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
     hasSubagents: usage.hasSubagents,
     ...models,
+    ...(generation === undefined ? {} : generation),
   };
 }

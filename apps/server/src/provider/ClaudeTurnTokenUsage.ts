@@ -140,11 +140,19 @@ export function addClaudeLedgerUsage(
       };
 }
 
+export interface ClaudeTurnGenerationObservation {
+  readonly pairedDurationMs: number;
+  readonly pairedOutputTokens: number;
+  readonly totalMeasuredDurationMs: number;
+  readonly allMessagesMeasured: boolean;
+}
+
 export interface ClaudeTurnObservations {
   // Models on the turn's root assistant messages.
   readonly rootModels?: ReadonlySet<string>;
   // Ledger growth across every result this turn consumed, including steered segments.
   readonly ledger?: ClaudeLedgerUsage | undefined;
+  readonly generation?: ClaudeTurnGenerationObservation | undefined;
 }
 
 export function normalizeClaudeTurnTokenUsage(
@@ -241,15 +249,44 @@ export function normalizeClaudeTurnTokenUsage(
         finalUsage?.[field] == null || finiteNonNegativeInteger(finalUsage[field]) !== undefined,
     )
   ) {
+    const generation = observedFields.localCommand ? undefined : observed.generation;
+    const generationFields =
+      generation === undefined
+        ? {}
+        : generation.allMessagesMeasured &&
+            generation.totalMeasuredDurationMs > 0 &&
+            rawOutputTokens > 0
+          ? {
+              generationDurationMs: generation.totalMeasuredDurationMs,
+              generationOutputTokens: rawOutputTokens,
+            }
+          : generation.pairedDurationMs > 0 && generation.pairedOutputTokens > 0
+            ? {
+                generationDurationMs: generation.pairedDurationMs,
+                generationOutputTokens: generation.pairedOutputTokens,
+              }
+            : {};
     return {
       ...commonUsage,
+      ...generationFields,
       usageStatus: "complete",
       inputTokens,
       outputTokens: rawOutputTokens,
     };
   }
+  const partialGeneration = observedFields.localCommand ? undefined : observed.generation;
+  const partialGenerationFields =
+    partialGeneration !== undefined &&
+    partialGeneration.pairedDurationMs > 0 &&
+    partialGeneration.pairedOutputTokens > 0
+      ? {
+          generationDurationMs: partialGeneration.pairedDurationMs,
+          generationOutputTokens: partialGeneration.pairedOutputTokens,
+        }
+      : {};
   return {
     ...commonUsage,
+    ...partialGenerationFields,
     usageStatus: "partial",
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(rawOutputTokens !== undefined ? { outputTokens: rawOutputTokens } : {}),
