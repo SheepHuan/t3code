@@ -47,6 +47,7 @@ function harness(
   respond: (
     request: HttpClientRequest.HttpClientRequest,
   ) => Response | HttpClientError.HttpClientError,
+  appSignIn: Layer.Layer<GitHubAppSignIn.GitHubAppSignIn> = appSignedOut,
 ) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = [];
   let tokens = ["first", "second"];
@@ -85,7 +86,7 @@ function harness(
     }),
   );
   const layer = GitHubRest.layer.pipe(
-    Layer.provide(Layer.mergeAll(credentials, http, appSignedOut)),
+    Layer.provide(Layer.mergeAll(credentials, http, appSignIn)),
     Layer.provideMerge(GitHubQuota.layer),
     Layer.provideMerge(SourceControlRateLimit.layer),
   );
@@ -608,6 +609,89 @@ describe("GitHubRest", () => {
       expect(error).toMatchObject({ _tag: "GitHubApiRateLimitError", retryAt: NOW + 60_000 });
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("returns 404 without failing only when acceptNotFound is set", () => {
+    const { layer } = harness(
+      () =>
+        new Response(JSON.stringify({ message: "Not Found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    return Effect.gen(function* () {
+      const api = yield* GitHubRest.GitHubRest;
+      const accepted = yield* api.rest({
+        host: "github.com",
+        operation: "readCheckLog",
+        path: "repos/acme/web/actions/jobs/16/logs",
+        acceptNotFound: true,
+      });
+      expect(accepted.status).toBe(404);
+      const rejected = yield* Effect.flip(
+        api.rest({
+          host: "github.com",
+          operation: "readCheckLog",
+          path: "repos/acme/web/actions/jobs/16/logs",
+        }),
+      );
+      expect(rejected).toMatchObject({ _tag: "GitHubApiNotFoundError" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "falls back from a GitHub App 404 to the personal credential even when acceptNotFound is set",
+    () => {
+      const appSignedIn = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
+        enabled: true,
+        token: () => Effect.succeedSome("app-token"),
+        invalidate: () => Effect.void,
+      });
+      let personalStatus = 200;
+      const { layer, requests } = harness((request) => {
+        if (request.headers.authorization === "Bearer app-token") {
+          return new Response(JSON.stringify({ message: "Not Found" }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return personalStatus === 200
+          ? new Response("setup\nbuild\n", { status: 200 })
+          : new Response(JSON.stringify({ message: "Not Found" }), {
+              status: 404,
+              headers: { "content-type": "application/json" },
+            });
+      }, appSignedIn);
+      return Effect.gen(function* () {
+        const api = yield* GitHubRest.GitHubRest;
+        const recovered = yield* api.rest({
+          host: "github.com",
+          operation: "readCheckLog",
+          path: "repos/acme/private/actions/jobs/16/logs",
+          acceptNotFound: true,
+        });
+        expect(recovered.status).toBe(200);
+        expect(recovered.body).toBe("setup\nbuild\n");
+        expect(requests.map((request) => request.headers.authorization)).toEqual([
+          "Bearer app-token",
+          "Bearer first",
+        ]);
+
+        requests.length = 0;
+        personalStatus = 404;
+        const missingForBoth = yield* api.rest({
+          host: "github.com",
+          operation: "readCheckLog",
+          path: "repos/acme/private/actions/jobs/17/logs",
+          acceptNotFound: true,
+        });
+        expect(missingForBoth.status).toBe(404);
+        expect(requests.map((request) => request.headers.authorization)).toEqual([
+          "Bearer app-token",
+          "Bearer first",
+        ]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("returns 406 without failing only when acceptNotAcceptable is set", () => {
     const { layer } = harness(

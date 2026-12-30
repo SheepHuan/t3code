@@ -1163,8 +1163,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
             }),
           );
         }
-        // Job 16 never started, so GitHub holds no log; its check run explains why.
-        if (log?.[1] === "16" || log?.[1] === "17" || log?.[1] === "18" || log?.[1] === "19") {
+        // Job 16 never started (accepted 404 response); jobs 17-19 cover error fallback paths.
+        if (log?.[1] === "16") {
+          return Effect.succeed(output('{"message":"Not Found"}', false, false, {}, 404));
+        }
+        if (log?.[1] === "17" || log?.[1] === "18" || log?.[1] === "19") {
           return Effect.fail(
             new GitHubRequestPolicy.GitHubApiNotFoundError({
               host: "github.com",
@@ -1278,6 +1281,14 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const refused = yield* Effect.flip(api.readCheckLogs({ ...capped, checks: [job(14, 30)] }));
       const [unstarted] = yield* api.readCheckLogs({ ...capped, checks: [job(16, 30)] });
       expect(unstarted?.detail).toContain("The job was not started because of a billing problem.");
+      expect(
+        mockedExecute.mock.calls.some(
+          ([call]) =>
+            call.kind === "rest" &&
+            call.path === "repos/octo/repo/actions/jobs/16/logs" &&
+            call.acceptNotFound === true,
+        ),
+      ).toBe(true);
       const [annotationsFailed] = yield* api.readCheckLogs({ ...capped, checks: [job(17, 30)] });
       expect(annotationsFailed?.detail).toContain("it concluded failure.");
       expect(annotationsFailed?.detail).toContain("Workflow failed");
