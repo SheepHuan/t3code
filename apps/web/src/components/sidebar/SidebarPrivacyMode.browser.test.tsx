@@ -1,7 +1,7 @@
 import "~/index.css";
 import { expect, it, vi } from "vite-plus/test";
 
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, EnvironmentId } from "@t3tools/contracts";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 
 import { act, render } from "../../../test/render";
@@ -11,6 +11,9 @@ import { ProjectLabel } from "../ProjectLabel";
 import { SidebarNavigationRail } from "./SidebarChrome";
 import { computeVisibleSidebarShortcutCount, SIDEBAR_PREFERENCES_KEY } from "./sidebarPreferences";
 import { SidebarProvider } from "../ui/sidebar";
+
+const LOCAL_ENV = EnvironmentId.make("local");
+const REMOTE_ENV = EnvironmentId.make("remote");
 
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
@@ -25,20 +28,24 @@ vi.mock("./SidebarUpdatePill", () => ({
   SidebarUpdatePill: () => null,
 }));
 
-async function renderRail() {
+const HIDDEN_NAVIGATION_ENTRIES_KEY = "t3code.hiddenNavigationEntries";
+
+async function renderRail(router?: string, props?: Parameters<typeof SidebarNavigationRail>[0]) {
   return render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
         <div className="flex h-96">
-          <SidebarNavigationRail />
+          <SidebarNavigationRail workflowEnvironmentIds={[LOCAL_ENV]} {...props} />
         </div>
       </SidebarProvider>
     </AppAtomRegistryProvider>,
+    router ? { router } : undefined,
   );
 }
 
 function cleanup() {
   localStorage.removeItem(SIDEBAR_PREFERENCES_KEY);
+  localStorage.removeItem(HIDDEN_NAVIGATION_ENTRIES_KEY);
   setPrivacyModeEnabled(false);
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 }
@@ -52,6 +59,7 @@ it("renders the unified left rail shortcuts with Bot in the upper rail and Usage
     "Pull requests",
     "Requirements & deliveries",
     "Skills",
+    "Workflows",
     "Usage",
     "Settings",
   ]) {
@@ -66,6 +74,7 @@ it("renders the unified left rail shortcuts with Bot in the upper rail and Usage
     "pullRequests",
     "requirements",
     "skills",
+    "workflows",
     "usage",
     "settings",
   ]);
@@ -83,6 +92,45 @@ it("renders the unified left rail shortcuts with Bot in the upper rail and Usage
   expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
   expect(document.documentElement.dataset.privacyMode).toBeUndefined();
   await expect.element(screen.getByRole("button", { name: "Settings" })).toHaveFocus();
+});
+
+it("highlights Workflows on the workflows route and respects hidden navigation entries", async () => {
+  using _cleanup = { [Symbol.dispose]: cleanup };
+  await using workflowsScreen = await renderRail("/workflows");
+  await expect
+    .element(workflowsScreen.getByRole("button", { name: "Workflows" }))
+    .toHaveAttribute("aria-current", "page");
+  await expect
+    .element(workflowsScreen.getByRole("button", { name: "Threads" }))
+    .not.toHaveAttribute("aria-current", "page");
+
+  localStorage.setItem(HIDDEN_NAVIGATION_ENTRIES_KEY, JSON.stringify(["workflows"]));
+  await using hiddenScreen = await renderRail("/");
+  expect(hiddenScreen.container.querySelector('[data-shortcut="workflows"]')).toBeNull();
+  localStorage.removeItem(HIDDEN_NAVIGATION_ENTRIES_KEY);
+
+  // When no visible environment enables workflows, hide the shortcut on non-workflow routes
+  // and keep it scoped to visible environments when an excluded environment is preferred.
+  await using unavailableScreen = await renderRail("/", { workflowEnvironmentIds: [] });
+  expect(unavailableScreen.container.querySelector('[data-shortcut="workflows"]')).toBeNull();
+
+  await using filteredOutScreen = await renderRail("/", {
+    workflowEnvironmentIds: [LOCAL_ENV],
+    preferredEnvironmentId: LOCAL_ENV,
+    visibleEnvironmentIds: [REMOTE_ENV],
+  });
+  expect(filteredOutScreen.container.querySelector('[data-shortcut="workflows"]')).toBeNull();
+
+  await using filteredTargetScreen = await renderRail("/", {
+    workflowEnvironmentIds: [LOCAL_ENV, REMOTE_ENV],
+    preferredEnvironmentId: LOCAL_ENV,
+    visibleEnvironmentIds: [REMOTE_ENV],
+  });
+  await filteredTargetScreen.getByRole("button", { name: "Workflows" }).click();
+  await vi.waitFor(() => {
+    expect(filteredTargetScreen.router?.state.location.pathname).toBe("/workflows");
+    expect(filteredTargetScreen.router?.state.location.searchStr).toBe(`?env=${REMOTE_ENV}`);
+  });
 });
 
 it("computes sidebar shortcut overflow accurately at default and scaled interface font sizes", () => {

@@ -47,7 +47,6 @@ import { Dialog, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "..
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { MeituanIntegrationBetaRow } from "./LabsSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { MeituanCodeSettings, MeituanCodeAuthorizationObserver } from "./MeituanCodeSettings";
 import { MeituanReleaseSettings } from "./MeituanReleaseSettings";
@@ -776,7 +775,6 @@ function EnvironmentMeituanSettings({
         </div>
       ) : (
         <SettingsSection title={t("Meituan integration")} hideTitle>
-          <MeituanIntegrationBetaRow showConfigureLink={false} />
           {capabilities.meituanOidcAuth === true ? (
             <MeituanOidcAuthRow
               key={environmentId}
@@ -802,7 +800,7 @@ function EnvironmentMeituanSettings({
                   ? "Meituan integration is paused. Saved settings are read-only."
                   : "Automatic Meituan activity is paused. Saved settings and history are retained.",
             )}
-            {!enabled && active ? (
+            {!enabled ? (
               <>
                 {" "}
                 <Link

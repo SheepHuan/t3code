@@ -1788,10 +1788,10 @@ html[data-theme-id] [data-app-sidebar] {
   --sidebar-row-selected: var(--app-theme-sidebar-row-selected);
   --sidebar-border: var(--app-theme-sidebar-border);
   --sidebar-stage-fade: var(--app-theme-sidebar);
-  border-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 10%, transparent);
+  --sidebar-divider-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 10%, transparent);
 
   @variant dark {
-    border-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 8%, transparent);
+    --sidebar-divider-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 8%, transparent);
   }
 }
 
@@ -1799,7 +1799,15 @@ html[data-theme-id] [data-app-sidebar] {
    keeps that color while hovered. Do not neutralize this branded edge. */
 html[data-theme-id="t3-chat"] [data-app-sidebar] {
   @variant dark {
-    border-color: var(--contrast-sidebar-border);
+    --sidebar-divider-color: var(--contrast-sidebar-border);
+  }
+}
+
+/* Keep themed sidebar border-color below @layer utilities so macOS collapsed-rail
+   border-r-transparent can hide the topbar divider under the traffic lights. */
+@layer components {
+  html[data-theme-id] [data-app-sidebar] {
+    border-color: var(--sidebar-divider-color);
   }
 }
 

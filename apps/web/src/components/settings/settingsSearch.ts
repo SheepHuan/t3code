@@ -624,6 +624,7 @@ const SETTINGS_ROWS = [
     to: "/settings/appearance",
     searchTerms: [
       msg("hide show sidebar tabs pull requests issues usage requirements board 需求看板"),
+      "workflows 工作流",
     ],
   },
   {
