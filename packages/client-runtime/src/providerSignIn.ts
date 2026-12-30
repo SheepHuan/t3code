@@ -25,7 +25,7 @@ export const providerSignOutBlocked = ({
   auth.canLogout === false &&
   setup?.canAuthenticate !== false
     ? msg(
-        "Copilot is using your GitHub CLI login, so you can't sign out here. Use Switch account to give Copilot its own login.",
+        "Copilot is using your GitHub CLI login, so you can't sign out here. Use Change account to give Copilot its own login.",
       )
     : null;
 

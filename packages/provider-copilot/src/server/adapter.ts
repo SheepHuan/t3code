@@ -637,7 +637,9 @@ function workspaceEnvironment(
   instance: NodeJS.ProcessEnv,
 ): Record<string, string> {
   const { GH_TOKEN, ...rest } = policy.environment ?? {};
-  return GH_TOKEN !== undefined && instance.COPILOT_GITHUB_TOKEN ? { ...rest, GH_TOKEN } : rest;
+  return GH_TOKEN !== undefined && Boolean(instance.COPILOT_GITHUB_TOKEN?.trim())
+    ? { ...rest, GH_TOKEN }
+    : rest;
 }
 
 export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
@@ -2850,16 +2852,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         return Effect.undefined;
       };
 
-      const endShells = ({ session }: ThreadState) =>
-        session === null
-          ? Effect.void
-          : copilotCall("tasks.end", () => session.endShells()).pipe(
-              Effect.timeout(INTERRUPT_TIMEOUT_MS),
-              Effect.ignore({ log: true }),
-            );
-
       const stopBackgroundWork = Effect.fnUntraced(function* (state: ThreadState) {
-        yield* endShells(state);
         yield* settleAgents(state, "interrupted");
         yield* interruptCommands(state);
         yield* cancelTasks(state, [...state.shells.keys()]);
@@ -2871,7 +2864,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         const { session } = state;
         const ids = [...state.agents.keys(), ...state.shells.keys()];
         if (session === null || ids.length === 0) return;
-        yield* endShells(state);
         const unconfirmed = yield* Effect.filter(
           ids,
           (id) => stopTask(state, id).pipe(Effect.isFailure),

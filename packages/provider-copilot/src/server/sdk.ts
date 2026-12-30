@@ -297,8 +297,6 @@ export interface CopilotSessionHandle {
   readonly todos: () => Promise<ReadonlyArray<CopilotTodo>>;
   readonly tasks: () => Promise<ReadonlyArray<CopilotTask>>;
   readonly cancelTask: (id: string) => Promise<boolean>;
-  /** Ends every running command with what it started. Only Windows needs this before a cancel. */
-  readonly endShells: () => Promise<void>;
   /** Drops `eventId` and everything after it from the conversation. */
   readonly truncate: (eventId: string) => Promise<void>;
   readonly compact: (instructions?: string) => Promise<boolean>;
@@ -656,7 +654,6 @@ function sessionHandle({ session, registerModel }: OpenedSession): CopilotSessio
     todos: async () => (await session.rpc.plan.readSqlTodos()).rows,
     tasks: async () => (await session.rpc.tasks.list()).tasks,
     cancelTask: async (id) => (await session.rpc.tasks.cancel({ id })).cancelled,
-    endShells: async () => {},
     truncate: async (eventId) => {
       await session.rpc.history.truncate({ eventId });
     },

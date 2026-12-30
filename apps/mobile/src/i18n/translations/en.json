@@ -13513,7 +13513,7 @@
     ["environment"],
     "."
   ],
-  "78331b9f7518abcd": "Copilot is using your GitHub CLI login, so you can't sign out here. Use Switch account to give Copilot its own login.",
+  "bb5e3a87d739eb2c": "Copilot is using your GitHub CLI login, so you can't sign out here. Use Change account to give Copilot its own login.",
   "e5b98b9e13862f12": [
     ["provider"],
     " found no system keychain on ",

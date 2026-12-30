@@ -12600,7 +12600,7 @@
     ["environment"],
     " 上终端中的 Copilot 以及使用此登录的所有其他 GitHub Copilot 提供商退出登录。"
   ],
-  "78331b9f7518abcd": "Copilot 正在使用你的 GitHub CLI 登录，因此无法在此处退出登录。使用“切换账户”为 Copilot 设置单独的登录。",
+  "bb5e3a87d739eb2c": "Copilot 正在使用你的 GitHub CLI 登录，因此无法在此处退出登录。使用“切换账户”为 Copilot 设置单独的登录。",
   "e5b98b9e13862f12": [
     ["provider"],
     " 在 ",

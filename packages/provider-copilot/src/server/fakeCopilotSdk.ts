@@ -143,7 +143,6 @@ export class FakeCopilotSession {
       withholdAgentServers: () => call("withholdAgentServers"),
       todos: async () => this.todos,
       tasks: async () => this.tasks,
-      endShells: async () => {},
       cancelTask: async (id) => {
         await call(`cancelTask:${id}`);
         return this.canCancelTask;

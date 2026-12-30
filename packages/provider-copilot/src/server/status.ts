@@ -257,7 +257,7 @@ export const checkCopilotProvider = Effect.fn("checkCopilotProvider")(function* 
     const signedOut = error.reason === "not_signed_in";
     return failed(
       signedOut && hasGitHubToken(environment)
-        ? "GitHub Copilot did not accept this provider's GitHub token. Check it under Environment variables."
+        ? "GitHub Copilot did not accept this provider's GitHub token. Check GitHub token under Setup (or Environment variables)."
         : error.message,
       {
         installed: error.reason !== "not_installed",
