@@ -726,13 +726,30 @@ it.effect("a fields request keeps each value apart and delivers one file per fie
             { name: "host", label: "Host", optional: true },
           ]);
           assert.notInclude(JSON.stringify(dispatched), "hunter2");
-          const saved = yield* service.saveToFile({ threadId, turnItemId });
+          const spans: Array<Tracer.NativeSpan> = [];
+          const tracer = Tracer.make({
+            span: (options) => {
+              const span = new Tracer.NativeSpan(options);
+              spans.push(span);
+              return span;
+            },
+          });
+          const saved = yield* service
+            .saveToFile({ threadId, turnItemId })
+            .pipe(Effect.withTracer(tracer));
           assert.isTrue("files" in saved);
           const files = "files" in saved ? saved.files : {};
           assert.deepEqual(Object.keys(files), ["email", "password"]);
           assert.equal(yield* fs.readFileString(files.email ?? ""), "qa@acme.dev");
           assert.equal(yield* fs.readFileString(files.password ?? ""), "hunter2");
           assert.deepEqual(yield* storedValues, []);
+          const failedSpans = spans.filter(
+            (span) => span.status._tag === "Ended" && span.status.exit._tag === "Failure",
+          );
+          assert.deepEqual(
+            failedSpans.map((span) => span.name),
+            [],
+          );
         }),
       {
         delivery: "file",
