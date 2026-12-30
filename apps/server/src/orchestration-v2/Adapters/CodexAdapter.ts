@@ -52,6 +52,7 @@ import {
   codexDefaultReasoningEffortOverride,
   makeCodexPluginSkillsReady,
   resolveCodexAppServerArgs,
+  routesToNativeOpenai,
 } from "../../provider/CodexProvider.ts";
 import {
   codexRateLimitsToUpdate,
@@ -492,6 +493,14 @@ function isCodexThreadNotFoundError(error: unknown): boolean {
     isCodexAppServerRequestError(error) &&
     error.code === -32600 &&
     error.errorMessage.startsWith("thread not found:")
+  );
+}
+
+function isCodexRateLimitsAuthError(error: unknown): boolean {
+  return (
+    isCodexAppServerRequestError(error) &&
+    error.code === -32600 &&
+    /(?:account authentication required|not signed in)/i.test(error.errorMessage)
   );
 }
 
@@ -3226,6 +3235,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const limitedTurnItems = yield* Ref.make(
           new Map<ProviderThreadId, Extract<OrchestrationV2TurnItem, { type: "error" }>>(),
         );
+        const isByokInstance = codexConnectionMode(adapterOptions.settings) === "byok";
+        const nonNativeRouteThreads = new Set<string>();
+        let rateLimitsReadRequiresAuth = false;
+        const usesNativeUsageLimits = (nativeThreadId: string | null | undefined) =>
+          !isByokInstance && (nativeThreadId == null || !nonNativeRouteThreads.has(nativeThreadId));
         const activeTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
         const sessionCachedProviderThreadIds = new Set<ProviderThreadId>();
         const cachedProviderThreadIdByNativeId = new Map<string, ProviderThreadId>();
@@ -6949,6 +6963,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("account/rateLimits/updated", (payload) =>
           Effect.gen(function* () {
+            rateLimitsReadRequiresAuth = false;
             const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (previous) =>
               mergeCodexRateLimits(previous, payload.rateLimits),
             );
@@ -6972,7 +6987,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
             // A running app-server can still report the previous login's allowance.
-            if (update && adapterOptions.onUsageLimits && isUsageLoginCurrent()) {
+            if (
+              update &&
+              adapterOptions.onUsageLimits &&
+              !isByokInstance &&
+              isUsageLoginCurrent()
+            ) {
               const checkedAt = DateTime.formatIso(yield* DateTime.now);
               yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
             }
@@ -6991,6 +7011,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             current === sent ? mergeCodexRateLimits(current, read) : current,
           );
         }).pipe(
+          Effect.catchIf(isCodexRateLimitsAuthError, (error) =>
+            Effect.sync(() => {
+              rateLimitsReadRequiresAuth = true;
+            }).pipe(
+              Effect.andThen(
+                Effect.logDebug("orchestration-v2.codex-usage-limit-reset-read-unavailable", {
+                  error,
+                }),
+              ),
+            ),
+          ),
           // The terminal waits on this read, so no failure may skip it; interruption ends both.
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterrupts(cause),
@@ -7417,6 +7448,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const isReloading = reloadingNativeThreads.has(payload.threadId);
             if (!isReloading) {
               pinnedMcpServers.delete(payload.threadId);
+              nonNativeRouteThreads.delete(payload.threadId);
               appliedNativeSubagentPolicyKeys.delete(payload.threadId);
               appliedToolsFingerprints.delete(payload.threadId);
               loadedBackgroundCompaction.delete(payload.threadId);
@@ -8734,10 +8766,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   failure.class === "usage_limit"
                     ? {
                         ...failure,
-                        resetAt: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {
-                          failedAt: input.completedAt,
-                          zone: codexZone,
-                        }),
+                        resetAt: failureResetAt(
+                          failure,
+                          usesNativeUsageLimits(
+                            input.context.providerThread.nativeThreadRef?.nativeId,
+                          )
+                            ? yield* Ref.get(rateLimitSnapshot)
+                            : undefined,
+                          {
+                            failedAt: input.completedAt,
+                            zone: codexZone,
+                          },
+                        ),
                       }
                     : failure,
                 ...(input.providerRetry === undefined
@@ -8770,13 +8810,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           context: ActiveCodexTurnContext,
           event: CodexRootTerminalEvent,
         ) {
+          const nativeUsage = usesNativeUsageLimits(
+            context.providerThread.nativeThreadRef?.nativeId,
+          );
           let current = event;
           if (event.status === "failed" && context.latestProviderFailure?.needsQuotaCheck) {
             // A stalled 429 alone is inconclusive. Use the latest allowance after the account read.
-            const limit = activeCodexUsageLimit(
-              yield* Ref.get(rateLimitSnapshot),
-              yield* DateTime.now,
-            );
+            const limit = nativeUsage
+              ? activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), yield* DateTime.now)
+              : undefined;
             current = {
               ...event,
               failure: limit
@@ -8795,12 +8837,18 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ...event.failure,
                 resetAt:
                   event.failure.resetAt ??
-                  failureResetAt(event.failure, yield* Ref.get(rateLimitSnapshot)),
+                  (nativeUsage
+                    ? failureResetAt(event.failure, yield* Ref.get(rateLimitSnapshot))
+                    : null),
               },
             };
           }
           yield* emitProviderEvent(current);
-          if (current.status === "failed" && current.failure.class === "usage_limit") {
+          if (
+            nativeUsage &&
+            current.status === "failed" &&
+            current.failure.class === "usage_limit"
+          ) {
             const item = makeProviderFailureTurnItem({
               ...(current.failureItemId === undefined ? {} : { id: current.failureItemId }),
               driver: CODEX_PROVIDER,
@@ -8823,14 +8871,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           context: ActiveCodexTurnContext,
           event: CodexRootTerminalEvent,
         ) {
+          const canReadUsageLimits =
+            usesNativeUsageLimits(context.providerThread.nativeThreadRef?.nativeId) &&
+            !rateLimitsReadRequiresAuth;
           let awaitsReset = false;
-          if (event.status === "failed" && context.latestProviderFailure?.needsQuotaCheck) {
+          if (
+            canReadUsageLimits &&
+            event.status === "failed" &&
+            context.latestProviderFailure?.needsQuotaCheck
+          ) {
             const limit = activeCodexUsageLimit(
               yield* Ref.get(rateLimitSnapshot),
               yield* DateTime.now,
             );
             awaitsReset = limit?.resetAt == null;
-          } else if (event.status === "failed" && event.failure.class === "usage_limit") {
+          } else if (
+            canReadUsageLimits &&
+            event.status === "failed" &&
+            event.failure.class === "usage_limit"
+          ) {
             // The account read only reports the ordinary allowance, never a sharing cap's reset.
             awaitsReset =
               event.failure.resetAt == null &&
@@ -10063,6 +10122,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 endMcpStartupLoad(nativeThreadId);
               }
               pinnedMcpServers.delete(nativeThreadId);
+              nonNativeRouteThreads.delete(nativeThreadId);
               appliedNativeSubagentPolicyKeys.delete(nativeThreadId);
               appliedToolsFingerprints.delete(nativeThreadId);
               loadedBackgroundCompaction.delete(nativeThreadId);
@@ -10117,6 +10177,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
                 withAppServerDeadline("config/read"),
               );
+            if (config !== undefined) {
+              if (routesToNativeOpenai(config)) nonNativeRouteThreads.delete(threadId);
+              else nonNativeRouteThreads.add(threadId);
+            }
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = pinnedMcpServers.get(threadId);
@@ -11451,6 +11515,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   archivedThreads.add(nativeThreadId);
                 }
                 pinnedMcpServers.delete(nativeThreadId);
+                nonNativeRouteThreads.delete(nativeThreadId);
                 appliedNativeSubagentPolicyKeys.delete(nativeThreadId);
                 appliedToolsFingerprints.delete(nativeThreadId);
                 loadedBackgroundCompaction.delete(nativeThreadId);

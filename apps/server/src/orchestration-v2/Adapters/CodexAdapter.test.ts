@@ -4343,6 +4343,74 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "skips account/rateLimits/read on custom endpoints and suppresses repeat reads after auth-required errors",
+    () =>
+      Effect.gen(function* () {
+        const customRoute = yield* openCodexHarness({
+          scenario: "rate-limit-custom-route",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              controller.completeTurn({
+                threadId,
+                turnId,
+                status: "failed",
+                error: { message: "Rate limited", codexErrorInfo: "usageLimitExceeded" },
+              }),
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method === "config/read") {
+                return Effect.succeed({
+                  config: {
+                    model_provider: "t3_byok",
+                    model_providers: { t3_byok: { base_url: "https://proxy.example.com/v1" } },
+                  },
+                  origins: {},
+                });
+              }
+              return fallback();
+            },
+          },
+        });
+        const customTerminal = (yield* customRoute.thread.turn("Continue.")).terminal;
+        assert.equal(customTerminal.status, "failed");
+        assert.equal(
+          customRoute.controller.requests().filter((r) => r.method === "account/rateLimits/read")
+            .length,
+          0,
+        );
+
+        const apiKeyRoute = yield* openCodexHarness({
+          scenario: "rate-limit-auth-required-once",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              controller.completeTurn({
+                threadId,
+                turnId,
+                status: "failed",
+                error: { message: "Rate limited", codexErrorInfo: "usageLimitExceeded" },
+              }),
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "account/rateLimits/read"
+                ? Effect.fail(
+                    codexRpcError(
+                      method,
+                      -32600,
+                      "codex account authentication required to read rate limits",
+                    ),
+                  )
+                : fallback(),
+          },
+        });
+        assert.equal((yield* apiKeyRoute.thread.turn("First.")).terminal.status, "failed");
+        assert.equal((yield* apiKeyRoute.thread.turn("Second.")).terminal.status, "failed");
+        assert.equal(
+          apiKeyRoute.controller.requests().filter((r) => r.method === "account/rateLimits/read")
+            .length,
+          1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #28032 an unlisted codexErrorInfo dropped the failed turn/completed
   it.effect("decodes and fails a turn when Codex reports an unlisted codexErrorInfo", () =>
     Effect.gen(function* () {
