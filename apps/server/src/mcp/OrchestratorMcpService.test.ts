@@ -6918,6 +6918,248 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     );
 
     it.effect(
+      "keeps explicitly requested local hidden models and aliases local without listing peer catalogs, and still routes when their quota is exhausted",
+      () =>
+        Effect.gen(function* () {
+          const catalogCalls: Array<unknown> = [];
+          const remoteCalls: Array<{ readonly target: unknown }> = [];
+          const localCommands: Array<OrchestrationV2ServerCommand> = [];
+          let hiddenModelExhausted = false;
+          const hiddenModel = "gpt-hidden-5";
+          const localTask = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: hiddenModel,
+            status: "running",
+          });
+          const remoteTaskId = NodeId.make("node:delegated-task:remote-hidden");
+          let dispatchedModel = hiddenModel;
+          let dispatchedTask = localTask;
+          const remoteTask: OrchestrationV2Subagent = {
+            ...localTask,
+            id: remoteTaskId,
+            providerInstanceId: gm3InstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: hiddenModel,
+            remoteChild: {
+              environmentId: gm3EnvId,
+              label: "GM3Pro",
+              threadId: ThreadId.make("thread:remote-hidden"),
+              runId: RunId.make("run:remote-hidden"),
+            },
+          };
+          const codexProvider: ServerProvider = {
+            ...providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+            models: [
+              { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null },
+              {
+                slug: hiddenModel,
+                name: "GPT Hidden 5",
+                isCustom: false,
+                capabilities: null,
+                aliases: ["gpt-hidden"],
+              },
+            ],
+          };
+          const claudeProvider = providerSnapshot({
+            instanceId: claudeInstanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+          const peerCatalog: PeerModelCatalogService.PeerModelCatalogService["Service"] = {
+            localCatalog: Effect.succeed({
+              environmentId: defaultEnvDescriptor.environmentId,
+              environmentLabel: defaultEnvDescriptor.label,
+              fetchedAt: "2026-12-29T00:00:00.000Z",
+              providers: [],
+            }),
+            listPeerCatalogs: (catalogInput) =>
+              Effect.sync(() => {
+                catalogCalls.push(catalogInput ?? {});
+                return {
+                  environments: [
+                    {
+                      environmentId: gm3EnvId,
+                      label: "GM3Pro",
+                      status: "reachable" as const,
+                      access: "full-access" as const,
+                      fetchedAt: "2026-12-29T00:00:00.000Z",
+                      partial: false,
+                      providers: [
+                        {
+                          providerInstanceId: gm3InstanceId,
+                          driverKind: ProviderDriverKind.make("codex"),
+                          displayName: "Codex BYOK",
+                          canRunChildTask: true,
+                          quotaStatus: "available" as const,
+                          unavailableReasons: [],
+                          models: [
+                            {
+                              slug: hiddenModel,
+                              name: "GPT Hidden 5",
+                              quotaStatus: "available" as const,
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                };
+              }),
+            evict: () => Effect.void,
+            start: Effect.void,
+          };
+
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+            const hiddenRes = yield* service.delegateTask(scope, {
+              task: "Run hidden model",
+              target: { model: hiddenModel },
+              mode: "async",
+              clientRequestId: "local-hidden-model",
+            });
+            assert.equal(hiddenRes.providerInstanceId, codexInstanceId);
+            assert.equal(hiddenRes.model, hiddenModel);
+            assert.equal(catalogCalls.length, 0);
+            assert.equal(remoteCalls.length, 0);
+
+            const aliasRes = yield* service.delegateTask(scope, {
+              task: "Run hidden model by alias",
+              target: { model: "gpt-hidden" },
+              mode: "async",
+              clientRequestId: "local-hidden-alias",
+            });
+            assert.equal(aliasRes.providerInstanceId, codexInstanceId);
+            assert.equal(aliasRes.model, "gpt-hidden");
+            assert.equal(catalogCalls.length, 0);
+            assert.equal(remoteCalls.length, 0);
+            assert.equal(localCommands.length, 2);
+            assert.deepEqual(
+              localCommands.map(
+                (command) => (command as { modelSelection: unknown }).modelSelection,
+              ),
+              [
+                { instanceId: codexInstanceId, model: hiddenModel },
+                { instanceId: codexInstanceId, model: "gpt-hidden" },
+              ],
+            );
+
+            hiddenModelExhausted = true;
+            const routedRes = yield* service.delegateTask(scope, {
+              task: "Run exhausted hidden model",
+              target: { model: hiddenModel },
+              mode: "async",
+              clientRequestId: "exhausted-hidden-model",
+            });
+            assert.equal(routedRes.taskId, remoteTaskId);
+            assert.equal(catalogCalls.length, 1);
+            assert.equal(remoteCalls.length, 1);
+            assert.deepEqual(remoteCalls[0]?.target, {
+              environmentId: gm3EnvId,
+              providerInstanceId: gm3InstanceId,
+              driverKind: undefined,
+              model: hiddenModel,
+              projectId: undefined,
+            });
+            assert.equal(localCommands.length, 2);
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                settings: {
+                  providerModelPreferences: {
+                    [codexInstanceId]: { hiddenModels: [hiddenModel], modelOrder: [] },
+                  },
+                },
+                providers: [codexProvider, claudeProvider],
+                adapterInstanceIds: [codexInstanceId, claudeInstanceId],
+                wrapProviderRegistry: (real) =>
+                  ProviderRegistry.ProviderRegistry.of({
+                    ...real,
+                    getProviders: Effect.sync(() =>
+                      hiddenModelExhausted
+                        ? [
+                            {
+                              ...codexProvider,
+                              usageLimits: {
+                                checkedAt: "2026-01-01T00:00:00.000Z",
+                                windows: [
+                                  {
+                                    id: "hidden_model_weekly",
+                                    kind: "weekly" as const,
+                                    label: "GPT Hidden 5",
+                                    modelIds: [hiddenModel],
+                                    usedPercent: 100,
+                                    resetsAt: "2099-01-01T00:00:00.000Z",
+                                  },
+                                ],
+                              },
+                            },
+                            claudeProvider,
+                          ]
+                        : [codexProvider, claudeProvider],
+                    ),
+                  }),
+                peerModelCatalog: peerCatalog,
+                wrapRemoteDelegation: (real) =>
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...real,
+                    delegate: (_scope, delegateInput) =>
+                      Effect.sync(() => {
+                        remoteCalls.push({ target: delegateInput.target });
+                        return { taskId: remoteTaskId, initialRunStatus: "running" };
+                      }),
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection([
+                              ...(localCommands.length > 0 ? [dispatchedTask as never] : []),
+                              ...(remoteCalls.length > 0 ? [remoteTask as never] : []),
+                            ])
+                          : {
+                              ...childProjection,
+                              thread: {
+                                ...childProjection.thread,
+                                providerInstanceId: codexInstanceId,
+                                modelSelection: {
+                                  instanceId: codexInstanceId,
+                                  model: dispatchedModel,
+                                },
+                              },
+                            },
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        localCommands.push(command);
+                        dispatchedModel = (command as { modelSelection: { model: string } })
+                          .modelSelection.model;
+                        dispatchedTask = { ...localTask, model: dispatchedModel };
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, dispatchedTask)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect(
       "falls back to local VirtualModel on pre-dispatch unavailability but never on ambiguous replyLost, and routes remote-bound profiles",
       () =>
         Effect.gen(function* () {

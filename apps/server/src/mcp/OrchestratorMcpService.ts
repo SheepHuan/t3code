@@ -2224,31 +2224,52 @@ const make = Effect.gen(function* () {
               now: input.nowMs,
             }),
           );
+          const requestedModel = input.requestedModel;
           if (
-            input.requestedModel !== undefined &&
-            !models.some((entry) => entry.slug === input.requestedModel)
+            requestedModel !== undefined &&
+            !models.some((entry) => entry.slug === requestedModel)
           ) {
-            const antigravityTarget = antigravitySuffixedModel(provider, input.requestedModel);
-            const optionSwitched =
-              antigravityTarget === undefined
-                ? modelCatalogSwitchedByOptions(
-                    provider,
-                    input.requestedModel,
-                    input.requestedOptions,
-                  )
-                : undefined;
-            if (antigravityTarget !== undefined || optionSwitched !== undefined) {
-              const quotaModel = antigravityTarget?.model ?? input.requestedModel;
-              models.push({
-                slug: input.requestedModel,
-                name: input.requestedModel,
-                quotaStatus: resolveProviderQuotaStatus({
-                  provider,
-                  model: quotaModel,
-                  usageLimitSources: input.usageLimitSources,
-                  now: input.nowMs,
-                }),
+            // Hidden models and aliases still resolve locally in resolveTarget; keep them in the
+            // local candidates so placement does not fall through to remote catalogs.
+            const advertised =
+              advertisedModel(provider, requestedModel) ??
+              provider.models.find(
+                (candidate) => candidate.slug.toLowerCase() === requestedModel.toLowerCase(),
+              );
+            if (advertised !== undefined) {
+              const catalogModel = serverProviderModelToCatalogModel({
+                provider,
+                model: advertised,
+                isFavorite: isFavorite(advertised),
+                usageLimitSources: input.usageLimitSources,
+                now: input.nowMs,
               });
+              if (advertised.slug.toLowerCase() === requestedModel.toLowerCase()) {
+                if (!models.some((entry) => entry.slug === advertised.slug)) {
+                  models.push(catalogModel);
+                }
+              } else {
+                models.push({ ...catalogModel, slug: requestedModel });
+              }
+            } else {
+              const antigravityTarget = antigravitySuffixedModel(provider, requestedModel);
+              const optionSwitched =
+                antigravityTarget === undefined
+                  ? modelCatalogSwitchedByOptions(provider, requestedModel, input.requestedOptions)
+                  : undefined;
+              if (antigravityTarget !== undefined || optionSwitched !== undefined) {
+                const quotaModel = antigravityTarget?.model ?? requestedModel;
+                models.push({
+                  slug: requestedModel,
+                  name: requestedModel,
+                  quotaStatus: resolveProviderQuotaStatus({
+                    provider,
+                    model: quotaModel,
+                    usageLimitSources: input.usageLimitSources,
+                    now: input.nowMs,
+                  }),
+                });
+              }
             }
           }
           const quotaStatus =
