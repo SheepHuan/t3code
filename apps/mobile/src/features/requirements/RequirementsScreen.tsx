@@ -981,12 +981,39 @@ function UnifiedRequirementBoard({
     onPress: () => setCreateSheetOpen(true),
   };
 
+  const sourceSummary = sourceChoices.find((option) => option.value === source)?.label;
+  const projectSummary = selectedProject ? selectedProject.title : gt`All projects`;
+  const assigneeSummary =
+    assignee === "me"
+      ? t("Me")
+      : assigneeChoices.find((person) => person.value === assignee)?.label;
+
   const filterSubmenus = appBarMenuItemsFromActions(
     [
-      { id: "source", title: gt`Source`, subactions: sourceActions },
-      { id: "project", title: gt`Project`, subactions: projectActions },
+      {
+        id: "source",
+        title: gt`Source`,
+        subtitle: sourceSummary,
+        image: "globe",
+        subactions: sourceActions,
+      },
+      {
+        id: "project",
+        title: gt`Project`,
+        subtitle: projectSummary,
+        image: "folder",
+        subactions: projectActions,
+      },
       ...(source !== "local"
-        ? [{ id: "assignee", title: gt`Assignee`, subactions: assigneeActions }]
+        ? [
+            {
+              id: "assignee",
+              title: gt`Assignee`,
+              subtitle: assigneeSummary,
+              image: "person.crop.circle",
+              subactions: assigneeActions,
+            },
+          ]
         : []),
     ],
     applyFilterSelection,
@@ -994,7 +1021,8 @@ function UnifiedRequirementBoard({
 
   const savedViewsMenuItem: AppBarMenuItem = {
     id: "saved-views",
-    title: activeSavedView ? gt`Saved views · ${{ name: activeSavedView.name }}` : gt`Saved views`,
+    title: gt`Saved views`,
+    subtitle: activeSavedView?.name,
     icon: "star",
     items: [
       ...savedViews.map((saved): AppBarMenuItem => ({
@@ -1063,55 +1091,76 @@ function UnifiedRequirementBoard({
       ? "line.3.horizontal.decrease.circle.fill"
       : "line.3.horizontal.decrease.circle",
     items: [
-      ...filterSubmenus,
-      ...(hasLabelPicker
-        ? [
-            {
-              id: "labels",
-              title: gt`Labels`,
-              subtitle: labels.length > 0 ? labels.join(", ") : undefined,
-              selected: labels.length > 0,
-              onPress: openLabelPicker,
-            } satisfies AppBarMenuItem,
-          ]
-        : []),
-      savedViewsMenuItem,
       {
-        id: "include-history",
-        title: historyTitle,
-        selected: includeHistory || archived,
-        onPress: () => {
-          const next = !(includeHistory || archived);
-          setIncludeHistory(next);
-          if (!next) setArchived(false);
-        },
+        id: "filter-scope",
+        inline: true,
+        items: [
+          ...filterSubmenus,
+          ...(hasLabelPicker
+            ? [
+                {
+                  id: "labels",
+                  title: gt`Labels`,
+                  icon: "tag",
+                  subtitle: labels.length > 0 ? labels.join(", ") : undefined,
+                  selected: labels.length > 0,
+                  onPress: openLabelPicker,
+                } satisfies AppBarMenuItem,
+              ]
+            : []),
+        ],
       },
       {
-        id: "switch-view",
-        title: view === "board" ? gt`Switch to list view` : gt`Switch to board view`,
-        icon: view === "board" ? "list.number" : "square.grid.2x2",
-        onPress: () => setView((current) => (current === "board" ? "list" : "board")),
+        id: "filter-view",
+        inline: true,
+        items: [
+          savedViewsMenuItem,
+          {
+            id: "include-history",
+            title: historyTitle,
+            icon: "archivebox",
+            selected: includeHistory || archived,
+            onPress: () => {
+              const next = !(includeHistory || archived);
+              setIncludeHistory(next);
+              if (!next) setArchived(false);
+            },
+          },
+          {
+            id: "switch-view",
+            title: view === "board" ? gt`Switch to list view` : gt`Switch to board view`,
+            icon: view === "board" ? "list.number" : "square.grid.2x2",
+            onPress: () => setView((current) => (current === "board" ? "list" : "board")),
+          },
+        ],
       },
       {
-        id: "refresh",
-        title: gt`Refresh`,
-        icon: "arrow.clockwise",
-        disabled: data.isPending,
-        onPress: refresh,
-      },
-      {
-        id: "settings",
-        title: gt`Requirement settings`,
-        icon: "gearshape",
-        onPress: () =>
-          navigation.navigate(
-            "SettingsRequirements",
-            queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
-          ),
+        id: "filter-tools",
+        inline: true,
+        items: [
+          {
+            id: "refresh",
+            title: gt`Refresh`,
+            icon: "arrow.clockwise",
+            disabled: data.isPending,
+            onPress: refresh,
+          },
+          {
+            id: "settings",
+            title: gt`Requirement settings`,
+            icon: "gearshape",
+            onPress: () =>
+              navigation.navigate(
+                "SettingsRequirements",
+                queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
+              ),
+          },
+        ],
       },
       {
         id: "reset",
         title: gt`Reset filters`,
+        icon: "arrow.uturn.backward",
         disabled: !isFiltered,
         onPress: resetFilters,
       },

@@ -602,6 +602,7 @@ function buildDiscoverFixture(options?: {
 }
 
 it("loads catalog and default marketplace rankings on Discover tab, rendering source pills and Installed badge", async () => {
+  await using _viewport = await useDesktopViewport();
   const { overrides, actions } = buildDiscoverFixture();
   await using screen = await render(
     <AppAtomRegistryProvider>
@@ -641,6 +642,26 @@ it("loads catalog and default marketplace rankings on Discover tab, rendering so
     '[data-marketplace-row="go-reviewer"]',
   );
   expect(installedRow?.textContent).toContain("Installed");
+
+  const sortRect = screen
+    .getByRole("combobox", { name: "Sort skills" })
+    .element()
+    .getBoundingClientRect();
+  const verifiedLabelRect = screen
+    .getByRole("switch", { name: "Verified only" })
+    .element()
+    .closest("label")!
+    .getBoundingClientRect();
+  const refreshRect = screen
+    .getByRole("button", { name: "Refresh marketplace" })
+    .element()
+    .getBoundingClientRect();
+  const addSourceRect = screen
+    .getByRole("button", { name: "Add source" })
+    .element()
+    .getBoundingClientRect();
+  expect(sortRect.right).toBeLessThanOrEqual(verifiedLabelRect.left);
+  expect(Math.abs(refreshRect.height - addSourceRect.height)).toBeLessThanOrEqual(1);
 });
 
 it("supports keyword search, source switching, and shows non-blocking partial source warnings", async () => {

@@ -56,6 +56,7 @@ export function useHiddenNavigationTabs() {
     saved?.sharedSlotTab,
     {
       botEnabled,
+      requireWorkbench: Platform.OS === "android",
     },
   );
 }

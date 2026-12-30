@@ -965,7 +965,7 @@ export const mobileUiMessages: Readonly<Record<string, string>> = {
     "环境设置：{settings}\n提供商模型：{models}\n快捷键：{count}\n移动端偏好：{preferences}",
   "Export configuration": "导出配置",
   "Final localhost URL": "最终 localhost URL",
-  "Floating navigation with a separate compose button.": "浮动导航，并提供独立的新建按钮。",
+  "Floating navigation pill at the bottom.": "底部悬浮导航栏。",
   "Fold working and monitoring threads into a Working section. They return to the top of the list when they need you. While this is on, active threads are ordered by time and cannot be moved.":
     "将正在工作和监控中的会话收进进行中分组。需要你处理时，它们会回到列表顶部。开启后，活动会话按时间排序，无法手动移动。",
   "Forget import": "移除导入记录",

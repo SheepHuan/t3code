@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { createContext, use, useMemo, useState, type Dispatch, type ReactNode } from "react";
+import { Platform } from "react-native";
 
 import { activeBotEnabledAtom } from "../../../state/bot";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
@@ -71,7 +72,7 @@ function resolveWorkspaceTabsSelection(
     saved?.hiddenNavigationTabs,
     state.selectedTab,
     saved?.sharedSlotTab,
-    { botEnabled },
+    { botEnabled, requireWorkbench: Platform.OS === "android" },
   );
   const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
   return selected && selected !== state.selectedTab

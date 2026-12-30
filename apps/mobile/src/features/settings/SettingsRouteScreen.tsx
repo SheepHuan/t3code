@@ -405,9 +405,9 @@ function useOverflowRows(): SettingsListRow[] {
   const botName = useActiveBotName();
   const botPetStyle = useActiveBotPetStyle();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
-  // The material bottom bar holds all five primary tabs; the split-view rail holds them too.
-  const capacity = Platform.OS === "android" && androidNavigationStyle === "material" ? 5 : 4;
+  const { themeVariables } = useAppearancePreferences();
+  // Both Material and One UI Android navigation bars (and the split-view rail) hold all five primary tabs.
+  const capacity = Platform.OS === "android" ? 5 : 4;
   const tabs =
     Platform.OS === "android" && layout.usesSplitView
       ? []

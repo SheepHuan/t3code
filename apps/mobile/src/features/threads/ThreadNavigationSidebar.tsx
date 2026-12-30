@@ -154,6 +154,7 @@ interface ThreadNavigationSidebarProps {
   readonly selectedThreadKey: string | null;
   readonly onOpenSettings: () => void;
   readonly onOpenEnvironmentSettings: () => void;
+  readonly onStartNewTask?: () => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
   readonly onOpenPendingTask: (pendingTask: PendingNewTask) => void;
@@ -944,6 +945,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}
       onOpenEnvironments={props.onOpenEnvironmentSettings}
       onOpenSettings={props.onOpenSettings}
+      onStartNewTask={
+        Platform.OS === "android" && floatingTabsEnabled && catalogState.hasConnections
+          ? props.onStartNewTask
+          : undefined
+      }
       search={{
         value: props.searchQuery,
         onChangeText: props.onSearchQueryChange,

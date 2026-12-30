@@ -39,6 +39,7 @@ export type AppBarMenuItem =
   | {
       readonly id: string;
       readonly title?: string;
+      readonly subtitle?: string;
       readonly icon?: string;
       readonly disabled?: boolean;
       readonly inline?: boolean;

@@ -203,6 +203,14 @@ describe("Android Settings tab", () => {
       "bot",
       "requirements",
       "pullRequests",
+      "workbench",
+    ]);
+    expect(androidWorkspaceNavigationTabs(undefined, ["workbench"], true)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+      "settings",
     ]);
     expect(androidWorkspaceNavigationTabs(undefined, [], true)).toEqual([
       "threads",

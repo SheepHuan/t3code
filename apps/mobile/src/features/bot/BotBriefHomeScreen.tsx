@@ -269,14 +269,22 @@ export function BotBriefHomeScreen() {
   const overflowActions: MenuAction[] =
     activeEnvironmentId !== null
       ? [
-          { id: "memory", title: gt`Memory & instructions` },
           {
-            id: "supervision",
-            title: gt({ context: "bot supervision dashboard" })`Supervision`,
+            id: "bot-workspace",
+            title: "",
+            displayInline: true,
+            subactions: [
+              { id: "memory", title: gt`Memory & instructions`, image: "book" },
+              {
+                id: "supervision",
+                title: gt({ context: "bot supervision dashboard" })`Supervision`,
+                image: "eye",
+              },
+            ],
           },
-          { id: "settings", title: gt`Bot settings` },
+          { id: "settings", title: gt`Bot settings`, image: "gearshape" },
         ]
-      : [{ id: "settings", title: gt`Bot settings` }];
+      : [{ id: "settings", title: gt`Bot settings`, image: "gearshape" }];
 
   const headerLeading = (
     <View className="min-w-0 flex-1 flex-row items-center gap-2">

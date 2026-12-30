@@ -13,12 +13,14 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildPolicySkillDiscriminators,
   buildSkillSettingsHash,
   buildWorkbenchSkillItems,
   filterWorkbenchSkillGroups,
   groupWorkbenchSkillItems,
   parseSkillSettingsHash,
   pickPreferredSkillEnvironmentId,
+  sortPolicySkillItemsForEnvironment,
 } from "./skillsWorkbench.logic";
 
 const ENV_MAC = EnvironmentId.make("env-mac");
@@ -349,5 +351,165 @@ describe("skillsWorkbench.logic", () => {
 
     expect(pickPreferredSkillEnvironmentId(items[0]!, [ENV_MAC])).toBeNull();
     expect(pickPreferredSkillEnvironmentId(items[0]!, [ENV_MAC, ENV_OFFLINE])).toBe(ENV_OFFLINE);
+  });
+
+  it("distinguishes duplicate same-name trusted-all definitions by scoped environment and disambiguates identical-env collisions", () => {
+    const bannerAId = SkillId.make("3aa93462-29a4-49af-8c0d-ceaf7dbd723a");
+    const bannerZId = SkillId.make("ad7b6e32-f1b8-4a8a-949d-7ba8fa99f17f");
+    const dupAll1Id = SkillId.make("11111111-1111-4111-8111-111111111111");
+    const dupAll2Id = SkillId.make("22222222-2222-4222-8222-222222222222");
+
+    const bannerMacDef = makeDefinition({
+      id: bannerAId,
+      name: "banner-design",
+      digest: "8d4ba904",
+      environments: { mode: "selected", ids: [ENV_MAC] },
+    });
+    const bannerLinuxDef = makeDefinition({
+      id: bannerZId,
+      name: "banner-design",
+      digest: "8d4ba904",
+      environments: { mode: "selected", ids: [ENV_LINUX] },
+    });
+    const dupAll1 = makeDefinition({
+      id: dupAll1Id,
+      name: "shared-dup",
+      digest: "aaaaaaaa",
+      environments: { mode: "all" },
+    });
+    const dupAll2 = makeDefinition({
+      id: dupAll2Id,
+      name: "shared-dup",
+      digest: "bbbbbbbb",
+      environments: { mode: "all" },
+    });
+
+    const { items } = buildGroups([
+      {
+        environmentId: ENV_MAC,
+        definitions: [bannerMacDef, bannerLinuxDef, dupAll1, dupAll2],
+        installations: [
+          makeInstallation(bannerAId, ENV_MAC, "installed", "8d4ba904"),
+          makeInstallation(bannerZId, ENV_MAC, "not-in-scope", null),
+          makeInstallation(dupAll1Id, ENV_MAC, "installed", "aaaaaaaa"),
+          makeInstallation(dupAll2Id, ENV_MAC, "installed", "bbbbbbbb"),
+        ],
+        releases: [],
+      },
+      {
+        environmentId: ENV_LINUX,
+        definitions: [bannerMacDef, bannerLinuxDef, dupAll1, dupAll2],
+        installations: [
+          makeInstallation(bannerAId, ENV_LINUX, "not-in-scope", null),
+          makeInstallation(bannerZId, ENV_LINUX, "installed", "8d4ba904"),
+          makeInstallation(dupAll1Id, ENV_LINUX, "installed", "aaaaaaaa"),
+          makeInstallation(dupAll2Id, ENV_LINUX, "installed", "bbbbbbbb"),
+        ],
+        releases: [],
+      },
+    ]);
+
+    const sortedForLinux = sortPolicySkillItemsForEnvironment(items, ENV_LINUX);
+    expect(
+      sortedForLinux
+        .filter((item) => item.definition.meta.value.name === "banner-design")
+        .map((item) => item.skillId),
+    ).toEqual([bannerZId, bannerAId]);
+
+    const discriminators = buildPolicySkillDiscriminators(
+      sortedForLinux,
+      new Map([
+        [ENV_MAC, "GM5pro"],
+        [ENV_LINUX, "GM3Pro"],
+      ]),
+    );
+    expect(discriminators.get(`shared:${bannerZId}`)).toEqual({
+      environmentLabel: "GM3Pro",
+      detailLabel: null,
+    });
+    expect(discriminators.get(`shared:${bannerAId}`)).toEqual({
+      environmentLabel: "GM5pro",
+      detailLabel: null,
+    });
+    expect(discriminators.get(`shared:${dupAll1Id}`)).toEqual({
+      environmentLabel: "GM3Pro, GM5pro",
+      detailLabel: "aaaaaaaa",
+    });
+    expect(discriminators.get(`shared:${dupAll2Id}`)).toEqual({
+      environmentLabel: "GM3Pro, GM5pro",
+      detailLabel: "bbbbbbbb",
+    });
+
+    // Retained installedDigest on a not-in-scope installation must not outrank an active in-scope
+    // definition that has not materialized yet, and selected scope must intersect propagation
+    // without falling back to gossip peers when empty.
+    const staleOutOfScopeId = SkillId.make("00000000-0000-4000-8000-000000000001");
+    const activePendingId = SkillId.make("ffffffff-ffff-4fff-8fff-ffffffffffff");
+    const emptySelectedScopeId = SkillId.make("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    const staleOutOfScopeDef = makeDefinition({
+      id: staleOutOfScopeId,
+      name: "edge-dup",
+      digest: "11111111",
+      propagation: { mode: "selected-environments", environmentIds: [ENV_MAC] },
+      environments: { mode: "selected", ids: [ENV_MAC, ENV_LINUX] },
+    });
+    const activePendingDef = makeDefinition({
+      id: activePendingId,
+      name: "edge-dup",
+      digest: "22222222",
+      environments: { mode: "selected", ids: [ENV_LINUX] },
+    });
+    const emptySelectedScopeDef = makeDefinition({
+      id: emptySelectedScopeId,
+      name: "edge-dup",
+      digest: "33333333",
+      environments: { mode: "selected", ids: [] },
+    });
+
+    const { items: edgeItems } = buildGroups([
+      {
+        environmentId: ENV_MAC,
+        definitions: [staleOutOfScopeDef, activePendingDef, emptySelectedScopeDef],
+        installations: [
+          makeInstallation(staleOutOfScopeId, ENV_MAC, "installed", "11111111"),
+          makeInstallation(activePendingId, ENV_MAC, "not-in-scope", null),
+          makeInstallation(emptySelectedScopeId, ENV_MAC, "not-in-scope", null),
+        ],
+        releases: [],
+      },
+      {
+        environmentId: ENV_LINUX,
+        definitions: [staleOutOfScopeDef, activePendingDef, emptySelectedScopeDef],
+        installations: [
+          makeInstallation(staleOutOfScopeId, ENV_LINUX, "not-in-scope", "11111111"),
+          makeInstallation(activePendingId, ENV_LINUX, "waiting-transfer", null),
+          makeInstallation(emptySelectedScopeId, ENV_LINUX, "not-in-scope", null),
+        ],
+        releases: [],
+      },
+    ]);
+
+    const sortedEdgeForLinux = sortPolicySkillItemsForEnvironment(edgeItems, ENV_LINUX);
+    expect(sortedEdgeForLinux.map((item) => item.skillId)[0]).toBe(activePendingId);
+
+    const edgeDiscriminators = buildPolicySkillDiscriminators(
+      sortedEdgeForLinux,
+      new Map([
+        [ENV_MAC, "GM5pro"],
+        [ENV_LINUX, "GM3Pro"],
+      ]),
+    );
+    expect(edgeDiscriminators.get(`shared:${staleOutOfScopeId}`)).toEqual({
+      environmentLabel: "GM5pro",
+      detailLabel: null,
+    });
+    expect(edgeDiscriminators.get(`shared:${activePendingId}`)).toEqual({
+      environmentLabel: "GM3Pro",
+      detailLabel: null,
+    });
+    expect(edgeDiscriminators.get(`shared:${emptySelectedScopeId}`)).toEqual({
+      environmentLabel: null,
+      detailLabel: "org/skills",
+    });
   });
 });

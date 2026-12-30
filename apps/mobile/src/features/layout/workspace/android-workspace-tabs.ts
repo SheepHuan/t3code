@@ -15,18 +15,20 @@ export type AndroidWorkspaceNavigationTab = WorkspaceTab | "settings";
 const WORKSPACE_ROUTES = new Set(["Home", "Thread", "Bot", "PullRequest", "Issue", "Skills"]);
 
 /**
- * Wide rails keep Settings pinned at the end. The Material bottom bar fits five destinations, so
- * it shows every primary tab (Settings lives in the top-right menu). One UI's floating pill keeps
- * four tabs because its separate new-thread button takes the remaining width.
+ * Wide rails keep Settings pinned at the end. Both the Material bottom bar and the One UI floating
+ * pill show all five primary tabs (New thread lives in the top bar so Workbench—and therefore
+ * Settings—is never displaced).
  */
 export function androidWorkspaceNavigationTabs(
   order: readonly unknown[] | undefined,
   hidden: readonly unknown[] | undefined,
   rail: boolean,
-  floating = false,
+  _floating = false,
 ): readonly AndroidWorkspaceNavigationTab[] {
   if (rail) return [...visibleNavigationTabs(order, hidden, 5), "settings"];
-  return visibleNavigationTabs(order, hidden, floating ? 4 : 5);
+  // Non-rail bars host Settings inside Workbench, so stale hidden prefs must never drop it.
+  const effectiveHidden = hidden?.filter((tab) => tab !== "workbench");
+  return visibleNavigationTabs(order, effectiveHidden, 5);
 }
 
 /** Clear native selection when the active destination (such as Settings) is not in the bar. */

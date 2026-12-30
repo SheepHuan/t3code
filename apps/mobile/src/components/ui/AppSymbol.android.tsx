@@ -173,7 +173,7 @@ import IconX from "@tabler/icons-react-native/IconX";
 import type { AndroidSymbol, SFSymbol, SymbolViewProps } from "expo-symbols";
 import { StyleSheet, View } from "react-native";
 import { withUniwind } from "uniwind";
-import { MingCuteIcon, type MingCuteIconName } from "./mingcuteIcons";
+import { HugeiconsIcon, type HugeiconsIconName } from "./hugeiconsIcons";
 
 const ANDROID_ICON_BY_SF_SYMBOL = {
   plusminus: IconPlusMinus,
@@ -447,80 +447,207 @@ export type AppSymbolName =
       android: keyof typeof ANDROID_ICON_BY_MATERIAL_NAME;
     };
 
-export type AppSymbolViewProps = Omit<SymbolViewProps, "name"> & { name: AppSymbolName };
+export type AppSymbolViewProps = Omit<SymbolViewProps, "name"> & {
+  name: AppSymbolName;
+  /** Emboldens Android stroke icons slightly for selected navigation tabs. */
+  emphasized?: boolean;
+};
 
 export function isAppSymbolName(name: string): name is Extract<AppSymbolName, string> {
   return Object.prototype.hasOwnProperty.call(ANDROID_ICON_BY_SF_SYMBOL, name);
 }
 
-const MINGCUTE_BY_SYMBOL: Partial<Record<string, MingCuteIconName>> = {
-  "arrow.left": "arrowLeft",
-  "arrow.up": "arrowUp",
-  "arrow.clockwise": "refresh",
-  "arrow.triangle.2.circlepath": "refresh",
-  "arrow.triangle.branch": "gitBranch",
-  "arrow.branch": "gitBranch",
-  "arrow.triangle.pull": "pr",
-  "arrow.triangle.pull.fill": "pr",
-  "arrow.up.left.and.arrow.down.right": "maximize",
-  "chevron.right": "chevronRight",
-  "chevron.down": "chevronDown",
-  "chart.bar.xaxis": "usage",
-  "chart.bar": "usage",
-  checkmark: "check",
-  "checkmark.circle": "checkCircle",
-  "checkmark.circle.fill": "checkCircle",
-  "checkmark.shield": "shield",
-  clock: "clock",
-  cube: "box",
-  "doc.on.doc": "copy",
-  "square.on.square": "worktree",
-  eye: "eye",
-  "info.circle": "info",
-  keyboard: "keyboard",
-  archivebox: "archive",
-  "archivebox.fill": "archive",
-  folder: "folder",
-  "folder.fill": "folder",
-  "folder.badge.plus": "folderPlus",
-  gearshape: "settings",
-  "bell.badge": "bell",
-  paintbrush: "palette",
-  photo: "photo",
-  pin: "pin",
-  "pin.fill": "pin",
-  plus: "plus",
-  minus: "minus",
-  link: "link",
-  "list.clipboard": "board",
-  "list.clipboard.fill": "board",
-  mic: "mic",
-  "person.crop.circle": "userCircle",
-  desktopcomputer: "computer",
-  laptopcomputer: "computer",
-  magnifyingglass: "search",
-  "line.3.horizontal.decrease.circle": "sliders",
-  "line.3.horizontal.decrease.circle.fill": "sliders",
-  "slider.horizontal.3": "sliders",
-  "server.rack": "server",
-  macmini: "server",
-  "tag.layers": "skills",
-  "square.and.pencil": "edit",
-  "square.grid.2x2": "workbench",
-  "square.grid.2x2.fill": "workbench",
-  "text.bubble": "chat",
-  "text.bubble.fill": "chat",
-  "bubble.left": "chat",
-  "bubble.left.and.bubble.right": "chat",
-  checklist: "checklist",
-  terminal: "terminal",
-  trash: "trash",
-  "tray.and.arrow.down": "download",
-  "tray.and.arrow.up": "upload",
-  "wrench.and.screwdriver": "plug",
-  "cable.connector": "plug",
-  ellipsis: "more",
-  xmark: "close",
+interface HugeiconsMapping {
+  readonly icon: HugeiconsIconName;
+  readonly filled?: boolean;
+}
+
+const stroke = (icon: HugeiconsIconName): HugeiconsMapping => ({ icon });
+const filled = (icon: HugeiconsIconName): HugeiconsMapping => ({ icon, filled: true });
+
+const HUGEICONS_BY_SYMBOL: Partial<Record<string, HugeiconsMapping>> = {
+  // Primary tabs & chat
+  "text.bubble": stroke("chatCircleDots"),
+  "text.bubble.fill": stroke("chatCircleDots"),
+  "ellipsis.bubble": stroke("chatCircleDots"),
+  "bubble.left.and.bubble.right": stroke("chatsCircle"),
+  "bubble.left": stroke("chatCircle"),
+  chat: stroke("chatCircle"),
+  chat_bubble: stroke("chatCircle"),
+  "quote.bubble": stroke("chatCircleText"),
+  "questionmark.bubble": stroke("question"),
+  "questionmark.circle.fill": filled("question"),
+  "list.clipboard": stroke("kanban"),
+  "list.clipboard.fill": stroke("kanban"),
+  "square.grid.2x2": stroke("squaresFour"),
+  "square.grid.2x2.fill": stroke("squaresFour"),
+  // Git & code
+  "arrow.triangle.pull": stroke("gitPullRequest"),
+  "arrow.triangle.pull.fill": stroke("gitPullRequest"),
+  "git.pull-request.closed": stroke("gitPullRequestClosed"),
+  "git.pull-request.draft": stroke("gitPullRequestDraft"),
+  "arrow.triangle.merge": stroke("gitMerge"),
+  "point.topleft.down.curvedto.point.bottomright.up": stroke("gitMerge"),
+  merge: stroke("gitMerge"),
+  "arrow.triangle.branch": stroke("gitBranch"),
+  "arrow.branch": stroke("gitBranch"),
+  "git.commit": stroke("gitCommit"),
+  "file.diff": stroke("gitDiff"),
+  "git.issue": stroke("record"),
+  "circle.inset.filled": stroke("record"),
+  "circle.dashed.inset.filled": stroke("record"),
+  "chevron.left.forwardslash.chevron.right": stroke("code"),
+  terminal: stroke("terminalWindow"),
+  // Top bar, search, filters, actions
+  magnifyingglass: stroke("magnifyingGlass"),
+  "slider.horizontal.3": stroke("slidersHorizontal"),
+  "line.3.horizontal.decrease.circle": stroke("slidersHorizontal"),
+  "line.3.horizontal.decrease.circle.fill": filled("slidersHorizontal"),
+  "line.3.horizontal.decrease": stroke("slidersHorizontal"),
+  "square.and.pencil": stroke("notePencil"),
+  edit: stroke("notePencil"),
+  pencil: stroke("pencilSimple"),
+  "pencil.circle": stroke("pencilSimple"),
+  plus: stroke("plus"),
+  minus: stroke("minus"),
+  remove: stroke("minus"),
+  xmark: stroke("x"),
+  close: stroke("x"),
+  "xmark.circle": stroke("xCircle"),
+  "xmark.circle.fill": filled("xCircle"),
+  checkmark: stroke("check"),
+  check: stroke("check"),
+  "checkmark.circle": stroke("checkCircle"),
+  "checkmark.circle.fill": filled("checkCircle"),
+  ellipsis: stroke("dotsThree"),
+  more_vert: stroke("dotsThreeVertical"),
+  "ellipsis.circle": stroke("dotsThreeCircle"),
+  "line.3.horizontal": stroke("list"),
+  "list.number": stroke("listNumbers"),
+  checklist: stroke("listChecks"),
+  "list.bullet.indent": stroke("treeStructure"),
+  flowchart: stroke("treeStructure"),
+  "point.3.connected.trianglepath.dotted": stroke("shareNetwork"),
+  // Arrows & chevrons
+  "arrow.left": stroke("arrowLeft"),
+  "arrow.right": stroke("arrowRight"),
+  "arrow.up": stroke("arrowUp"),
+  "arrow.down": stroke("arrowDown"),
+  "arrow.up.right": stroke("arrowUpRight"),
+  "arrow.uturn.backward": stroke("arrowUUpLeft"),
+  "arrow.turn.left.up": stroke("arrowUUpLeft"),
+  "arrow.uturn.forward": stroke("arrowUUpRight"),
+  "arrow.clockwise": stroke("arrowsClockwise"),
+  "arrow.triangle.2.circlepath": stroke("arrowsClockwise"),
+  "arrow.up.left.and.arrow.down.right": stroke("arrowsOutSimple"),
+  "arrow.down.right.and.arrow.up.left": stroke("arrowsInSimple"),
+  "arrow.up.arrow.down": stroke("arrowsDownUp"),
+  "arrow.left.arrow.right": stroke("arrowsLeftRight"),
+  "chevron.left": stroke("caretLeft"),
+  "chevron.right": stroke("caretRight"),
+  "chevron.up": stroke("caretUp"),
+  "chevron.down": stroke("caretDown"),
+  keyboard_arrow_up: stroke("caretUp"),
+  keyboard_arrow_down: stroke("caretDown"),
+  // Workbench, Settings, Workspace
+  "chart.bar.xaxis": stroke("chartBar"),
+  "chart.bar": stroke("chartBar"),
+  "tag.layers": stroke("stack"),
+  "square.3.layers.3d": stroke("stack"),
+  clock: stroke("clock"),
+  timer: stroke("clock"),
+  alarm: stroke("alarm"),
+  "alarm.fill": stroke("alarm"),
+  archivebox: stroke("archive"),
+  "archivebox.fill": stroke("archive"),
+  folder: stroke("folder"),
+  "folder.fill": stroke("folder"),
+  folder_open: stroke("folderOpen"),
+  "folder.badge.plus": stroke("folderPlus"),
+  keyboard: stroke("keyboard"),
+  gearshape: stroke("gearSix"),
+  desktopcomputer: stroke("desktop"),
+  macstudio: stroke("desktop"),
+  desktop_windows: stroke("desktop"),
+  laptopcomputer: stroke("laptop"),
+  iphone: stroke("deviceMobile"),
+  smartphone: stroke("deviceMobile"),
+  "server.rack": stroke("hardDrives"),
+  macmini: stroke("hardDrives"),
+  internaldrive: stroke("database"),
+  cloud: stroke("cloud"),
+  "checkmark.shield": stroke("shieldCheck"),
+  "exclamationmark.shield": stroke("shieldWarning"),
+  "exclamationmark.shield.fill": stroke("shieldWarning"),
+  "person.crop.circle": stroke("userCircle"),
+  "person.2": stroke("users"),
+  paintbrush: stroke("palette"),
+  mic: stroke("microphone"),
+  "wrench.and.screwdriver": stroke("plugsConnected"),
+  "cable.connector": stroke("plugsConnected"),
+  build: stroke("plugsConnected"),
+  cube: stroke("cube"),
+  "info.circle": stroke("info"),
+  "bell.badge": stroke("bellRinging"),
+  pin: stroke("pushPin"),
+  "pin.fill": filled("pushPin"),
+  "pin.slash": stroke("pushPinSlash"),
+  eye: stroke("eye"),
+  visibility: stroke("eye"),
+  "eye.slash": stroke("eyeSlash"),
+  link: stroke("link"),
+  trash: stroke("trash"),
+  "tray.and.arrow.down": stroke("downloadSimple"),
+  "tray.and.arrow.up": stroke("uploadSimple"),
+  "doc.on.doc": stroke("copy"),
+  content_copy: stroke("copy"),
+  "square.on.square": stroke("files"),
+  doc: stroke("fileText"),
+  "doc.text": stroke("fileText"),
+  photo: stroke("image"),
+  camera: stroke("camera"),
+  "exclamationmark.triangle": stroke("warning"),
+  "exclamationmark.circle": stroke("warningCircle"),
+  "exclamationmark.circle.fill": filled("warningCircle"),
+  error: stroke("warningCircle"),
+  robot: stroke("robot"),
+  cpu: stroke("robot"),
+  ticket: stroke("ticket"),
+  tag: stroke("tag"),
+  star: stroke("star"),
+  "star.fill": filled("star"),
+  play: stroke("play"),
+  "play.fill": filled("play"),
+  pause: stroke("pause"),
+  "pause.fill": filled("pause"),
+  "stop.fill": filled("stop"),
+  lock: stroke("lock"),
+  "lock.fill": stroke("lock"),
+  key: stroke("key"),
+  globe: stroke("globe"),
+  public: stroke("globe"),
+  wifi: stroke("wifiHigh"),
+  "wifi.slash": stroke("wifiSlash"),
+  "sun.max": stroke("sun"),
+  moon: stroke("moon"),
+  bolt: stroke("lightning"),
+  "bolt.circle": stroke("lightning"),
+  "bolt.horizontal.circle": stroke("lightning"),
+  "square.and.arrow.up": stroke("exportIcon"),
+  safari: stroke("arrowSquareOut"),
+  "sidebar.left": stroke("sidebarSimple"),
+  "square.split.2x1": stroke("columns"),
+  "tag.compass": stroke("compass"),
+  "tag.rocket": stroke("rocketLaunch"),
+  "qrcode.viewfinder": stroke("qrCode"),
+  "slash.circle": stroke("prohibit"),
+  circle: stroke("circle"),
+  "circle.fill": filled("circle"),
+  "circle.dashed": stroke("circleDashed"),
+  target: stroke("target"),
+  brain: stroke("brain"),
+  psychology: stroke("brain"),
+  book: stroke("bookOpen"),
 };
 
 function AppSymbolView(props: AppSymbolViewProps) {
@@ -537,15 +664,16 @@ function AppSymbolView(props: AppSymbolViewProps) {
   // react-native-svg applies style.transform to its inner path around (0,0), so a
   // rotated icon draws outside its box. Transform a wrapping View instead.
   const transformed = StyleSheet.flatten(props.style)?.transform !== undefined;
-  const mingCuteName = MINGCUTE_BY_SYMBOL[materialName ?? sfSymbol ?? ""];
+  const hugeicon = HUGEICONS_BY_SYMBOL[materialName ?? sfSymbol ?? ""];
   const icon =
-    mingCuteName && typeof props.tintColor === "string" ? (
-      <MingCuteIcon
+    hugeicon && typeof props.tintColor === "string" ? (
+      <HugeiconsIcon
         accessibilityLabel={props.accessibilityLabel}
         color={props.tintColor}
-        name={mingCuteName}
+        name={hugeicon.icon}
         size={props.size ?? 24}
-        filled={sfSymbol?.endsWith(".fill") === true}
+        strokeWidth={props.emphasized ? 1.85 : 1.5}
+        filled={hugeicon.filled}
         style={transformed ? undefined : props.style}
         testID={props.testID}
       />
@@ -554,7 +682,7 @@ function AppSymbolView(props: AppSymbolViewProps) {
         accessibilityLabel={props.accessibilityLabel}
         color={props.tintColor}
         size={props.size}
-        strokeWidth={1.5}
+        strokeWidth={props.emphasized ? 1.85 : 1.5}
         style={transformed ? undefined : props.style}
         testID={props.testID}
       />

@@ -208,15 +208,13 @@ export function AndroidWorkspaceNavigation(props: {
           workspace.state.selectedTab,
           root?.settingsOpen ?? false,
           hidden,
-          rail || !floating ? 5 : 4,
+          5,
         ),
   );
-  const showsCompose =
-    !(root?.settingsOpen ?? false) &&
-    workspace.state.selectedTab === "threads" &&
-    connectionState.hasConnections;
+  // New thread lives in the top bar (and split rail), so the floating pill stays centered with all 5 tabs.
+  const showsCompose = false;
   // FloatingWorkspaceTabs clears both safe-area edges when centered over the full window.
-  const rightInset = floating && !showsCompose && props.paneWidth === undefined ? insets.right : 0;
+  const rightInset = floating && props.paneWidth === undefined ? insets.right : 0;
   const barWidth = floatingTabsBarWidth(props.paneWidth ?? window.width, insets.left, rightInset);
   const metrics = floatingTabsMetrics(tabs.length, scale, fabSize, barWidth, props.fillWidth);
   if (!rail && keyboardVisible) return null;
@@ -417,6 +415,7 @@ export function AndroidWorkspaceNavigation(props: {
                         }
                         size={RAIL_ICON_SIZE}
                         tintColor={tint}
+                        emphasized={selected}
                       />
                     )}
                     {tab === "bot" && botBadgeText !== null ? (
@@ -523,6 +522,7 @@ export function AndroidWorkspaceNavigation(props: {
                       }
                       size={iconSize}
                       tintColor={tint}
+                      emphasized={selected}
                     />
                   )}
                   {tab === "bot" && botBadgeText !== null ? (
@@ -615,6 +615,7 @@ export function AndroidWorkspaceNavigation(props: {
                       }
                       size={21}
                       tintColor={tint}
+                      emphasized={selected}
                     />
                   )}
                   {tab === "bot" && botBadgeText !== null ? (

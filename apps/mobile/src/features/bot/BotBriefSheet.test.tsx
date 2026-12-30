@@ -264,30 +264,39 @@ vi.mock("../../components/ui/EmptyState", () => ({
     </div>
   ),
 }));
-vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({
-    actions,
-    onPressAction,
-    children,
-  }: {
-    actions: ReadonlyArray<{ readonly id?: string; readonly title: string }>;
-    onPressAction?: (event: { readonly nativeEvent: { readonly event: string } }) => void;
-    children?: ReactNode;
-  }) => (
-    <div>
-      {children}
-      {actions.map((action) => (
-        <button
-          key={action.id ?? action.title}
-          data-menu-action={action.id}
-          onClick={() => onPressAction?.({ nativeEvent: { event: action.id ?? action.title } })}
-        >
-          {action.title}
-        </button>
-      ))}
-    </div>
-  ),
-}));
+vi.mock("../../components/ui/Menu", () => {
+  type MockAction = {
+    readonly id?: string;
+    readonly title: string;
+    readonly subactions?: ReadonlyArray<MockAction>;
+  };
+  const flatten = (items: ReadonlyArray<MockAction>): ReadonlyArray<MockAction> =>
+    items.flatMap((item) => (item.subactions ? flatten(item.subactions) : [item]));
+  return {
+    Menu: ({
+      actions,
+      onPressAction,
+      children,
+    }: {
+      actions: ReadonlyArray<MockAction>;
+      onPressAction?: (event: { readonly nativeEvent: { readonly event: string } }) => void;
+      children?: ReactNode;
+    }) => (
+      <div>
+        {children}
+        {flatten(actions).map((action) => (
+          <button
+            key={action.id ?? action.title}
+            data-menu-action={action.id}
+            onClick={() => onPressAction?.({ nativeEvent: { event: action.id ?? action.title } })}
+          >
+            {action.title}
+          </button>
+        ))}
+      </div>
+    ),
+  };
+});
 vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: ({ children }: { children?: ReactNode }) => (
     <div data-testid="screen-scroll-view">{children}</div>

@@ -85,7 +85,12 @@ describe("buildThreadTerminalMenu", () => {
 
     expect(menu).not.toBeNull();
     expect(menu!.items.map((section) => section.id)).toEqual(["terminals", "scripts"]);
-    expect(menuActionsFromAppBarItems(menu!.items).map((action) => action.id)).toEqual([
+    const actions = menuActionsFromAppBarItems(menu!.items);
+    expect(actions.map((section) => ({ id: section.id, inline: section.displayInline }))).toEqual([
+      { id: "terminals", inline: true },
+      { id: "scripts", inline: true },
+    ]);
+    expect(actions.flatMap((section) => section.subactions?.map((a) => a.id) ?? [])).toEqual([
       `terminal-${DEFAULT_TERMINAL_ID}`,
       "terminal-new",
       "script-setup",
@@ -105,7 +110,8 @@ describe("buildThreadTerminalMenu", () => {
     });
 
     expect(menu).not.toBeNull();
-    expect(menuActionsFromAppBarItems(menu!.items).map((action) => action.id)).toEqual([
+    const actions = menuActionsFromAppBarItems(menu!.items);
+    expect(actions.flatMap((section) => section.subactions?.map((a) => a.id) ?? [])).toEqual([
       "terminal-new",
       "script-none",
     ]);

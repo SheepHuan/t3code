@@ -2,7 +2,6 @@ import { useGT, useMessages } from "gt-react-native";
 import { OPTIONAL_NAVIGATION_ENTRIES } from "@t3tools/client-runtime/navigation-entries";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -41,18 +40,16 @@ export function SettingsNavigationRouteScreen() {
   const botEnabled = useActiveBotEnabled();
   const botName = useActiveBotName();
   const botPetStyle = useActiveBotPetStyle();
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
-  // The Material bottom bar and the split-view rail both hold all five primary tabs.
-  const capacity =
-    Platform.OS === "android" && (layout.usesSplitView || androidNavigationStyle === "material")
-      ? 5
-      : 4;
+  const { themeVariables } = useAppearancePreferences();
+  // Both Material and One UI Android navigation bars (and the split-view rail) hold all five primary tabs.
+  const capacity = Platform.OS === "android" ? 5 : 4;
+  const workbenchRequired = Platform.OS === "android";
   const enabled = useEnabledNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const hidden = resolveHiddenNavigationTabs(
+  const rawHidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
   );
+  const hidden = workbenchRequired ? rawHidden.filter((tab) => tab !== "workbench") : rawHidden;
   const availableTabs = botEnabled ? order : order.filter((tab) => tab !== "bot");
   const customizable = navigationCustomizationAvailable(availableTabs.length);
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
@@ -67,11 +64,13 @@ export function SettingsNavigationRouteScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
       >
         <Text className="px-2 text-sm text-foreground-muted">
-          {t(
-            customizable
-              ? "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device."
-              : "Tab customization becomes available when there are six sections, including Settings.",
-          )}
+          {Platform.OS === "android" && customizable
+            ? gt`Android navigation shows up to five sections. Workbench stays visible so Settings remains reachable. Saved on this device.`
+            : t(
+                customizable
+                  ? "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device."
+                  : "Tab customization becomes available when there are six sections, including Settings.",
+              )}
         </Text>
         <SettingsSection title={customizable ? gt`Tab order` : gt`Navigation entries`}>
           {availableTabs
@@ -115,7 +114,7 @@ export function SettingsNavigationRouteScreen() {
                       ? gt`Show ${{ tab: tabLabel(tab) }}`
                       : gt`Hide ${{ tab: tabLabel(tab) }}`
                   }
-                  disabled={!ready}
+                  disabled={!ready || (workbenchRequired && tab === "workbench")}
                   onPress={() => {
                     void save({
                       transform: (current) => ({

@@ -203,9 +203,15 @@ it("keeps nested menu state and sends selection only to the matching permitted a
       subtitle: "Up to date",
       subactions: [
         {
-          title: "Review changes",
-          subtitle: "No incoming changes",
-          attributes: { disabled: true },
+          title: "",
+          displayInline: true,
+          subactions: [
+            {
+              title: "Review changes",
+              subtitle: "No incoming changes",
+              attributes: { disabled: true },
+            },
+          ],
         },
       ],
     },
@@ -217,7 +223,8 @@ it("keeps nested menu state and sends selection only to the matching permitted a
   for (const id of [
     actions[0]?.id,
     actions[1]?.id,
-    ...actions.slice(2).map((menu) => menu.subactions?.[0]?.id),
+    actions[2]?.subactions?.[0]?.subactions?.[0]?.id,
+    actions[3]?.subactions?.[0]?.id,
   ]) {
     if (id !== undefined) select(id);
   }
@@ -225,6 +232,25 @@ it("keeps nested menu state and sends selection only to the matching permitted a
   expect(openTerminal).toHaveBeenCalledOnce();
   expect(review).not.toHaveBeenCalled();
   expect(busy).not.toHaveBeenCalled();
+});
+
+it("disables an overflow menu whose inline sections contain no leaf items", () => {
+  const { actions } = createAndroidHeaderOverflow(
+    [],
+    [
+      {
+        ...git,
+        items: [{ id: "empty-group", inline: true, items: [] }],
+      },
+    ],
+  );
+  expect(actions).toMatchObject([
+    {
+      title: "Git controls",
+      subactions: [],
+      attributes: { disabled: true },
+    },
+  ]);
 });
 
 it("keeps only the leading compact primary menu when two would crowd the title", () => {

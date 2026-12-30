@@ -531,12 +531,12 @@ it("Back from the Pulls tab returns to Threads instead of leaving the app", asyn
   expect(pressBack()).toBe(false);
 });
 
-it("hides the Android compose FAB while the soft keyboard is visible without dropping bottom clearance", async () => {
+it("preserves floating-pill bottom clearance while the soft keyboard is visible without rendering a bottom FAB", async () => {
   using _actEnvironment = setup(true, true, selected("usage"));
   mocks.keyboardShowing = true;
 
   const expectedBarWidth = floatingTabsBarWidth(400, 0);
-  // The mocked navigation enables three tabs; the FAB metrics cap at four.
+  // The mocked navigation enables three tabs; floating pill metrics cap at five.
   const expectedMetrics = floatingTabsMetrics(3, 1, 56, expectedBarWidth);
   const expectedClearance = 24 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedMetrics.height;
 
@@ -567,18 +567,14 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
   expect(observedBottomInset).toBe(24);
 });
 
-it("renders the Android compose FAB only on the threads workspace tab", async () => {
+it("renders no bottom compose FAB overlay on any Android workspace tab", async () => {
   using _actEnvironment = setup(false, false, selected("threads"));
 
   const root = createRoot(document.createElement("div"));
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
+  expect(mocks.renderedPressables).toHaveLength(0);
 
-  expect(mocks.renderedPressables).toContainEqual(
-    expect.objectContaining({ accessibilityLabel: "New thread" }),
-  );
-
-  mocks.renderedPressables.length = 0;
   mocks.state = selected("pullRequests");
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
   expect(mocks.renderedPressables).toHaveLength(0);

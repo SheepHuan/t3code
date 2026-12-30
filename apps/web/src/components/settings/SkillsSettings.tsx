@@ -60,6 +60,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
@@ -77,9 +78,11 @@ import {
 import { useMergedTagRegistry } from "../../state/tags";
 import { SkillCliExportControls, SkillScopePropagationEditor } from "../skills/SkillPolicyEditors";
 import {
+  buildPolicySkillDiscriminators,
   buildWorkbenchSkillItems,
   parseSkillSettingsHash,
   pickPreferredSkillEnvironmentId,
+  sortPolicySkillItemsForEnvironment,
   type WorkbenchSkillItem,
 } from "../skills/skillsWorkbench.logic";
 import {
@@ -3486,20 +3489,6 @@ function movePolicyListboxFocus(event: KeyboardEvent<HTMLElement>): void {
   options[nextIndex]?.focus();
 }
 
-function hashMatchRelevance(item: WorkbenchSkillItem, environmentId: EnvironmentId): number {
-  let score = 0;
-  if (item.definitionEnvironmentIds.has(environmentId) || item.installations.has(environmentId)) {
-    score += 4;
-  }
-  if (item.installations.get(environmentId)?.installedDigest != null) {
-    score += 2;
-  }
-  if (item.originEnvironmentId === environmentId) {
-    score += 1;
-  }
-  return score;
-}
-
 export function SyncedEnvironmentSkillsSettings({
   environmentId,
   connected,
@@ -3518,6 +3507,7 @@ export function SyncedEnvironmentSkillsSettings({
   const [prevHash, setPrevHash] = useState(hash);
   const [tab, setTab] = useState<SyncedSettingsTab>("policies");
   const [policySearch, setPolicySearch] = useState("");
+  const policySearchInputRef = useRef<HTMLInputElement>(null);
   const [selectedPolicySkillKey, setSelectedPolicySkillKey] = useState<string | null>(null);
   if (prevHash !== hash) {
     setPrevHash(hash);
@@ -3671,14 +3661,16 @@ export function SyncedEnvironmentSkillsSettings({
     data?.sources.filter((source) => source.kind !== "mtskills" || source.enabled) ?? [];
   const skillsEnabled = visibleSources.some((source) => source.kind === "mtskills");
 
-  const environmentSkillItems = buildWorkbenchSkillItems(registry).filter(
-    (item) => item.kind === "shared" || item.originEnvironmentId === environmentId,
+  const environmentSkillItems = sortPolicySkillItemsForEnvironment(
+    buildWorkbenchSkillItems(registry).filter(
+      (item) => item.kind === "shared" || item.originEnvironmentId === environmentId,
+    ),
+    environmentId,
   );
-  const policySkillNameCounts = new Map<string, number>();
-  for (const item of environmentSkillItems) {
-    const normalizedName = item.definition.meta.value.name.trim().toLowerCase();
-    policySkillNameCounts.set(normalizedName, (policySkillNameCounts.get(normalizedName) ?? 0) + 1);
-  }
+  const policySkillDiscriminators = buildPolicySkillDiscriminators(
+    environmentSkillItems,
+    environmentLabels,
+  );
   const policyQuery = policySearch.trim().toLowerCase();
   const filteredPolicyItems =
     policyQuery.length === 0
@@ -3686,19 +3678,20 @@ export function SyncedEnvironmentSkillsSettings({
       : environmentSkillItems.filter((item) => {
           const name = item.definition.meta.value.name.toLowerCase();
           const desc = item.definition.meta.value.description.toLowerCase();
-          return name.includes(policyQuery) || desc.includes(policyQuery);
+          const discriminator = policySkillDiscriminators.get(item.key);
+          const envMatch =
+            discriminator?.environmentLabel?.toLowerCase().includes(policyQuery) ?? false;
+          const detailMatch =
+            discriminator?.detailLabel?.toLowerCase().includes(policyQuery) ?? false;
+          return (
+            name.includes(policyQuery) || desc.includes(policyQuery) || envMatch || detailMatch
+          );
         });
   const hashMatchedItem =
     hashSkillName !== null
-      ? ([...environmentSkillItems]
-          .filter((item) => item.definition.meta.value.name.trim().toLowerCase() === hashSkillName)
-          .sort((left, right) => {
-            const scoreDiff =
-              hashMatchRelevance(right, environmentId) - hashMatchRelevance(left, environmentId);
-            if (scoreDiff !== 0) return scoreDiff;
-            if (left.kind !== right.kind) return left.kind === "shared" ? -1 : 1;
-            return left.key < right.key ? -1 : left.key > right.key ? 1 : 0;
-          })[0] ?? null)
+      ? (environmentSkillItems.find(
+          (item) => item.definition.meta.value.name.trim().toLowerCase() === hashSkillName,
+        ) ?? null)
       : null;
   const visibleHashMatchedItem =
     hashMatchedItem !== null && filteredPolicyItems.some((item) => item.key === hashMatchedItem.key)
@@ -3849,83 +3842,119 @@ export function SyncedEnvironmentSkillsSettings({
               </p>
             ) : (
               <div className="grid gap-4 lg:grid-cols-[minmax(200px,0.75fr)_minmax(0,1.25fr)]">
-                <div className="flex flex-col gap-2">
-                  <InputGroup>
-                    <InputGroupAddon>
-                      <SearchIcon aria-hidden="true" />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      size="sm"
-                      aria-label={gt`Filter skills for policy settings`}
-                      placeholder={gt`Filter skills`}
-                      value={policySearch}
-                      onChange={(event) => setPolicySearch(event.target.value)}
-                    />
-                  </InputGroup>
-                  {filteredPolicyItems.length === 0 ? (
-                    <p className="px-2.5 py-4 text-xs text-muted-foreground">
-                      {gt`No matching skills`}
-                    </p>
-                  ) : (
-                    <div
-                      role="listbox"
-                      aria-label={gt`Skills policy list`}
-                      onKeyDown={movePolicyListboxFocus}
-                      className="flex max-h-96 flex-col gap-0.5 overflow-y-auto"
-                    >
-                      {filteredPolicyItems.map((item) => {
-                        const selected = activePolicyItem?.key === item.key;
-                        const normalizedName = item.definition.meta.value.name.trim().toLowerCase();
-                        const isDuplicateName =
-                          (policySkillNameCounts.get(normalizedName) ?? 0) > 1;
-                        const holderEnvLabels = Array.from(
-                          new Set([...item.definitionEnvironmentIds, ...item.installations.keys()]),
-                        ).map((id) => environmentLabels.get(id) ?? id);
-                        const duplicateDiscriminator =
-                          holderEnvLabels.length > 0
-                            ? holderEnvLabels.join(", ")
-                            : item.definition.meta.value.source.locator || item.skillId;
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            tabIndex={selected ? 0 : -1}
-                            data-settings-skill-row={item.key}
-                            onClick={() => setSelectedPolicySkillKey(item.key)}
-                            className={
-                              selected
-                                ? "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg bg-accent px-2.5 py-2 text-left text-xs font-medium text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                                : "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                            }
-                          >
-                            <span className="truncate font-mono text-foreground">
-                              {item.definition.meta.value.name}
-                            </span>
-                            <span className="truncate text-2xs text-muted-foreground">
-                              {item.kind === "local-only" ? gt`Local only` : gt`Synced`} ·{" "}
-                              {t(skillPolicies[item.definition.meta.value.policy])}
-                            </span>
-                            {isDuplicateName ? (
-                              <span
-                                data-privacy={holderEnvLabels.length > 0 ? "project" : undefined}
-                                className="truncate font-mono text-2xs text-muted-foreground/80"
-                              >
-                                {duplicateDiscriminator}
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      })}
+                <div
+                  className={
+                    activePolicyItem !== null
+                      ? "flex min-w-0 flex-col gap-2 lg:relative lg:min-h-112"
+                      : "flex min-w-0 flex-col gap-2"
+                  }
+                >
+                  <div
+                    className={
+                      activePolicyItem !== null
+                        ? "flex min-h-0 flex-col gap-2 lg:absolute lg:inset-0"
+                        : "flex min-h-0 flex-col gap-2"
+                    }
+                  >
+                    <div className="shrink-0">
+                      <InputGroup>
+                        <InputGroupAddon>
+                          <SearchIcon aria-hidden="true" />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          ref={policySearchInputRef}
+                          size="sm"
+                          aria-label={gt`Filter skills for policy settings`}
+                          placeholder={gt`Filter skills`}
+                          value={policySearch}
+                          onChange={(event) => setPolicySearch(event.target.value)}
+                        />
+                        {policySearch.length > 0 ? (
+                          <InputGroupAddon align="inline-end">
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={gt`Clear search`}
+                              onClick={() => {
+                                setPolicySearch("");
+                                policySearchInputRef.current?.focus();
+                              }}
+                            >
+                              <XIcon />
+                            </Button>
+                          </InputGroupAddon>
+                        ) : null}
+                      </InputGroup>
                     </div>
-                  )}
+                    {filteredPolicyItems.length === 0 ? (
+                      <p className="px-2.5 py-4 text-xs text-muted-foreground">
+                        {gt`No matching skills`}
+                      </p>
+                    ) : (
+                      <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border/70 p-1 lg:flex-1">
+                        <div
+                          role="listbox"
+                          aria-label={gt`Skills policy list`}
+                          onKeyDown={movePolicyListboxFocus}
+                          className="scrollbar-gutter-stable scroll-py-1 flex max-h-96 min-h-0 flex-col gap-0.5 overflow-x-hidden overflow-y-auto pe-1 lg:max-h-none lg:flex-1"
+                        >
+                          {filteredPolicyItems.map((item) => {
+                            const selected = activePolicyItem?.key === item.key;
+                            const discriminator = policySkillDiscriminators.get(item.key);
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                tabIndex={selected ? 0 : -1}
+                                data-settings-skill-row={item.key}
+                                onClick={() => setSelectedPolicySkillKey(item.key)}
+                                className={
+                                  selected
+                                    ? "flex w-full shrink-0 cursor-pointer flex-col gap-0.5 rounded-md bg-accent px-2.5 py-2 text-left text-xs font-medium text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                                    : "flex w-full shrink-0 cursor-pointer flex-col gap-0.5 rounded-md px-2.5 py-2 text-left text-xs text-muted-foreground outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                                }
+                              >
+                                <span className="truncate font-mono text-foreground">
+                                  {item.definition.meta.value.name}
+                                </span>
+                                <span className="truncate text-2xs text-muted-foreground">
+                                  {item.kind === "local-only" ? gt`Local only` : gt`Synced`} ·{" "}
+                                  {t(skillPolicies[item.definition.meta.value.policy])}
+                                </span>
+                                {discriminator !== undefined ? (
+                                  <span className="truncate font-mono text-2xs text-muted-foreground/80">
+                                    {discriminator.environmentLabel !== null ? (
+                                      <span data-privacy="project">
+                                        {discriminator.environmentLabel}
+                                      </span>
+                                    ) : null}
+                                    {discriminator.environmentLabel !== null &&
+                                    discriminator.detailLabel !== null
+                                      ? " · "
+                                      : null}
+                                    {discriminator.detailLabel !== null
+                                      ? discriminator.detailLabel
+                                      : null}
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {activePolicyItem !== null ? (
-                  <div className="flex flex-col gap-5 rounded-lg border border-border/70 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
-                      <div className="min-w-0">
+                  <div
+                    data-settings-skill-detail=""
+                    className="flex min-w-0 flex-col gap-5 rounded-lg border border-border/70 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2 border-b border-border/60 pb-3">
+                      <div className="min-w-0 flex-1">
                         <h4 className="truncate font-mono text-sm font-semibold text-foreground">
                           {activePolicyItem.definition.meta.value.name}
                         </h4>
@@ -3936,9 +3965,11 @@ export function SyncedEnvironmentSkillsSettings({
                             : ""}
                         </p>
                       </div>
-                      <Badge variant="outline" size="sm">
-                        {activePolicyItem.definition.desiredRelease.value.digest.slice(0, 8)}
-                      </Badge>
+                      <div className="shrink-0">
+                        <Badge variant="outline" size="sm">
+                          {activePolicyItem.definition.desiredRelease.value.digest.slice(0, 8)}
+                        </Badge>
+                      </div>
                     </div>
 
                     <SkillScopePropagationEditor

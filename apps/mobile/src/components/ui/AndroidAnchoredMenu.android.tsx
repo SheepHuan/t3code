@@ -24,7 +24,7 @@ import { MenuPopup } from "./MenuPopup";
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
 // Material 3 expressive corner radius for popup menus.
-const MENU_CORNER_RADIUS = 12;
+const MENU_CORNER_RADIUS = 14;
 
 function findMenuActionInLevel(
   level: readonly MenuAction[],
