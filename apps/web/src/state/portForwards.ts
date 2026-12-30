@@ -87,10 +87,10 @@ class PortForwardLocalityError extends Schema.TaggedError<PortForwardLocalityErr
   }
 }
 
-// A probe can fail while the environment is briefly unreachable (a reconnect race); retry a
-// bounded number of times so persistent tunnel failures settle to "unknown" until reconnect.
-const LOCALITY_RETRY_TIMES = 5;
-const LOCALITY_RETRY_SCHEDULE = Schedule.exponential("1 second");
+// Wait out the desktop's negative-cache backoff (15s, then 30s) between probes; retrying inside
+// it only replays the cached failure over IPC. Persistent failures settle to "unknown" until reconnect.
+const LOCALITY_RETRY_TIMES = 2;
+const LOCALITY_RETRY_SCHEDULE = Schedule.exponential("16 seconds");
 
 export function createLocalityResultAtom(input: {
   readonly transportSessionAtom: (
