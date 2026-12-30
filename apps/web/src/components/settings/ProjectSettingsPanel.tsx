@@ -559,7 +559,9 @@ function ProjectDetail({
                         >
                           <TagGlyph
                             icon={tag.icon}
-                            className="size-3 shrink-0 text-muted-foreground"
+                            color={tag.color}
+                            neutralClassName="text-muted-foreground"
+                            className="size-3 shrink-0"
                           />
                           <span>{tag.name}</span>
                           {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}

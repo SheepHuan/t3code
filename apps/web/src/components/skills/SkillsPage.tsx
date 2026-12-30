@@ -816,7 +816,9 @@ function SkillsPageContent() {
                                   <span className="flex min-w-0 items-center gap-2">
                                     <TagGlyph
                                       icon={tag.icon}
-                                      className="size-3 text-muted-foreground"
+                                      color={tag.color}
+                                      neutralClassName="text-muted-foreground"
+                                      className="size-3"
                                     />
                                     <span className="truncate">{tag.name}</span>
                                   </span>

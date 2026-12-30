@@ -1260,7 +1260,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly open: boolean;
     readonly initialTagFilter: TagId | null;
     readonly initialSelectedKeys: ReadonlyArray<string>;
-  }>({ open: false, initialTagFilter: null, initialSelectedKeys: [] });
+    readonly initialEnvironmentScope?: EnvironmentId | "all" | null;
+  }>({
+    open: false,
+    initialTagFilter: null,
+    initialSelectedKeys: [],
+    initialEnvironmentScope: null,
+  });
   const [scratchTagDialogState, setScratchTagDialogState] = useState<{
     readonly open: boolean;
     readonly environmentId: EnvironmentId;
@@ -4121,7 +4127,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : (remainingEnvironmentIds[0] ?? null)
       : null);
   const openNewThreadPicker = () =>
-    setRepoPickerState({ open: true, initialTagFilter: null, initialSelectedKeys: [] });
+    setRepoPickerState({
+      open: true,
+      initialTagFilter: null,
+      initialSelectedKeys: [],
+      initialEnvironmentScope: null,
+    });
 
   const applyRepositoryScopeSelection = (selection: RepositoryScopePickerSelection) => {
     if (isMobile) setOpenMobile(false);
@@ -4208,6 +4219,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           open: true,
           initialTagFilter: action.initialTagFilter,
           initialSelectedKeys: action.initialSelectedKeys,
+          initialEnvironmentScope: action.initialEnvironmentScope ?? null,
         });
         return;
       }
@@ -4266,7 +4278,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const target = action.projects[0]!;
         const ref = scopeProjectRef(target.environmentId, target.id);
         applyRepositoryScopeSelection({
-          projectRef: effectiveEnvironmentId === null ? readNewThreadProjectRef(ref) : ref,
+          projectRef:
+            effectiveEnvironmentId === null && !action.usedPreferredEnvironment
+              ? readNewThreadProjectRef(ref)
+              : ref,
           selectedProjectIds: null,
           initialScratchTagIds: null,
         });
@@ -4822,7 +4837,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? occurrence.secondaryTagIds.flatMap((id) => {
                                   const tag = tagRegistry.activeTagsById.get(id);
                                   return tag
-                                    ? [{ id: tag.id, name: tag.name, icon: tag.icon ?? null }]
+                                    ? [
+                                        {
+                                          id: tag.id,
+                                          name: tag.name,
+                                          color: tag.color,
+                                          icon: tag.icon ?? null,
+                                        },
+                                      ]
                                     : [];
                                 })
                               : undefined;
@@ -5273,7 +5295,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         open={repoPickerState.open}
         initialTagFilter={repoPickerState.initialTagFilter}
         initialSelectedKeys={repoPickerState.initialSelectedKeys}
-        initialEnvironmentScope={effectiveEnvironmentId}
+        initialEnvironmentScope={repoPickerState.initialEnvironmentScope ?? effectiveEnvironmentId}
         excludedEnvironmentIds={excludedEnvironmentIds}
         onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
         onConfirm={applyRepositoryScopeSelection}
@@ -5324,7 +5346,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               })
             : []
         }
+        environments={environments}
         environmentLabelsById={environmentLabelById}
+        environmentMachinesById={environmentMachineById}
         saving={tagMutationPending}
         onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
         onSave={({ name, color, icon, draftScopeDefault }) => {

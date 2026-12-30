@@ -14,7 +14,10 @@ import {
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   resolveTagDraftScopeDefault,
+  resolveTagPreferredEnvironmentId,
+  resolveTagPreferredRepositoryKeys,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
@@ -35,9 +38,10 @@ import {
 import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
+import { cn } from "~/lib/utils";
 import { filterNonBotProjects } from "../../lib/bot";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironmentMachines, useEnvironments } from "../../state/environments";
 import {
   useProjects,
   useQuietThreadShells,
@@ -48,7 +52,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../../state/tags";
 import { TagEditDialog } from "../ScratchThreadTagDialog";
-import { TagGlyph } from "../TagGlyph";
+import { nextDefaultTagColor, TagGlyph, tagColorIconBadgeClassName } from "../TagGlyph";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -68,6 +72,7 @@ export interface TagsAndRepositoriesSettingsProps {
     readonly environmentId: EnvironmentId;
     readonly label: string;
   }>;
+  readonly environmentMachinesById?: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly confirmDelete?: (message: string) => Promise<boolean>;
   readonly embedded?: boolean;
 }
@@ -82,6 +87,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   const contextServerConfigs = useServerConfigs();
   const contextRepositoryUsage = useRepositoryUsage(props.repositoryUsage === undefined);
   const contextEnvironments = useEnvironments().environments;
+  const contextMachinesById = useEnvironmentMachines();
 
   const tagRegistry = props.tagRegistry ?? contextTagRegistry;
   const { createTag, updateTag, deleteTag, setRepositoryTags, reorderTags } =
@@ -90,6 +96,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     props.projects ?? filterNonBotProjects(contextProjects, contextThreads, contextServerConfigs);
   const repositoryUsage = props.repositoryUsage ?? contextRepositoryUsage;
   const environments = props.environments ?? contextEnvironments;
+  const environmentMachinesById = props.environmentMachinesById ?? contextMachinesById;
 
   const [dialogState, setDialogState] = useState<{
     readonly open: boolean;
@@ -152,23 +159,47 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
     singleRepos.map((repo) => [repo.repositoryKey, repo.displayName]),
   );
 
-  const describeDraftScopeDefault = (tag: TagEntity): string | null => {
+  const describeDraftScopeDefaults = (tag: TagEntity): ReadonlyArray<string> => {
     const config = resolveTagDraftScopeDefault(tag);
-    switch (config.mode) {
-      case "auto":
-        return null;
-      case "ask":
-        return gt`Default: Always ask`;
-      case "scratch":
-        return gt`Default: No repository`;
-      case "repositories":
-        if (config.repositoryKeys.length === 1) {
-          const key = config.repositoryKeys[0]!;
-          const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
-          return gt`Default: ${{ repository: name }}`;
-        }
-        return gt`Default: ${{ count: config.repositoryKeys.length }} repositories`;
+    const preferredEnvId = resolveTagPreferredEnvironmentId(tag);
+    const preferredRepoKeys = resolveTagPreferredRepositoryKeys(tag);
+    const parts: string[] = [];
+    if (preferredEnvId !== null) {
+      parts.push(
+        gt`Server: ${{ environment: envLabelById.get(preferredEnvId) ?? preferredEnvId }}`,
+      );
     }
+    const formatPreferredRepos = (): string | null => {
+      if (preferredRepoKeys.length === 0) return null;
+      if (preferredRepoKeys.length === 1) {
+        const key = preferredRepoKeys[0]!;
+        const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+        return gt`Default: ${{ repository: name }}`;
+      }
+      return gt`Default: ${{ count: preferredRepoKeys.length }} repositories`;
+    };
+    switch (config.mode) {
+      case "auto": {
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+      case "ask": {
+        parts.push(gt`Default: Always ask`);
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+      case "scratch":
+        parts.push(gt`Default: No repository`);
+        break;
+      case "repositories": {
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+    }
+    return parts;
   };
 
   const handleSaveTag = async (input: {
@@ -289,18 +320,25 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
         ) : (
           tagRegistry.tags.map((tag, index) => {
             const boundCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
-            const defaultSummary = describeDraftScopeDefault(tag);
+            const defaultSummaries = describeDraftScopeDefaults(tag);
             const descriptionParts = [
               ...(tag.pinnedAt ? [gt`Pinned`] : []),
               gt`${{ count: boundCount }} bound repositories`,
-              ...(defaultSummary ? [defaultSummary] : []),
+              ...defaultSummaries,
             ];
             return (
               <SettingsRow
                 key={tag.id}
                 title={
                   <span className="inline-flex items-center gap-2">
-                    <TagGlyph icon={tag.icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span
+                      className={cn(
+                        "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
+                        tagColorIconBadgeClassName(tag.color),
+                      )}
+                    >
+                      <TagGlyph icon={tag.icon} color={tag.color} className="size-3.5 shrink-0" />
+                    </span>
                     <span>{tag.name}</span>
                   </span>
                 }
@@ -409,7 +447,9 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                         >
                           <TagGlyph
                             icon={tag.icon}
-                            className="size-3 shrink-0 text-muted-foreground"
+                            color={tag.color}
+                            neutralClassName="text-muted-foreground"
+                            className="size-3 shrink-0"
                           />
                           <span>{tag.name}</span>
                           {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}
@@ -427,6 +467,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
       <TagEditDialog
         open={dialogState.open}
         tag={dialogState.tag}
+        defaultColor={nextDefaultTagColor(tagRegistry.tags.length)}
         boundRepositories={
           dialogState.tag
             ? deriveTagBoundRepositories({
@@ -438,7 +479,9 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
               })
             : []
         }
+        environments={environments}
         environmentLabelsById={envLabelById}
+        environmentMachinesById={environmentMachinesById}
         saving={saving}
         onOpenChange={(open) => setDialogState((current) => ({ ...current, open }))}
         onSave={(input) => {

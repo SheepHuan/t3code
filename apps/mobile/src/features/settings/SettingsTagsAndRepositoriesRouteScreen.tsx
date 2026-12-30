@@ -11,7 +11,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   IsoDateTime,
+  resolveEnvironmentMachineKind,
   resolveTagDraftScopeDefault,
+  resolveTagPreferredEnvironmentId,
+  resolveTagPreferredRepositoryKeys,
   type ProjectIconColor,
   type TagDraftScopeDefault,
   type TagEntity,
@@ -31,11 +34,13 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects, useRepositoryUsage } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
-import { TagGlyph } from "../tags/TagGlyph";
+import { TagGlyph, tagColorBadgeBackgroundClassName } from "../tags/TagGlyph";
 import { TagEditorSheet } from "../tags/TagEditorSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -97,7 +102,12 @@ function RepositoryTagBindingSheet(props: {
                     checked ? "bg-subtle" : "active:bg-subtle",
                   )}
                 >
-                  <TagGlyph icon={tag.icon} size={15} tintColorClassName="accent-icon-muted" />
+                  <TagGlyph
+                    icon={tag.icon}
+                    color={tag.color}
+                    size={15}
+                    tintColorClassName="accent-icon-muted"
+                  />
                   <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
                     {tag.name}
                   </Text>
@@ -226,28 +236,64 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
     Dialog.alert(title, errorDisplayMessage(cause, m) ?? gt`Something went wrong.`);
   };
 
+  const editorEnvironments = useMemo(
+    () =>
+      Array.from(environmentLabelsById.entries(), ([environmentId, label]) => ({
+        environmentId,
+        label,
+        machineKind: resolveEnvironmentMachineKind(
+          appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+        ),
+      })),
+    [environmentLabelsById],
+  );
+
   const repoDisplayNameByKey = useMemo(
     () => new Map(repositories.map((repo) => [repo.repositoryKey, repo.displayName] as const)),
     [repositories],
   );
 
-  const describeDraftScopeDefault = (tag: TagEntity): string | null => {
+  const describeDraftScopeDefaults = (tag: TagEntity): ReadonlyArray<string> => {
     const config = resolveTagDraftScopeDefault(tag);
-    switch (config.mode) {
-      case "auto":
-        return null;
-      case "ask":
-        return gt`Default: Always ask`;
-      case "scratch":
-        return gt`Default: No repository`;
-      case "repositories":
-        if (config.repositoryKeys.length === 1) {
-          const key = config.repositoryKeys[0]!;
-          const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
-          return gt`Default: ${{ repository: name }}`;
-        }
-        return gt`Default: ${{ count: config.repositoryKeys.length }} repositories`;
+    const preferredEnvId = resolveTagPreferredEnvironmentId(tag);
+    const preferredRepoKeys = resolveTagPreferredRepositoryKeys(tag);
+    const parts: string[] = [];
+    if (preferredEnvId !== null) {
+      parts.push(
+        gt`Server: ${{ environment: environmentLabelsById.get(preferredEnvId) ?? preferredEnvId }}`,
+      );
     }
+    const formatPreferredRepos = (): string | null => {
+      if (preferredRepoKeys.length === 0) return null;
+      if (preferredRepoKeys.length === 1) {
+        const key = preferredRepoKeys[0]!;
+        const name = repoDisplayNameByKey.get(key) ?? resolveRepositoryDisplayName(key, []);
+        return gt`Default: ${{ repository: name }}`;
+      }
+      return gt`Default: ${{ count: preferredRepoKeys.length }} repositories`;
+    };
+    switch (config.mode) {
+      case "auto": {
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+      case "ask": {
+        parts.push(gt`Default: Always ask`);
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+      case "scratch":
+        parts.push(gt`Default: No repository`);
+        break;
+      case "repositories": {
+        const repoPart = formatPreferredRepos();
+        if (repoPart) parts.push(repoPart);
+        break;
+      }
+    }
+    return parts;
   };
 
   const handleCreateTag = async (input: {
@@ -370,10 +416,11 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
             tagRegistry.tags.map((tag, index) => {
               const boundCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
               const isPinned = tag.pinnedAt !== null;
-              const defaultSummary = describeDraftScopeDefault(tag);
-              const subtitle = defaultSummary
-                ? `${gt`${{ count: boundCount }} repositories`} · ${defaultSummary}`
-                : gt`${{ count: boundCount }} repositories`;
+              const defaultSummaries = describeDraftScopeDefaults(tag);
+              const subtitle = [
+                gt`${{ count: boundCount }} repositories`,
+                ...defaultSummaries,
+              ].join(" · ");
               return (
                 <View
                   key={tag.id}
@@ -382,7 +429,19 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                     index > 0 && "border-t border-border-subtle",
                   )}
                 >
-                  <TagGlyph icon={tag.icon} size={16} tintColorClassName="accent-icon-muted" />
+                  <View
+                    className={cn(
+                      "size-7 shrink-0 items-center justify-center rounded-lg",
+                      tagColorBadgeBackgroundClassName(tag.color),
+                    )}
+                  >
+                    <TagGlyph
+                      icon={tag.icon}
+                      color={tag.color}
+                      size={15}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </View>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Edit tag ${{ name: tag.name }}`}
@@ -536,6 +595,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
                         >
                           <TagGlyph
                             icon={tag.icon}
+                            color={tag.color}
                             size={11}
                             tintColorClassName="accent-foreground-muted"
                           />
@@ -555,6 +615,8 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
         <TagEditorSheet
           mode="create"
           existingTags={tagRegistry.allTags}
+          environments={editorEnvironments}
+          environmentLabelsById={environmentLabelsById}
           onClose={() => setCreatingTag(false)}
           onSubmit={handleCreateTag}
         />
@@ -571,6 +633,7 @@ export function SettingsTagsAndRepositoriesRouteScreen() {
             environmentLabelsById,
             repositoryUsage,
           })}
+          environments={editorEnvironments}
           environmentLabelsById={environmentLabelsById}
           onClose={() => setEditingTag(null)}
           onSubmit={(input) => handleUpdateTag(editingTag, input)}

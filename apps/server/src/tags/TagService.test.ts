@@ -912,7 +912,28 @@ describe("TagStore & TagService", () => {
       });
       assert.equal(resetAuto.draftScopeDefault, null);
 
-      // Rejects more than 16 default repositories.
+      // Auto mode with preferred server + preferred sub-repositories persists and round-trips.
+      const preferredAuto = yield* tags.update({
+        id: created.id,
+        draftScopeDefault: {
+          mode: "auto",
+          preferredEnvironmentId: EnvironmentId.make("env-gm5"),
+          repositoryKeys: [
+            TrimmedNonEmptyString.make("repo:fe"),
+            TrimmedNonEmptyString.make("repo:api"),
+          ],
+        },
+      });
+      assert.deepEqual(preferredAuto.draftScopeDefault, {
+        mode: "auto",
+        preferredEnvironmentId: EnvironmentId.make("env-gm5"),
+        repositoryKeys: [
+          TrimmedNonEmptyString.make("repo:api"),
+          TrimmedNonEmptyString.make("repo:fe"),
+        ],
+      });
+
+      // Rejects more than 16 default repositories (both repositories and auto/ask modes).
       const tooMany = yield* Effect.flip(
         tags.update({
           id: created.id,
@@ -925,6 +946,18 @@ describe("TagStore & TagService", () => {
         }),
       );
       assert.equal(tooMany.reason, "invalid");
+      const tooManyAuto = yield* Effect.flip(
+        tags.update({
+          id: created.id,
+          draftScopeDefault: {
+            mode: "auto",
+            repositoryKeys: Array.from({ length: 17 }, (_, i) =>
+              TrimmedNonEmptyString.make(`repo:${i}`),
+            ),
+          },
+        }),
+      );
+      assert.equal(tooManyAuto.reason, "invalid");
 
       // Upsert preserves an existing tag's draftScopeDefault when renaming/updating.
       const withDefault = yield* tags.update({

@@ -32,7 +32,7 @@ import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { ScratchThreadTagSheet } from "../tags/ScratchThreadTagSheet";
 import { TagGroupHeader } from "../tags/TagGroupHeader";
-import type { TagEntity, TagIconName, TagId } from "@t3tools/contracts";
+import type { ProjectIconColor, TagEntity, TagIconName, TagId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -1235,6 +1235,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly secondaryTags?: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
+    readonly color?: ProjectIconColor | null | undefined;
     readonly icon?: TagIconName | null | undefined;
   }>;
   readonly hasQueuedMessages?: boolean;
@@ -2366,6 +2367,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           <View key={tag.id} className="flex-row items-center gap-1">
             <TagGlyph
               icon={tag.icon}
+              color={tag.color}
               size={10}
               tintColorClassName={selected ? "accent-foreground-muted" : "accent-icon-muted"}
             />
