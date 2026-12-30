@@ -20039,6 +20039,35 @@ describe("BotWatchReactor supervision lane policy", () => {
           } as unknown as OrchestrationV2DomainEvent);
           yield* TestClock.adjust(0);
           assert.deepEqual(recordQueries, []);
+
+          // Missing receiver threads (e.g. a first-time supervision lane) skip getThreadRecords.
+          shells.delete(botThreadId);
+          recordQueries.length = 0;
+          const missingReceiverRunId = RunId.make("run:missing-receiver-completed");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Fix CI",
+              latestRunId: missingReceiverRunId,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:missing-receiver-completed"),
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            type: "thread.run_settled",
+            runId: missingReceiverRunId,
+            outcome: "completed",
+          } as MilestoneEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.deepEqual(recordQueries, []);
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

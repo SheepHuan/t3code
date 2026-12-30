@@ -1601,6 +1601,13 @@ const make = Effect.gen(function* () {
     if (receivers.size === 0) return false;
     if (typeof projections.getThreadRecords !== "function") return false;
     for (const receiverId of receivers) {
+      // Skip receivers whose thread does not exist yet (e.g. a first-time supervision lane) so
+      // `getThreadRecords` does not trip `ProjectionStoreThreadNotFoundError` failure spans.
+      const receiverShellRead = yield* readShellChecked(receiverId);
+      if (receiverShellRead.ok && receiverShellRead.shell === null) {
+        tracked?.delete(receiverId);
+        continue;
+      }
       const runRecords = yield* projections
         .getThreadRecords(receiverId, ["runs"], { runStatuses: ["queued"] })
         .pipe(
