@@ -1,6 +1,7 @@
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
+  groupProjectsByEnvironment,
   isMultiRepoSession,
   resolveRequiredSessionRepositories,
   resolveTargetEnvironmentSessionMatch,
@@ -17,24 +18,39 @@ import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
   selectGroupProjectPerEnvironment,
   selectProjectGroupingSettings,
+  type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
-import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  type EnvironmentPresentation,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { useEnvironmentsWithScope } from "../state/session";
 import { useClientSettings } from "./useSettings";
 
-export function useLogicalProjectEnvironments(
-  activeProject: EnvironmentProject | null,
-  scratchDraft: boolean,
-  /** An unsent chat can move machine, so each machine offers the chat's own folder of the repository. */
-  unsentChat = false,
-  selectedProjectIds?: readonly ProjectId[] | null,
-): readonly EnvironmentOption[] {
-  const { environments } = useEnvironments();
-  const canCreateWorkspace = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
-  const allProjects = useProjects();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+export function selectLogicalProjectEnvironments(input: {
+  readonly activeProject: EnvironmentProject | null;
+  readonly scratchDraft: boolean;
+  readonly unsentChat?: boolean;
+  readonly selectedProjectIds?: readonly ProjectId[] | null | undefined;
+  readonly environments: readonly EnvironmentPresentation[];
+  readonly allProjects: readonly EnvironmentProject[];
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly projectGroupingSettings: ProjectGroupingSettings;
+  readonly canCreateWorkspace: ReadonlySet<EnvironmentId>;
+}): readonly EnvironmentOption[] {
+  const {
+    activeProject,
+    scratchDraft,
+    unsentChat = false,
+    selectedProjectIds,
+    environments,
+    allProjects,
+    primaryEnvironmentId,
+    projectGroupingSettings,
+    canCreateWorkspace,
+  } = input;
 
   if (!activeProject) return [];
   const environmentById = new Map(
@@ -87,9 +103,10 @@ export function useLogicalProjectEnvironments(
         activeProject.id,
         selectedProjectIds && selectedProjectIds.length >= 2 ? selectedProjectIds : undefined,
       );
+      const projectsByEnv = groupProjectsByEnvironment(allProjects);
       const required = resolveRequiredSessionRepositories({
         activeProject,
-        allProjects,
+        allProjects: projectsByEnv.get(activeProject.environmentId) ?? [],
         selectedProjectIds,
       });
       if (required?.kind === "portable") {
@@ -98,7 +115,7 @@ export function useLogicalProjectEnvironments(
           const match = resolveTargetEnvironmentSessionMatch({
             required: required.repositories,
             targetEnvironmentId: environment.environmentId,
-            allProjects,
+            allProjects: projectsByEnv.get(environment.environmentId) ?? [],
             sameFolder: unsentChat,
             supportsMultiRepositoryWorkspaces:
               environment.serverConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
@@ -135,4 +152,30 @@ export function useLogicalProjectEnvironments(
     return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
   });
   return envs;
+}
+
+export function useLogicalProjectEnvironments(
+  activeProject: EnvironmentProject | null,
+  scratchDraft: boolean,
+  /** An unsent chat can move machine, so each machine offers the chat's own folder of the repository. */
+  unsentChat = false,
+  selectedProjectIds?: readonly ProjectId[] | null,
+): readonly EnvironmentOption[] {
+  const { environments } = useEnvironments();
+  const canCreateWorkspace = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
+  const allProjects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+
+  return selectLogicalProjectEnvironments({
+    activeProject,
+    scratchDraft,
+    unsentChat,
+    selectedProjectIds,
+    environments,
+    allProjects,
+    primaryEnvironmentId,
+    projectGroupingSettings,
+    canCreateWorkspace,
+  });
 }

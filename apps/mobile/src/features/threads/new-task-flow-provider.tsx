@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts";
 import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
 import {
+  groupProjectsByEnvironment,
   isMultiRepoSession,
   resolveRequiredSessionRepositories,
   resolveTargetEnvironmentSessionMatch,
@@ -904,7 +905,6 @@ export function NewTaskFlowProvider(
     options?: {
       readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
       readonly keepScratchTags?: boolean;
-      readonly keepWorktreeBase?: boolean;
     },
   ) => {
     if (isDisallowedBotTarget(project)) {
@@ -978,6 +978,9 @@ export function NewTaskFlowProvider(
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  const groupAttemptsRef = useRef(
+    new Map<string, { readonly projectId: ProjectId; readonly commandId: CommandId }>(),
+  );
   const prepareTriage = usePrepareTriage();
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
     if (environmentId === selectedEnvironmentId) {
@@ -1005,10 +1008,11 @@ export function NewTaskFlowProvider(
             targetServerConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
           canCreateWorkspace: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
           includeSetupScripts: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+          allowCustomRootCompose: true,
         });
         if (match === null) return false;
         if (match.kind !== "adhoc-group") {
-          setProject(match.project, { keepWorktreeBase: true });
+          setProject(match.project);
           return true;
         }
         const activeSwitch = latestSwitchRef.current;
@@ -1026,23 +1030,46 @@ export function NewTaskFlowProvider(
             setSwitchingToEnvironmentId(null);
           }
         };
+        const attemptKey = JSON.stringify([
+          environmentId,
+          match.flattened.roots
+            .map((root) =>
+              JSON.stringify([
+                normalizeProjectPathForComparison(root.sourcePath),
+                root.accessIntent,
+                root.defaultBaseRef ?? "HEAD",
+              ]),
+            )
+            .sort(),
+        ]);
+        let attempt = groupAttemptsRef.current.get(attemptKey);
+        if (!attempt) {
+          attempt = {
+            projectId: ProjectId.make(uuidv4()),
+            commandId: CommandId.make(uuidv4()),
+          };
+          groupAttemptsRef.current.set(attemptKey, attempt);
+        }
         const outcome = await createAndWaitForMultiRepoWorkspace({
           create: () =>
             createProject({
               environmentId,
               input: {
                 ...workspaceCreateInput({
-                  projectId: ProjectId.make(uuidv4()),
+                  projectId: attempt.projectId,
                   title: match.title,
                   roots: match.flattened.roots,
                   legacyPrimaryRoot:
                     targetServerConfig?.environment.capabilities.repositoryTags !== true,
                 }),
-                commandId: CommandId.make(uuidv4()),
+                commandId: attempt.commandId,
               },
             }),
           wait: (projectId) => waitForProject({ environmentId, projectId }, 15_000),
         });
+        if (outcome.kind === "created" && outcome.project !== null) {
+          groupAttemptsRef.current.delete(attemptKey);
+        }
         if (!isCurrent()) return false;
         resetIfCurrent();
         if (outcome.kind === "failure") {
@@ -1072,7 +1099,7 @@ export function NewTaskFlowProvider(
           );
           return false;
         }
-        setProject(outcome.project, { keepWorktreeBase: true });
+        setProject(outcome.project);
         return true;
       }
       selectEnvironment(environmentId);
@@ -1390,9 +1417,10 @@ export function NewTaskFlowProvider(
     };
     if (selectedProject !== null && isMultiRepoSession(selectedProject)) {
       pushEnvironment(selectedProject.environmentId);
+      const projectsByEnv = groupProjectsByEnvironment(projects);
       const required = resolveRequiredSessionRepositories({
         activeProject: selectedProject,
-        allProjects: projects,
+        allProjects: projectsByEnv.get(selectedProject.environmentId) ?? [],
       });
       if (required?.kind === "portable") {
         for (const environment of Object.values(savedConnectionsById)) {
@@ -1400,12 +1428,13 @@ export function NewTaskFlowProvider(
           const match = resolveTargetEnvironmentSessionMatch({
             required: required.repositories,
             targetEnvironmentId: environment.environmentId,
-            allProjects: projects,
+            allProjects: projectsByEnv.get(environment.environmentId) ?? [],
             sameFolder: true,
             supportsMultiRepositoryWorkspaces:
               serverConfigs.get(environment.environmentId)?.environment.capabilities
                 .multiRepositoryWorkspaces === true,
             canCreateWorkspace: canCreateWorkspaceEnvironments.has(environment.environmentId),
+            allowCustomRootCompose: true,
           });
           if (match !== null) {
             pushEnvironment(environment.environmentId);

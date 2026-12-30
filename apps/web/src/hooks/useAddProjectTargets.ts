@@ -1,5 +1,6 @@
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import {
+  groupProjectsByEnvironment,
   isMultiRepoSession,
   resolveRequiredSessionRepositories,
   resolveTargetEnvironmentSessionMatch,
@@ -7,31 +8,28 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   AuthSourceControlWriteScope,
+  type EnvironmentId,
   type ProjectId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import { useProjects } from "../state/entities";
-import { useEnvironments } from "../state/environments";
+import { type EnvironmentPresentation, useEnvironments } from "../state/environments";
 import { useEnvironmentsWithScope } from "../state/session";
 
 export type AddProjectTarget = Pick<EnvironmentOption, "environmentId" | "label" | "machine">;
 
-/**
- * Connected machines that do not have the project yet and can clone it.
- * `projectEnvironments` is the project's current machine list, from
- * `useLogicalProjectEnvironments`. Projects without a git remote or multi-repo
- * sessions get none.
- */
-export function useAddProjectTargets(
-  project: EnvironmentProject | null,
-  projectEnvironments: readonly Pick<EnvironmentOption, "environmentId">[] | undefined,
-  selectedProjectIds?: readonly ProjectId[] | null,
-): readonly AddProjectTarget[] {
-  const { environments } = useEnvironments();
-  const allProjects = useProjects();
-  const canClone = useEnvironmentsWithScope(environments, AuthSourceControlWriteScope);
+export function selectAddProjectTargets(input: {
+  readonly project: EnvironmentProject | null;
+  readonly projectEnvironments: readonly Pick<EnvironmentOption, "environmentId">[] | undefined;
+  readonly selectedProjectIds?: readonly ProjectId[] | null | undefined;
+  readonly environments: readonly EnvironmentPresentation[];
+  readonly allProjects: readonly EnvironmentProject[];
+  readonly canClone: ReadonlySet<EnvironmentId>;
+}): readonly AddProjectTarget[] {
+  const { project, projectEnvironments, selectedProjectIds, environments, allProjects, canClone } =
+    input;
   if (
     project === null ||
     isMultiRepoSession(project, selectedProjectIds) ||
@@ -41,9 +39,10 @@ export function useAddProjectTargets(
   ) {
     return [];
   }
+  const projectsByEnv = groupProjectsByEnvironment(allProjects);
   const required = resolveRequiredSessionRepositories({
     activeProject: project,
-    allProjects,
+    allProjects: projectsByEnv.get(project.environmentId) ?? [],
   });
   const hasProject = new Set([
     project.environmentId,
@@ -58,7 +57,7 @@ export function useAddProjectTargets(
           resolveTargetEnvironmentSessionMatch({
             required: required.repositories,
             targetEnvironmentId: environment.environmentId,
-            allProjects,
+            allProjects: projectsByEnv.get(environment.environmentId) ?? [],
           }) !== null
         ) &&
         canClone.has(environment.environmentId) &&
@@ -75,4 +74,28 @@ export function useAddProjectTargets(
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
     });
+}
+
+/**
+ * Connected machines that do not have the project yet and can clone it.
+ * `projectEnvironments` is the project's current machine list, from
+ * `useLogicalProjectEnvironments`. Projects without a git remote or multi-repo
+ * sessions get none.
+ */
+export function useAddProjectTargets(
+  project: EnvironmentProject | null,
+  projectEnvironments: readonly Pick<EnvironmentOption, "environmentId">[] | undefined,
+  selectedProjectIds?: readonly ProjectId[] | null,
+): readonly AddProjectTarget[] {
+  const { environments } = useEnvironments();
+  const allProjects = useProjects();
+  const canClone = useEnvironmentsWithScope(environments, AuthSourceControlWriteScope);
+  return selectAddProjectTargets({
+    project,
+    projectEnvironments,
+    selectedProjectIds,
+    environments,
+    allProjects,
+    canClone,
+  });
 }

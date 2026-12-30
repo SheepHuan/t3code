@@ -2,28 +2,33 @@ import {
   repositoryGroupingKeyOf,
   type EnvironmentId,
   type ProjectId,
-  type ProjectWorkspaceConfig,
+  type ProjectWorkspaceRoot,
   type RepositoryIdentity,
 } from "@t3tools/contracts";
 
 import {
   buildRootsFromSelectedProjects,
+  deriveAdhocGroupLogicalKey,
+  deriveAutoGroupTitle,
+  findMatchingGroupProject,
   resolveDraftProjectSelection,
   type ResolvedDraftProjectSelection,
 } from "../operations/createWorkspace.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
   findSameRepositoryFolderProject,
+  isMultiRootProject,
   isPickableProjectMember,
   isRepositoryRootProject,
 } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
-import { isMultiRootProject, isScratchLikeProject } from "./repositoryScopePicker.ts";
+import { isScratchLikeProject } from "./repositoryScopePicker.ts";
 
 export interface RequiredSessionRepository {
   readonly repositoryKey: string;
-  readonly identity: RepositoryIdentity;
   readonly sourceProject: EnvironmentProject | null;
+  readonly accessIntent: ProjectWorkspaceRoot["accessIntent"];
+  readonly defaultBaseRef: string | undefined;
 }
 
 export type SessionRepositoryRequirements =
@@ -43,6 +48,21 @@ export function isMultiRepoSession(
     (selectedProjectIds?.length ?? 0) >= 2 ||
     (activeProject !== null && isMultiRootProject(activeProject))
   );
+}
+
+export function groupProjectsByEnvironment<
+  TProject extends Pick<EnvironmentProject, "environmentId">,
+>(projects: readonly TProject[]): ReadonlyMap<EnvironmentId, readonly TProject[]> {
+  const byEnvironment = new Map<EnvironmentId, TProject[]>();
+  for (const project of projects) {
+    const existing = byEnvironment.get(project.environmentId);
+    if (existing !== undefined) {
+      existing.push(project);
+    } else {
+      byEnvironment.set(project.environmentId, [project]);
+    }
+  }
+  return byEnvironment;
 }
 
 function buildSingleRepoLookupForEnvironment(
@@ -76,6 +96,16 @@ function buildSingleRepoLookupForEnvironment(
   return byPath;
 }
 
+interface SourceRootSpec {
+  readonly sourcePath: string;
+  readonly accessIntent: ProjectWorkspaceRoot["accessIntent"];
+  readonly defaultBaseRef: string | undefined;
+}
+
+function hasCustomRootSettings(req: RequiredSessionRepository): boolean {
+  return req.accessIntent !== "write" || (req.defaultBaseRef ?? "HEAD") !== "HEAD";
+}
+
 /**
  * Resolves the portable Git repositories required by the current session (single-repo project,
  * saved multi-root workspace, or ad-hoc multi-repo draft). Returns `non-portable` when any
@@ -85,8 +115,6 @@ export function resolveRequiredSessionRepositories(input: {
   readonly activeProject: EnvironmentProject | null;
   readonly allProjects: readonly EnvironmentProject[];
   readonly selectedProjectIds?: readonly ProjectId[] | null | undefined;
-  readonly threadWorkspaceBindings?: readonly { readonly sourcePathAtBind: string }[] | undefined;
-  readonly threadWorkspaceConfiguration?: ProjectWorkspaceConfig | undefined;
 }): SessionRepositoryRequirements | null {
   const { activeProject, allProjects } = input;
   if (activeProject === null || isScratchLikeProject(activeProject)) {
@@ -122,7 +150,7 @@ export function resolveRequiredSessionRepositories(input: {
     return null;
   };
 
-  let sourcePaths: string[] | null = null;
+  let sourceRoots: SourceRootSpec[] | null = null;
 
   if (input.selectedProjectIds && input.selectedProjectIds.length >= 2) {
     const byId = new Map<ProjectId, EnvironmentProject>();
@@ -144,67 +172,72 @@ export function resolveRequiredSessionRepositories(input: {
     }
     const flattened = buildRootsFromSelectedProjects(orderedSelected);
     if (flattened === null) return { kind: "non-portable" };
-    sourcePaths = flattened.roots.map((root) => root.sourcePath);
+    sourceRoots = flattened.roots.map((root) => ({
+      sourcePath: root.sourcePath,
+      accessIntent: root.accessIntent,
+      defaultBaseRef: root.defaultBaseRef,
+    }));
   }
 
-  if (
-    sourcePaths === null &&
-    input.threadWorkspaceBindings &&
-    input.threadWorkspaceBindings.length > 0
-  ) {
-    sourcePaths = input.threadWorkspaceBindings.map((binding) => binding.sourcePathAtBind);
-  }
-
-  if (
-    sourcePaths === null &&
-    input.threadWorkspaceConfiguration &&
-    input.threadWorkspaceConfiguration.roots.length > 0
-  ) {
-    sourcePaths = input.threadWorkspaceConfiguration.roots
-      .filter((root) => root.defaultSelected !== false)
-      .map((root) => root.sourcePath);
-  }
-
-  if (sourcePaths === null && isMultiRootProject(activeProject)) {
-    sourcePaths = activeProject
+  if (sourceRoots === null && isMultiRootProject(activeProject)) {
+    sourceRoots = activeProject
       .workspaceConfig!.roots.filter((root) => root.defaultSelected !== false)
-      .map((root) => root.sourcePath);
+      .map((root) => ({
+        sourcePath: root.sourcePath,
+        accessIntent: root.accessIntent,
+        defaultBaseRef: root.defaultBaseRef,
+      }));
   }
 
-  if (sourcePaths === null) {
+  if (sourceRoots === null) {
+    const singleRoot =
+      activeProject.workspaceConfig?.roots.length === 1
+        ? activeProject.workspaceConfig.roots[0]
+        : undefined;
     if (activeProject.repositoryIdentity) {
       return {
         kind: "portable",
         repositories: [
           {
             repositoryKey: repositoryGroupingKeyOf(activeProject.repositoryIdentity),
-            identity: activeProject.repositoryIdentity,
             sourceProject: activeProject,
+            accessIntent: singleRoot?.accessIntent ?? "write",
+            defaultBaseRef: singleRoot?.defaultBaseRef,
           },
         ],
       };
     }
-    const singleRootPath =
-      activeProject.workspaceConfig?.roots.length === 1
-        ? activeProject.workspaceConfig.roots[0]!.sourcePath
-        : activeProject.workspaceRoot;
-    sourcePaths = [singleRootPath];
+    sourceRoots = [
+      {
+        sourcePath: singleRoot?.sourcePath ?? activeProject.workspaceRoot,
+        accessIntent: singleRoot?.accessIntent ?? "write",
+        defaultBaseRef: singleRoot?.defaultBaseRef,
+      },
+    ];
   }
 
-  const seen = new Set<string>();
+  const indexByKey = new Map<string, number>();
   const repositories: RequiredSessionRepository[] = [];
-  for (const sourcePath of sourcePaths) {
-    const resolved = lookupSourceRepo(sourcePath);
+  for (const root of sourceRoots) {
+    const resolved = lookupSourceRepo(root.sourcePath);
     if (resolved === null) {
       return { kind: "non-portable" };
     }
     const repositoryKey = repositoryGroupingKeyOf(resolved.identity);
-    if (seen.has(repositoryKey)) continue;
-    seen.add(repositoryKey);
+    const existingIndex = indexByKey.get(repositoryKey);
+    if (existingIndex !== undefined) {
+      const existing = repositories[existingIndex]!;
+      if (root.accessIntent === "read_only" && existing.accessIntent !== "read_only") {
+        repositories[existingIndex] = { ...existing, accessIntent: "read_only" };
+      }
+      continue;
+    }
+    indexByKey.set(repositoryKey, repositories.length);
     repositories.push({
       repositoryKey,
-      identity: resolved.identity,
       sourceProject: resolved.sourceProject,
+      accessIntent: root.accessIntent,
+      defaultBaseRef: root.defaultBaseRef,
     });
   }
 
@@ -213,9 +246,8 @@ export function resolveRequiredSessionRepositories(input: {
 }
 
 /**
- * Checks whether `targetEnvironmentId` already has every repository in `required`. When it does,
- * delegates to `resolveDraftProjectSelection` so single-repo projects and existing multi-repo
- * groups are reused, and new multi-repo combinations compose cleanly through tagrepo.
+ * Matches `targetEnvironmentId` against `required` repos, reusing an existing single/multi-repo
+ * project or composing via tagrepo (`allowCustomRootCompose` opts in for non-default roots).
  */
 export function resolveTargetEnvironmentSessionMatch<TProject extends EnvironmentProject>(input: {
   readonly required: readonly RequiredSessionRepository[];
@@ -225,6 +257,7 @@ export function resolveTargetEnvironmentSessionMatch<TProject extends Environmen
   readonly supportsMultiRepositoryWorkspaces?: boolean;
   readonly canCreateWorkspace?: boolean;
   readonly includeSetupScripts?: boolean;
+  readonly allowCustomRootCompose?: boolean;
 }): ResolvedDraftProjectSelection<TProject> | null {
   if (input.required.length === 0) return null;
 
@@ -244,7 +277,10 @@ export function resolveTargetEnvironmentSessionMatch<TProject extends Environmen
     }
   }
 
-  const matchedProjects: TProject[] = [];
+  const matchedPairs: Array<{
+    readonly project: TProject;
+    readonly req: RequiredSessionRepository;
+  }> = [];
   const seenProjectIds = new Set<ProjectId>();
   for (const req of input.required) {
     const candidates = targetSingleRepoProjects.filter(
@@ -263,25 +299,97 @@ export function resolveTargetEnvironmentSessionMatch<TProject extends Environmen
 
     if (!seenProjectIds.has(picked.id)) {
       seenProjectIds.add(picked.id);
-      matchedProjects.push(picked);
+      matchedPairs.push({ project: picked, req });
     }
   }
 
-  if (matchedProjects.length === 0) return null;
-  if (input.required.length >= 2 && input.supportsMultiRepositoryWorkspaces === false) {
+  if (matchedPairs.length === 0) return null;
+  const matchedProjects = matchedPairs.map((pair) => pair.project);
+  if (matchedProjects.length === 1) {
+    return resolveDraftProjectSelection(matchedProjects, targetEnvProjects);
+  }
+
+  if (input.supportsMultiRepositoryWorkspaces === false) {
     return null;
   }
 
-  const resolved = resolveDraftProjectSelection(
+  const hasCustomSettings = matchedPairs.some((pair) => hasCustomRootSettings(pair.req));
+  if (!hasCustomSettings) {
+    const resolved = resolveDraftProjectSelection(
+      matchedProjects,
+      targetEnvProjects,
+      input.includeSetupScripts !== undefined
+        ? { includeSetupScripts: input.includeSetupScripts }
+        : undefined,
+    );
+    if (resolved === null) return null;
+    if (resolved.kind === "adhoc-group" && input.canCreateWorkspace === false) {
+      return null;
+    }
+    return resolved;
+  }
+
+  const baseFlattened = buildRootsFromSelectedProjects(
     matchedProjects,
-    targetEnvProjects,
     input.includeSetupScripts !== undefined
       ? { includeSetupScripts: input.includeSetupScripts }
       : undefined,
   );
-  if (resolved === null) return null;
-  if (resolved.kind === "adhoc-group" && input.canCreateWorkspace === false) {
+  if (baseFlattened === null) return null;
+
+  const reqByPath = new Map(
+    matchedPairs.map((pair) => [
+      normalizeProjectPathForComparison(pair.project.workspaceRoot),
+      pair.req,
+    ]),
+  );
+  const customFlattened = {
+    roots: baseFlattened.roots.map((root) => {
+      const req = reqByPath.get(normalizeProjectPathForComparison(root.sourcePath));
+      if (!req) return root;
+      const { defaultBaseRef: _ignored, ...rest } = root;
+      return {
+        ...rest,
+        accessIntent: req.accessIntent,
+        ...(req.defaultBaseRef ? { defaultBaseRef: req.defaultBaseRef } : {}),
+      };
+    }),
+  };
+
+  const primaryProject = matchedProjects[0]!;
+  const existingGroup = findMatchingGroupProject(
+    targetEnvProjects,
+    primaryProject.environmentId,
+    customFlattened,
+  );
+  if (existingGroup) {
+    return {
+      kind: "existing-group",
+      project: existingGroup,
+      projectRef: {
+        environmentId: existingGroup.environmentId,
+        projectId: existingGroup.id,
+      },
+    };
+  }
+
+  if (input.canCreateWorkspace === false || input.allowCustomRootCompose !== true) {
     return null;
   }
-  return resolved;
+
+  return {
+    kind: "adhoc-group",
+    primaryProject,
+    primaryProjectRef: {
+      environmentId: primaryProject.environmentId,
+      projectId: primaryProject.id,
+    },
+    selectedProjectIds: matchedProjects.map((project) => project.id),
+    flattened: customFlattened,
+    title: deriveAutoGroupTitle(customFlattened.roots),
+    logicalProjectKey: deriveAdhocGroupLogicalKey(
+      primaryProject.environmentId,
+      customFlattened.roots,
+    ),
+  };
 }

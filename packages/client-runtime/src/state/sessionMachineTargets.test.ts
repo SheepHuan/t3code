@@ -67,14 +67,24 @@ function makeProject(
   };
 }
 
-function makeRoot(id: string, alias: string, sourcePath: string, defaultSelected = true) {
+function makeRoot(
+  id: string,
+  alias: string,
+  sourcePath: string,
+  options?: {
+    readonly defaultSelected?: boolean;
+    readonly accessIntent?: "write" | "read_only";
+    readonly defaultBaseRef?: string;
+  },
+) {
   return {
     id: WorkspaceRootId.make(id),
     alias,
     sourcePath,
     description: "",
-    defaultSelected,
-    accessIntent: "write" as const,
+    defaultSelected: options?.defaultSelected ?? true,
+    accessIntent: options?.accessIntent ?? ("write" as const),
+    ...(options?.defaultBaseRef ? { defaultBaseRef: options.defaultBaseRef } : {}),
   };
 }
 
@@ -301,5 +311,84 @@ describe("sessionMachineTargets", () => {
         sameFolder: false,
       }),
     ).toMatchObject({ kind: "single", project: bRoot });
+  });
+
+  it("preserves read_only and defaultBaseRef when matching existing groups and gates ad-hoc composition", () => {
+    const aApi = makeProject("a-api", envA, "/a/api", { repoSlug: "org/api" });
+    const aDocs = makeProject("a-docs", envA, "/a/docs", { repoSlug: "org/docs" });
+    const aGroup = makeProject("a-group", envA, "/a/.t3/workspaces/g1", {
+      repoSlug: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          makeRoot("r1", "api", "/a/api", { defaultBaseRef: "release" }),
+          makeRoot("r2", "docs", "/a/docs", { accessIntent: "read_only" }),
+        ],
+      },
+    });
+    const bApi = makeProject("b-api", envB, "/b/api", { repoSlug: "org/api" });
+    const bDocs = makeProject("b-docs", envB, "/b/docs", { repoSlug: "org/docs" });
+    const bGroupMatching = makeProject("b-group-ro", envB, "/b/.t3/workspaces/g2", {
+      repoSlug: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          makeRoot("r3", "api", "/b/api", { defaultBaseRef: "release" }),
+          makeRoot("r4", "docs", "/b/docs", { accessIntent: "read_only" }),
+        ],
+      },
+    });
+    const bGroupWritable = makeProject("b-group-rw", envB, "/b/.t3/workspaces/g3", {
+      repoSlug: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [makeRoot("r5", "api", "/b/api"), makeRoot("r6", "docs", "/b/docs")],
+      },
+    });
+
+    const required = resolveRequiredSessionRepositories({
+      activeProject: aGroup,
+      allProjects: [aApi, aDocs, aGroup],
+    });
+    expect(required?.kind).toBe("portable");
+    if (required?.kind !== "portable") return;
+
+    // Reuses the matching read_only + release group instead of the writable one.
+    expect(
+      resolveTargetEnvironmentSessionMatch({
+        required: required.repositories,
+        targetEnvironmentId: envB,
+        allProjects: [aApi, aDocs, aGroup, bApi, bDocs, bGroupWritable, bGroupMatching],
+      }),
+    ).toMatchObject({ kind: "existing-group", project: bGroupMatching });
+
+    // Without an exact existing group, default composition refuses to silently drop read_only.
+    expect(
+      resolveTargetEnvironmentSessionMatch({
+        required: required.repositories,
+        targetEnvironmentId: envB,
+        allProjects: [aApi, aDocs, aGroup, bApi, bDocs, bGroupWritable],
+      }),
+    ).toBeNull();
+
+    // Callers that materialize flattened roots directly can opt in and keep custom root settings.
+    const composed = resolveTargetEnvironmentSessionMatch({
+      required: required.repositories,
+      targetEnvironmentId: envB,
+      allProjects: [aApi, aDocs, aGroup, bApi, bDocs, bGroupWritable],
+      allowCustomRootCompose: true,
+    });
+    expect(composed?.kind).toBe("adhoc-group");
+    if (composed?.kind !== "adhoc-group") return;
+    expect(
+      composed.flattened.roots.map((root) => [
+        root.sourcePath,
+        root.accessIntent,
+        root.defaultBaseRef,
+      ]),
+    ).toEqual([
+      ["/b/api", "write", "release"],
+      ["/b/docs", "read_only", undefined],
+    ]);
   });
 });
