@@ -12273,7 +12273,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   );
 
   /** Keeps a worktree until a thread moves it, five minutes pass or the caller goes. */
-  const createWorktreeAhead = Effect.fn("createWorktreeAhead")(
+  const createWorktreeAhead = Effect.fn("createWorktreeAhead", {
+    attributes: { "t3.trace.long_lived": true },
+  })(
     function* (input: VcsCreateWorktreeInput, options?: GitVcsDriver.CreateWorktreeOptions) {
       const { cwd } = input;
       if (!(yield* gitAtLeast(cwd, 36))) {
