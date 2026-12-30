@@ -44,6 +44,7 @@ import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
+import * as LaunchNotices from "../src/mcp/LaunchNotices.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -173,6 +174,7 @@ const layerProjectOrchestration = Layer.mergeAll(
   ManagedProjectFolders.layer,
   ProjectSetupScriptRunner.layer,
   Layer.fresh(RemoteDelegation.layer),
+  Layer.fresh(LaunchNotices.layer),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(Layer.provideMerge(layerWorkspaceServices));
 
@@ -205,16 +207,19 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly baseDir?: string;
   readonly environmentDescriptor?: ExecutionEnvironmentDescriptor;
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
+  readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
   readonly runEffectWorker?: boolean;
+  readonly recoverOnStartup?: boolean;
 }) => {
   const descriptor = options?.environmentDescriptor ?? defaultEnvironmentDescriptor;
   const layerAdapters = options?.adapterRegistry ?? ProviderAdapterRegistry.layerFromAdapters([]);
   const layerConfig = ServerConfig.layerTest(options?.baseDir ?? process.cwd(), {
     prefix: options?.prefix ?? "t3-mcp-test-",
   }).pipe(Layer.provide(NodeServices.layer));
-  const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
+  const layerDatabase =
+    options?.databaseLayer ?? SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerStores = Layer.mergeAll(
     EventStore.layer,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
@@ -226,6 +231,9 @@ export const makeMcpTestBaseLayer = (options?: {
       databaseLayer: layerDatabase,
       serverConfigLayer: layerConfig.pipe(Layer.orDie),
       runEffectWorker: options?.runEffectWorker ?? false,
+      ...(options?.recoverOnStartup === undefined
+        ? {}
+        : { recoverOnStartup: options.recoverOnStartup }),
       ...(options?.managedPolicy !== undefined ? { managedPolicy: options.managedPolicy } : {}),
       continuationRequests: Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,

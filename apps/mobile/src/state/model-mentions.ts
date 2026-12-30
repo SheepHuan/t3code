@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
+import {
+  collectComposerModelMentions,
+  composerModelMentionCandidates,
+} from "@t3tools/client-runtime/composer-model-mentions";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -39,7 +42,13 @@ const modelMentionsAtom = Atom.family((key: string) => {
 
 export function useModelMentions(environmentId: EnvironmentId | undefined, markdown: string) {
   const parsed = collectComposerModelMentions(markdown);
-  const sources = [...new Set(parsed.map((mention) => mention.source))].sort();
+  const sources = [
+    ...new Set(
+      parsed.flatMap((mention) =>
+        composerModelMentionCandidates(mention).map((candidate) => candidate.source),
+      ),
+    ),
+  ].sort();
   const hasRemoteMentions = parsed.some((mention) => mention.environmentId !== undefined);
   const localModels = useAtomValue(
     environmentId && sources.length

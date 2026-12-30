@@ -182,19 +182,18 @@ Turn on **Automatically update provider CLIs** in **Settings → Providers → A
 
 - Update connected environments and providers from **Settings → Environments** on mobile.
 - Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
+- Self-built Android apps can also download complete APK updates when their builder has configured an update source. In **Settings → About → App updates**, you can check manually, retry installation, or turn off automatic downloads. The first installation may open Android settings to allow updates from T3 Code; grant permission and return to the app. Android asks you to confirm each installation. APK updates must use the same package name and signing key as the installed app.
 
 ## Troubleshooting
 
-Install App Store or Google Play releases as usual. The mobile app can also
-download updates in the background and apply them when you next leave the app.
-It saves drafts and queued messages before restarting. If you keep the app open
-for a long time, it may ask to install immediately; choosing **Later** leaves the
-update queued for the next suitable moment.
-
-Self-built Android apps can also download complete APK updates when their builder has configured an update source.
-In **Settings → About → App updates**, you can check manually, retry installation, or turn off automatic downloads.
-The first installation may open Android settings to allow updates from T3 Code; grant permission and return to the app.
-Android asks you to confirm each installation. APK updates must use the same package name and signing key as the installed app.
+- **Version mismatch**: Update whichever side (app or server) the connection notice names.
+- **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
+- **Update refused: run the command from the refusal on the server machine**: A background service last started by an older version may roll an update back when its database upgrade takes long. After an earlier timeout, or with a large database, the server refuses the update from the app and keeps running. Update on the host once instead, in a terminal outside T3 Code, since stopping the service closes T3 Code's terminals. It has no time limit but makes no backup, and the server is down until the upgrade ends. On Linux:
+  1. Stop the service: `systemctl --user stop t3code`.
+  2. Copy the database file that the message names, with any `-wal` and `-shm` files beside it. For the default T3 home: `mkdir -m 700 ~/t3-backup && cp ~/.t3/userdata/statev2.sqlite* ~/t3-backup/`. Versions before 0.1.0 use `state.sqlite` instead of `statev2.sqlite`.
+  3. Run the command from the message (`t3 update --yes --base-dir <T3 home>`). It returns right away and the service finishes the upgrade; follow "Upgrading database (N of M)" in `userdata/logs/boot-service.log` in that T3 home. If the upgrade is interrupted, finished steps are kept and only the interrupted one starts over. Later updates can run from the app again, however long the database upgrade takes.
+- **macOS app did not reopen after an update**: Older versions renamed the app when its label or track changed. Open T3 Code from `/Applications` and re-pin it to the Dock.
+- **Desktop won't start?** If the recovery window reports an incompatible migration history, use the build that last wrote to the database or install a compatible update. Select **Update** if available or **Copy details** for a bug report.
 
 ### Update refused: old service launcher
 

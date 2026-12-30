@@ -115,6 +115,13 @@ export function trackPendingDraftCheckout<T>(
     (initial?.selectedProjectIds?.length ?? 0) >= 2;
   const { promise: invalidated, resolve: invalidate } =
     Promise.withResolvers<DraftCheckoutOutcome>();
+  const releaseIfMoved = (draft = get()) => {
+    if (!isInProject(draft, projectRef)) {
+      stopWatching();
+      if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
+      invalidate({ status: "moved" });
+    }
+  };
   const stopWatching = useComposerDraftStore.subscribe(() => {
     const draft = get();
     const workspace = workspaceKey(draft);
@@ -123,11 +130,7 @@ export function trackPendingDraftCheckout<T>(
     } else {
       changed ||= workspace !== expectedWorkspace;
     }
-    if (!isInProject(draft, projectRef)) {
-      stopWatching();
-      if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
-      invalidate({ status: "moved" });
-    }
+    releaseIfMoved(draft);
   });
   pendingCheckouts.get(draftId)?.stopWatching();
   const canApply = (): boolean =>
@@ -172,6 +175,8 @@ export function trackPendingDraftCheckout<T>(
     invalidate({ status: "stale" });
   };
   pendingCheckouts.set(draftId, pending);
+  // The draft can move while its page opens, before this subscribes.
+  releaseIfMoved();
   if (signal !== undefined) {
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });

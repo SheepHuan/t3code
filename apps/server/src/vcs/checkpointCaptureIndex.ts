@@ -20,6 +20,7 @@ const DIRECTORY = "t3-checkpoint-indexes";
 // Archived threads stop capturing; their indexes age out instead of waiting for a delete.
 const IDLE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_INDEXES = 32;
+const MAX_REMEMBERED_FOLDERS = 128;
 const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
@@ -143,7 +144,8 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
     return { scope, cwd: input.cwd, directory };
   };
   type Location = ReturnType<typeof locate>;
-  let lastSaved: Location | undefined;
+  /** Each folder's last saved index, by its cwd. */
+  const lastSaved = new Map<string, Location & { readonly excludePaths: ReadonlyArray<string> }>();
 
   /**
    * What decides the blob `git add` records for a file whose stat is unchanged, outside the files
@@ -378,20 +380,23 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       readonly indexConfig: ReadonlyArray<string>;
     }) {
       const { location } = input;
-      const recent = lastSaved;
-      const source =
-        recent !== undefined &&
-        recent.cwd === location.cwd &&
-        recent.directory !== location.directory &&
-        path.dirname(recent.directory) === path.dirname(location.directory) &&
-        !(yield* fileSystem.exists(path.join(location.directory, "meta.json")))
-          ? recent
-          : location;
-      const metaFile = path.join(source.directory, "meta.json");
-      const raw = yield* fileSystem.readFileString(metaFile);
+      const recent = lastSaved.get(location.cwd);
+      const readSource = (source: Location) =>
+        fileSystem.readFileString(path.join(source.directory, "meta.json")).pipe(
+          Effect.flatMap(decodeMeta),
+          Effect.map((meta) => ({ source, meta })),
+        );
+      const readOwn = readSource(location);
+      const { source, meta } = yield* recent === undefined ||
+      recent.directory === location.directory ||
+      path.dirname(recent.directory) !== path.dirname(location.directory)
+        ? readOwn
+        : // Saved after the scope's own, so for the same files its stat data is at least as fresh.
+          recent.excludePaths.join("\0") === input.excludePaths.join("\0")
+          ? readSource(recent).pipe(Effect.catch(() => readOwn))
+          : readOwn.pipe(Effect.catch(() => readSource(recent)));
       // Claimed before use: a capture that fails from here on leaves nothing to trust.
-      if (source === location) yield* fileSystem.remove(metaFile);
-      const meta = yield* decodeMeta(raw);
+      if (source === location) yield* fileSystem.remove(path.join(source.directory, "meta.json"));
       if (
         meta.scope !== source.scope ||
         meta.cwd !== location.cwd ||
@@ -715,7 +720,7 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       ],
       maxOutputBytes: 1,
       outputMode: "truncate",
-    }).pipe(Effect.map((result) => result.stdout.length > 0));
+    }).pipe(Effect.map((result) => result.stdoutTruncated));
 
   /** Keeps a published capture's index, hard-linked before anything else rewrote it, for the next. */
   const save = Effect.fn("GitVcsDriver.checkpoints.saveCaptureIndex")(
@@ -725,6 +730,7 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       readonly tree: string;
       readonly fingerprint: string;
       readonly reservation: Reservation;
+      readonly excludePaths: ReadonlyArray<string>;
     }) {
       const { directory } = input.location;
       const { state, sequence } = input.reservation;
@@ -747,7 +753,11 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       yield* fileSystem.rename(`${metaFile}.tmp`, metaFile);
       // A concurrent capture that started earlier cannot replace this newer snapshot.
       state.published = sequence;
-      lastSaved = input.location;
+      lastSaved.delete(input.location.cwd);
+      lastSaved.set(input.location.cwd, { ...input.location, excludePaths: input.excludePaths });
+      if (lastSaved.size > MAX_REMEMBERED_FOLDERS) {
+        lastSaved.delete(lastSaved.keys().next().value!);
+      }
       yield* Effect.forEach(
         (yield* fileSystem.readDirectory(directory)).filter(
           (entry) => entry.startsWith("index.") && entry !== indexName,

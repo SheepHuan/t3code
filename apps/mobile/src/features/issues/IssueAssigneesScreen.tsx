@@ -1,14 +1,13 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtom } from "@effect/atom-react";
 import {
-  issueAssigneeHeld,
+  issueAssigneeSelection,
   issueAssigneesAfterPicks,
   issuePicksAfterFailedWrite,
   issuePicksFor,
   issueWriteAfterPicks,
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
-import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
 import type { IssueAssigneeCandidate } from "@t3tools/contracts";
 import { useMessages } from "gt-react-native";
 
@@ -48,8 +47,7 @@ export function IssueAssigneesScreen({ route }: StaticScreenProps<IssueParams>) 
   const current = { ...own, written: stored.basis === detail ? stored.written : null };
   const draft = current.draft;
   const allowed = access?.assignees === true;
-  const held = (candidate: IssueAssigneeCandidate) =>
-    detail ? issueAssigneeHeld(detail, candidate) : false;
+  const selection = issueAssigneeSelection(detail, draft);
   const needle = query.trim().toLowerCase();
   const candidates = (result.data?.assignees ?? []).filter((candidate) =>
     `${candidate.login} ${candidate.name ?? ""}`.toLowerCase().includes(needle),
@@ -89,7 +87,7 @@ export function IssueAssigneesScreen({ route }: StaticScreenProps<IssueParams>) 
         ...(candidate.name ? { subtitle: candidate.name } : {}),
         leading: <PullRequestAvatar actor={candidate} size={24} />,
         // Sent when the sheet closes; a failure puts the tracker's answer back.
-        selected: isSelected(draft, candidate.id, held(candidate)),
+        selected: selection.selected(candidate),
       }))}
       allowed={allowed}
       notice={
@@ -104,7 +102,7 @@ export function IssueAssigneesScreen({ route }: StaticScreenProps<IssueParams>) 
       onToggle={(id) => {
         const candidate = candidates.find((entry) => entry.id === id);
         if (candidate) {
-          setPicks({ ...current, draft: toggleSelection(draft, id, candidate, held(candidate)) });
+          setPicks({ ...current, draft: selection.toggle(candidate) });
         }
       }}
     />

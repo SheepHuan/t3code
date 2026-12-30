@@ -865,6 +865,53 @@ describe("runMigrations", () => {
         assert.strictEqual(byId.get("moved-root").projectWorkspaceRoot, "/work/old-t3code");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect(
+    "upgrades from 227 to 229 with shared-session subagent indexes and launch_notices",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 227 });
+        assert.deepStrictEqual(yield* runMigrations(), [
+          [228, "SharedSessionSubagentIndexes"],
+          [229, "LaunchNotices"],
+        ]);
+        const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
+        SELECT name, sql
+        FROM sqlite_master
+        WHERE type = 'index'
+          AND name IN (
+            'orchestration_v2_projection_provider_threads_session_idx',
+            'orchestration_v2_projection_subagents_provider_thread_idx'
+          )
+        ORDER BY name
+      `;
+        assert.deepStrictEqual(
+          indexes.map((row) => row.name),
+          [
+            "orchestration_v2_projection_provider_threads_session_idx",
+            "orchestration_v2_projection_subagents_provider_thread_idx",
+          ],
+        );
+        assert.include(indexes[0]!.sql, "(provider_session_id, provider_thread_id)");
+        assert.include(indexes[1]!.sql, "(provider_thread_id, thread_id)");
+
+        const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(launch_notices)`;
+        assert.deepStrictEqual(
+          columns.map((column) => column.name),
+          [
+            "notice_key",
+            "caller_thread_id",
+            "environment_id",
+            "thread_id",
+            "project_id",
+            "run_id",
+            "link",
+            "expires_at",
+          ],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

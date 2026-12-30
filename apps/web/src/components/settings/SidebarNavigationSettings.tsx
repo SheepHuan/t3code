@@ -2,7 +2,7 @@ import {
   NAVIGATION_ENTRY_LABELS,
   OPTIONAL_NAVIGATION_ENTRIES,
 } from "@t3tools/client-runtime/navigation-entries";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 import { ChartNoAxesColumnIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -27,12 +27,17 @@ const NAVIGATION_ENTRY_ICONS = {
 export function SidebarNavigationSettings() {
   const gt = useGT();
   const m = useMessages();
+  const locale = useLocale();
   const setting = useSearchableSetting();
   const [hidden, setHidden] = useHiddenNavigationEntries();
-  const hiddenAvailableCount = WEB_SIDEBAR_NAVIGATION_ENTRIES.filter((entry) =>
-    hidden.includes(entry),
-  ).length;
-  const visibleCount = WEB_SIDEBAR_NAVIGATION_ENTRIES.length - hiddenAvailableCount;
+  const visible = WEB_SIDEBAR_NAVIGATION_ENTRIES.filter((entry) => !hidden.includes(entry));
+  const hiddenAvailableCount = WEB_SIDEBAR_NAVIGATION_ENTRIES.length - visible.length;
+  const summary =
+    visible.length > 0
+      ? new Intl.ListFormat(locale, { type: "conjunction", style: "narrow" }).format(
+          visible.map((entry) => m(NAVIGATION_ENTRY_LABELS[entry])),
+        )
+      : gt`None`;
   return (
     <SettingsRow
       {...setting("navigation-entries")}
@@ -58,14 +63,12 @@ export function SidebarNavigationSettings() {
               <Button
                 variant="outline"
                 size="sm"
-                className="w-full justify-between sm:w-44"
-                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: WEB_SIDEBAR_NAVIGATION_ENTRIES.length }} on`}
+                className="w-full justify-between sm:w-auto sm:max-w-80"
+                aria-label={gt`Navigation entries: ${{ views: summary }}`}
               />
             }
           >
-            <T>
-              <Var>{visibleCount}</Var> of <Var>{WEB_SIDEBAR_NAVIGATION_ENTRIES.length}</Var> on
-            </T>
+            <span className="truncate">{summary}</span>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">

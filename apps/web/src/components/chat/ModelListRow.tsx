@@ -17,6 +17,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   slug: string;
   name: string;
   subProvider?: string | undefined;
+  /** Off under a heading that already names the sub-provider. */
+  showSubProvider: boolean;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   providerDisplayName: string;
@@ -71,39 +73,44 @@ export const ModelListRow = memo(function ModelListRow(props: {
         iconClassName="size-4"
         indicatorBackground="var(--popover)"
       />
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <div
-          className={cn(
-            "min-w-0 truncate text-sm leading-snug",
-            props.isSelected && "font-medium text-foreground",
-          )}
-          // Names the row in full on hover only when it is cut off.
-          onPointerEnter={(event) => {
-            const name = event.currentTarget;
-            name.title = name.scrollWidth > name.clientWidth ? getDisplayModelName(model) : "";
-          }}
-        >
-          {getDisplayModelName(model)}
-          {/* The logo is decorative, so name the provider for screen readers. */}
-          <span className="sr-only">, {props.providerDisplayName}</span>
-        </div>
-        {props.subProvider ? (
-          <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
-            {props.subProvider}
-          </span>
-        ) : null}
-        {props.showNewBadge ? (
-          <span
-            className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
-            aria-label={t("New model")}
+      <div className="min-w-0 flex-1 text-left">
+        <div className="flex min-w-0 items-center gap-2">
+          <div
+            className={cn(
+              "line-clamp-2 min-w-0 text-sm leading-snug wrap-break-word",
+              props.isSelected && "font-medium text-foreground",
+            )}
+            // Names the row in full on hover only when it is cut off.
+            onPointerEnter={(event) => {
+              const name = event.currentTarget;
+              name.title = name.scrollHeight > name.clientHeight ? getDisplayModelName(model) : "";
+            }}
           >
-            {t("New")}
-          </span>
-        ) : null}
-        {props.unavailable ? (
-          <Badge variant="outline" size="sm">
-            {t("Unavailable")}
-          </Badge>
+            {getDisplayModelName(model)}
+            {/* The logo is decorative, so name the provider for screen readers. */}
+            <span className="sr-only">
+              , {props.providerDisplayName}
+              {props.subProvider && !props.showSubProvider ? `, ${props.subProvider}` : null}
+            </span>
+          </div>
+          {props.showNewBadge ? (
+            <span
+              className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
+              aria-label={t("New model")}
+            >
+              {t("New")}
+            </span>
+          ) : null}
+          {props.unavailable ? (
+            <Badge variant="outline" size="sm">
+              {t("Unavailable")}
+            </Badge>
+          ) : null}
+        </div>
+        {props.showSubProvider && props.subProvider ? (
+          <div dir="auto" className="truncate text-xs leading-snug text-muted-foreground/70">
+            {props.subProvider}
+          </div>
         ) : null}
       </div>
 

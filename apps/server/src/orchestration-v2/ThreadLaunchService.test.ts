@@ -2305,6 +2305,92 @@ it.live(
           );
           const reloaded = yield* threads.getThreadShell(forkFromDefault.threadId);
           assert.equal(reloaded?.worktreePath, forkDefaultPath);
+
+          // When storage cleanup removed a detached worktree via removeKeepingHead, forking
+          // inherits that saved commit ahead of the stale thread branch and keeps the ref intact.
+          const detachedSource = yield* launches.launch(
+            launchInput({
+              command: "command:launch:fork-detached-source",
+              thread: "thread:fork-detached-source",
+              message: "Work on detached checkout",
+              workspace: { type: "worktree", baseRef: "main", branch: "feature/source-detached" },
+            }),
+          );
+          const detachedSettled = yield* preparationSettled(detachedSource.threadId);
+          const detachedWorktree = detachedSettled.thread.worktreePath!;
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: detachedWorktree,
+            args: ["checkout", "--detach", "HEAD"],
+          });
+          yield* fs.writeFileString(path.join(detachedWorktree, "detached.txt"), "saved-head");
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: detachedWorktree,
+            args: ["add", "."],
+          });
+          yield* git.execute({
+            operation: "launch-test",
+            cwd: detachedWorktree,
+            args: ["commit", "-m", "detached work"],
+          });
+          const detachedSha = (yield* git.execute({
+            operation: "launch-test",
+            cwd: detachedWorktree,
+            args: ["rev-parse", "HEAD"],
+          })).stdout.trim();
+          const detachedTurn = detachedSettled.runs[0]!;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("event:fork-detached-source:complete-1"),
+                threadId: detachedSource.threadId,
+                runId: detachedTurn.id,
+                ...(detachedTurn.rootNodeId === null ? {} : { nodeId: detachedTurn.rootNodeId }),
+                providerInstanceId: detachedTurn.providerInstanceId,
+                type: "run.updated",
+                occurredAt: now,
+                payload: { ...detachedTurn, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+          yield* git.removeKeepingHead(
+            { path: detachedWorktree, branch: "feature/source-detached" },
+            git.removeWorktree({ cwd: repo, path: detachedWorktree, force: true }),
+          );
+          assert.isFalse(yield* fs.exists(detachedWorktree));
+
+          const forkFromSavedHead = yield* launches.launch({
+            commandId: CommandId.make("command:launch:fork-from-saved-head"),
+            projectId,
+            threadId: ThreadId.make("thread:fork-from-saved-head"),
+            title: "Fork from saved detached head",
+            forkFrom: {
+              threadId: detachedSource.threadId,
+              runId: detachedTurn.id,
+              carryChanges: true,
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "feature/source-detached",
+              startFromOrigin: false,
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const forkSavedHeadPath = forkFromSavedHead.projection.thread.worktreePath!;
+          assert.equal(
+            (yield* git.execute({
+              operation: "launch-test",
+              cwd: forkSavedHeadPath,
+              args: ["rev-parse", "HEAD"],
+            })).stdout.trim(),
+            detachedSha,
+          );
+          assert.isNotNull(yield* git.findSavedWorktreeHead({ cwd: repo, path: detachedWorktree }));
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

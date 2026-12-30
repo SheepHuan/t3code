@@ -1329,10 +1329,83 @@ it.live(
           "source-work",
         );
 
-        // 2) Without a snapshot and with the source branch deleted, client baseRef cannot bypass
-        // main-branch fallback: fork ignores unrelated/active and falls back to main.
+        // 2) Without a snapshot, a saved head from removeKeepingHead is inherited ahead of
+        // stale/deleted branches even under newWorktreesMainBranchOnly, and stays intact.
         yield* git.deleteLocalBranch({ cwd: repo, refName: "feature/source-work", force: true });
         yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'group-missing'`;
+        const detachedPrepared = yield* provisioner.prepare({
+          threadId: ThreadId.make("source-saved-head"),
+          projectId: ProjectId.make("project-carry-missing"),
+          config,
+          strategy: {
+            type: "worktree",
+            branch: "feature/saved-source",
+            baseRef: "main",
+            startFromOrigin: false,
+          },
+        });
+        yield* detachedPrepared.completion;
+        const detachedCheckout = detachedPrepared.workspace.resources[0]!.checkoutRoot;
+        yield* git.execute({
+          operation: "test",
+          cwd: detachedCheckout,
+          args: ["checkout", "--detach", "HEAD"],
+        });
+        yield* fs.writeFileString(path.join(detachedCheckout, "file.txt"), "saved-head-work");
+        yield* git.execute({ operation: "test", cwd: detachedCheckout, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd: detachedCheckout,
+          args: ["commit", "-m", "saved head commit"],
+        });
+        const savedHeadSha = (yield* git.execute({
+          operation: "test",
+          cwd: detachedCheckout,
+          args: ["rev-parse", "HEAD"],
+        })).stdout.trim();
+        yield* git.removeKeepingHead(
+          { path: detachedCheckout, branch: "feature/saved-source" },
+          git.removeWorktree({ cwd: repo, path: detachedCheckout, force: true }),
+        );
+        const strictSavedLayer = Layer.fresh(layer).pipe(
+          Layer.provide(
+            ServerSettings.layerTest({
+              ...DEFAULT_SERVER_SETTINGS,
+              newWorktreesMainBranchOnly: true,
+            }),
+          ),
+        );
+        const fromSavedHead = yield* Effect.gen(function* () {
+          const strictProvisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+          const prepared = yield* strictProvisioner.prepare({
+            threadId: ThreadId.make("fork-from-saved-head"),
+            projectId: ProjectId.make("project-carry-missing"),
+            config,
+            strategy: {
+              type: "worktree",
+              baseRef: "unrelated/active",
+              startFromOrigin: false,
+            },
+            carryChanges: true,
+            carrySourceThreadId: ThreadId.make("source-saved-head"),
+            carrySourceBranch: "feature/saved-source",
+            carrySourceWorkspace: detachedPrepared.workspace,
+            carrySourceWorktreePath: detachedCheckout,
+          });
+          yield* prepared.completion;
+          return prepared;
+        }).pipe(Effect.provide(strictSavedLayer));
+        assert.equal(fromSavedHead.workspace.bindings[0]!.launchBaseCommit, savedHeadSha);
+        assert.equal(
+          yield* fs.readFileString(
+            path.join(fromSavedHead.workspace.resources[0]!.checkoutRoot, "file.txt"),
+          ),
+          "saved-head-work",
+        );
+        assert.isNotNull(yield* git.findSavedWorktreeHead({ cwd: repo, path: detachedCheckout }));
+
+        // 3) Without a snapshot or saved head and with the source branch deleted, client baseRef
+        // cannot bypass main-branch fallback: fork ignores unrelated/active and falls back to main.
         const fromDefault = yield* provisioner.prepare({
           threadId: ThreadId.make("fork-from-default"),
           projectId: ProjectId.make("project-carry-missing"),

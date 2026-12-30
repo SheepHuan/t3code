@@ -140,6 +140,8 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       triageCommand,
       cloudEnabled ? connectCommand : connectUnavailableCommand,
     ]),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 
 export const cli = makeCli();

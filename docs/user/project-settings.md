@@ -442,7 +442,17 @@ Active sessions and shared worktrees prevent removal. **Keep worktrees with loca
 to **Uncommitted changes**, which protects tracked edits and untracked files but deletes ignored
 files such as `.env` and build output. **Any local files** also protects ignored files other than
 `node_modules`. **Edited tracked files** protects only tracked edits and allows untracked and
-ignored files to be deleted. Thread history stays; starting another turn recreates the checkout.
+ignored files to be deleted. When a worktree is due but stays for its local changes, cleanup still
+deletes what can be reinstalled or rebuilt: Git-ignored `node_modules` folders, and Git-ignored
+folders that the tool that made them tagged as a cache with `CACHEDIR.TAG` (such as Cargo's
+`target`). Every other file stays, including `.env`. With **Any local files**, only `node_modules`
+goes. An ignore rule must name the folder itself: a rule for its contents, such as `node_modules/*`,
+does not count. Folders that contain a Git repository stay, and so do installs that would free
+under 50 MB, such as pnpm packages that share disk space with the pnpm store. The thread shows a
+notice. Your setup script does not run again, so reinstall before you continue. Thread history
+stays; starting another turn recreates its worktrees, each on the branch or commit it had checked
+out (a [custom worktree layout](./multi-repo-projects.md#custom-worktree-layout) rebuilds them all
+on the thread's branch).
 Branches are kept unless **Automatically delete merged branches and worktrees** is enabled.
 That switch controls both merged-branch and merged-worktree cleanup. Only worktrees in the current or previous managed locations are removed; branches attached to external worktrees are retained. If it shows **Mixed** after an
 upgrade, choose on or off to apply the same choice to both rules.

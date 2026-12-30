@@ -64,6 +64,7 @@ import { readLocalApi } from "../localApi";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { boundedAdd } from "@t3tools/shared/boundedSet";
 import { formatAutoMergeStopReason } from "../hooks/useThreadAutoMergeAction";
+import { hasUnseenPermissionDenial } from "@t3tools/client-runtime/state/thread-settled";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
   isMultiRootProject,
@@ -87,9 +88,38 @@ interface NotificationState extends ThreadNotificationObservation {
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
+const RESTING_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new Set([
+  "idle",
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
+
+/** No run is working or queued, and no background work holds the last run's completion. */
+const isAtRest = (thread: OrchestrationV2ThreadShell) =>
+  RESTING_STATUSES.has(thread.status) && (thread.pendingBackgroundTasks ?? []).length === 0;
+
+/** Whether the row shows a run that ended after the one in the older row. A rollback shows an earlier one. */
+const hasNewerResult = (older: OrchestrationV2ThreadShell, row: OrchestrationV2ThreadShell) =>
+  row.latestRunId !== older.latestRunId &&
+  (row.latestRunCompletedAt?.epochMilliseconds ?? -Infinity) >
+    (older.latestRunCompletedAt?.epochMilliseconds ?? -Infinity);
+
+/** Stands in for a resting side chat's prior state once a newer result lands. */
+const NOTHING_ANNOUNCED: ThreadNotificationObservation = {
+  attention: null,
+  requestId: null,
+  settled: false,
+  completedAt: null,
+  backgroundWake: false,
+};
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
+  /** Side chats at rest since first seen. Their rows stay underived until a new run shows. */
+  readonly restingSideChats: Map<ThreadId, OrchestrationV2ThreadShell>;
   reconnecting: boolean;
   autoMergeOutcomesInitialized: boolean;
   readonly announcedAutoMergeOutcomes: Set<string>;
@@ -392,11 +422,13 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
-    const changed: Array<[NotificationState | undefined, NotificationState]> = [];
+    const changed: Array<[ThreadNotificationObservation | undefined, NotificationState]> = [];
+    let restingCount = 0;
     for (const rawThread of threads) {
+      const sideChat = rawThread.lineage.sideChat === true;
       if (
         isBotLaneThreadId(rawThread.id) ||
-        (rawThread.lineage.sideChat !== true &&
+        (!sideChat &&
           isShownUnderParent(
             { environmentId, threadId: rawThread.id },
             rawThread.lineage,
@@ -406,6 +438,17 @@ export function startThreadNotifications(
         continue;
       }
       const prior = previous.get(rawThread.id);
+      let newResult = false;
+      if (sideChat && prior === undefined) {
+        const resting = entry.restingSideChats.get(rawThread.id);
+        newResult = resting !== undefined && hasNewerResult(resting, rawThread);
+        if (!newResult && isAtRest(rawThread)) {
+          entry.restingSideChats.set(rawThread.id, rawThread);
+          restingCount += 1;
+          continue;
+        }
+        entry.restingSideChats.delete(rawThread.id);
+      }
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
       if (
         !entry.reconnecting &&
@@ -416,7 +459,10 @@ export function startThreadNotifications(
         continue;
       }
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
-      let status = resolveThreadListStatus(thread);
+      // A waiting guest must not hide a side chat's result, or answering them announces it again.
+      let status = resolveThreadListStatus(
+        sideChat ? { ...thread, pendingGuestMessageCount: 0 } : thread,
+      );
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =
         status === "input" ||
@@ -434,7 +480,8 @@ export function startThreadNotifications(
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
-      const settled = completed && !monitorHoldsWakeCompletion(rawThread);
+      const settled =
+        completed && (hasUnseenPermissionDenial(thread) || !monitorHoldsWakeCompletion(rawThread));
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
@@ -449,8 +496,14 @@ export function startThreadNotifications(
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
-      changed.push([prior, state]);
+      changed.push([newResult ? NOTHING_ANNOUNCED : prior, state]);
       closeVisitedPending(environmentId, thread);
+    }
+    if (entry.restingSideChats.size > restingCount) {
+      const listed = new Set(threads.map((thread) => thread.id));
+      for (const threadId of entry.restingSideChats.keys()) {
+        if (!listed.has(threadId)) entry.restingSideChats.delete(threadId);
+      }
     }
     entry.reconnecting = false;
     entry.previous = next;
@@ -651,13 +704,16 @@ export function startThreadNotifications(
     );
     const entry: WatchedEnvironment = {
       previous: new Map(),
+      restingSideChats: new Map(),
       reconnecting: false,
       autoMergeOutcomesInitialized: false,
       announcedAutoMergeOutcomes: new Set(),
       unsubscribe: () => {},
-      gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
+      gate: createThreadNotificationGate<ThreadId>((threadId, gateKind) => {
         const state = entry.previous.get(threadId);
         if (!state) return;
+        // A run that ended on blocked tool calls alerts like a finished one, but asks for the user.
+        const kind = hasUnseenPermissionDenial(state.thread) ? "input" : gateKind;
         void getMessages().then((m) => {
           if (watched.get(environmentId) !== entry) return;
           const current = entry.previous.get(threadId);

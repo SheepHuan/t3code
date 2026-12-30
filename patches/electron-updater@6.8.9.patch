@@ -1,24 +1,20 @@
 diff --git a/out/electronHttpExecutor.js b/out/electronHttpExecutor.js
-index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b0d202ca5 100644
+index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..aa648aa5441b2b8b822405ba10ea3e086f97c284 100644
 --- a/out/electronHttpExecutor.js
 +++ b/out/electronHttpExecutor.js
-@@ -3,7 +3,39 @@ Object.defineProperty(exports, "__esModule", { value: true });
+@@ -3,7 +3,35 @@ Object.defineProperty(exports, "__esModule", { value: true });
  exports.ElectronHttpExecutor = exports.NET_SESSION_NAME = void 0;
  exports.getNetSession = getNetSession;
  const builder_util_runtime_1 = require("builder-util-runtime");
 +const fs_1 = require("fs");
 +const stream_1 = require("stream");
  exports.NET_SESSION_NAME = "electron-updater";
++// A stalled or cut connection is retried, resuming after the bytes earlier attempts wrote.
 +const DOWNLOAD_RETRIES = 3;
-+const RETRYABLE_DOWNLOAD_ERRORS = new Set([
-+    "Request timed out",
-+    "net::ERR_TIMED_OUT",
-+    "net::ERR_CONNECTION_CLOSED",
-+    "net::ERR_CONNECTION_RESET",
-+    "net::ERR_CONNECTION_REFUSED",
-+    "net::ERR_NETWORK_CHANGED",
-+    "net::ERR_INTERNET_DISCONNECTED",
-+]);
++function isRetryableDownloadError(error) {
++    return error != null && (error.message === "Request timed out" ||
++        /^net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|CLOSED|ABORTED|REFUSED|TIMED_OUT)|CONTENT_LENGTH_MISMATCH|HTTP2_PROTOCOL_ERROR|NETWORK_CHANGED|INTERNET_DISCONNECTED)$/.test(error.message));
++}
 +// doDownload turns any status >= 400 into this error before a response handler sees it.
 +function isRangeNotSatisfiable(error) {
 +    return error != null && /", status 416: /.test(error.message);
@@ -42,7 +38,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
  function getNetSession() {
      return require("electron").session.fromPartition(exports.NET_SESSION_NAME, {
          cache: false,
-@@ -16,27 +48,133 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
+@@ -16,27 +44,133 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
          this.cachedSession = null;
      }
      async download(url, destination, options) {
@@ -62,7 +58,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
 +                    await verifyFile(destination, digest, options.cancellationToken);
 +                    return destination;
 +                }
-+                if (attempt >= DOWNLOAD_RETRIES || !RETRYABLE_DOWNLOAD_ERRORS.has(e?.message)) {
++                if (attempt >= DOWNLOAD_RETRIES || !isRetryableDownloadError(e)) {
 +                    throw e;
 +                }
 +            }
@@ -192,7 +188,7 @@ index 0ae9e1126e1dc136977914ef1bfd46709fc9db1b..e6fb0b8aafda6ae0797d3127b5aa661b
          });
      }
      createRequest(options, callback) {
-@@ -61,6 +199,35 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
+@@ -61,6 +195,35 @@ class ElectronHttpExecutor extends builder_util_runtime_1.HttpExecutor {
          }
          return request;
      }

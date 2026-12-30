@@ -37,6 +37,7 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   type LocalModelCandidate,
+  matchCatalogModel,
   resolveProviderQuotaStatus,
   resolveProviderUnavailableFallback,
   sanitizeProviderUnavailableReasons,
@@ -152,6 +153,20 @@ const makePeer = (input: {
       ],
     },
   ],
+});
+
+describe("matchCatalogModel", () => {
+  it("preserves repeated and ordered version digits while keeping token-subset alias matching", () => {
+    const models = [
+      { slug: "gpt-5.6", name: "gpt-5.6", quotaStatus: "unknown" as const },
+      { slug: "gpt-5.4", name: "GPT-5.4", quotaStatus: "unknown" as const },
+      { slug: "claude-opus-4-6", name: "Claude Opus 4.6", quotaStatus: "unknown" as const },
+    ];
+    expect(matchCatalogModel(models, "gpt-5.5")).toBeUndefined();
+    expect(matchCatalogModel(models, "gpt-4.5")).toBeUndefined();
+    expect(matchCatalogModel(models, "opus 4.6")?.model.slug).toBe("claude-opus-4-6");
+    expect(matchCatalogModel(models, "gpt-5.6")?.rank).toBe(0);
+  });
 });
 
 describe("selectCrossEnvironmentModelCandidate", () => {

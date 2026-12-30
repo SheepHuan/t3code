@@ -20,17 +20,17 @@ interface NavigatorWithWindowControlsOverlay extends Navigator {
   readonly windowControlsOverlay?: WindowControlsOverlayLike;
 }
 
-function getWindowControlsOverlay(): WindowControlsOverlayLike | null {
-  if (typeof navigator === "undefined") {
+function getWindowControlsOverlay(view: Window = window): WindowControlsOverlayLike | null {
+  if (typeof view.navigator === "undefined") {
     return null;
   }
 
-  return (navigator as NavigatorWithWindowControlsOverlay).windowControlsOverlay ?? null;
+  return (view.navigator as NavigatorWithWindowControlsOverlay).windowControlsOverlay ?? null;
 }
 
 /** Height of the native caption strip drawn over the page, or 0 when the window has none. */
-export function windowControlsOverlayHeight(): number {
-  const overlay = getWindowControlsOverlay();
+export function windowControlsOverlayHeight(view: Window = window): number {
+  const overlay = getWindowControlsOverlay(view);
   return overlay?.visible ? overlay.getTitlebarAreaRect().height : 0;
 }
 

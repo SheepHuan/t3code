@@ -1,6 +1,7 @@
 import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { isStaleProcessSignalMessage } from "@t3tools/client-runtime/process-signal";
 import { ProcessSignalActions } from "./ProcessSignalActions";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -984,14 +985,26 @@ function ResourceTelemetryDiagnosticsBody({
           throw squashAtomCommandFailure(result);
         }
         if (result.value.signaled) return;
+        const message = Option.getOrUndefined(result.value.message);
+        if (isStaleProcessSignalMessage(message)) {
+          telemetry.refresh();
+          toastManager.add({
+            type: "info",
+            title: gt`Process already exited`,
+            description: gt`The process is not a child of the T3 Server. It might already have exited.`,
+          });
+          return;
+        }
         toastManager.add({
           type: "error",
           title: t("Could not send {signal}", { signal }),
-          description: Option.match(result.value.message, {
-            onNone: () =>
-              t("Failed to send {signal} to process {pid}.", { signal, pid: process.identity.pid }),
-            onSome: t,
-          }),
+          description:
+            message !== undefined
+              ? t(message)
+              : t("Failed to send {signal} to process {pid}.", {
+                  signal,
+                  pid: process.identity.pid,
+                }),
         });
       })
       .catch((error: unknown) => {

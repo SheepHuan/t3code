@@ -655,6 +655,7 @@ function SidebarUpdateControl({
         ...(everything.rows.some((row) => row.app === "desktop-app")
           ? [gt`Remote desktop apps use their configured release sources.`]
           : []),
+        ...(everything.uncheckedProvidersNote === null ? [] : [everything.uncheckedProvidersNote]),
       ]}
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}

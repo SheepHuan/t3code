@@ -16,6 +16,7 @@ import { HttpClient } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { restoreMarkerPath } from "../serviceLauncher.ts";
 import * as BootService from "./bootService.ts";
 import { pinnedRuntimePaths } from "./pinnedRuntime.ts";
 import { runServicePreflight } from "./servicePreflight.ts";
@@ -370,6 +371,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
       const failure = yield* Effect.flip(service.install({ allowDowngrade: true }));
       expect(failure.message).toContain("FutureLayout");
+      expect(CliError.getUserMessage(failure)).toBe(failure.message);
       expect(markersAtStop).toEqual([]);
       expect(yield* fs.readFileString(statePath)).toBe(state);
     }),
@@ -393,6 +395,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         });
         expect(error.message).toContain('sudo loginctl enable-linger "$(id -un)"');
         expect(error.message).toContain("last login session ends");
+        expect(CliError.getUserMessage(error)).toBe(error.message);
         expect(yield* fs.exists(before.unitPath)).toBe(false);
         expect(yield* fs.exists(statePath)).toBe(false);
         expect(commands.some((command) => command.includes("__service-preflight"))).toBe(false);
@@ -685,6 +688,69 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
               ],
         );
       }),
+  );
+
+  it.effect("keeps an interrupted rollback for the old launcher after uninstall on linux", () =>
+    Effect.gen(function* () {
+      const { service, fs, baseDir, statePath } = yield* makeHarness();
+      const path = yield* Path.Path;
+      yield* service.install();
+      const pendingState = JSON.stringify({
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        activeVersion: "1.2.3",
+        update: {
+          id: "interrupted-rollback",
+          fromVersion: "1.2.3",
+          targetVersion: "1.2.4",
+          dbPath: "/state.sqlite",
+          status: "pending",
+        },
+      });
+      yield* fs.writeFileString(statePath, pendingState);
+      const marker = restoreMarkerPath(baseDir, "interrupted-rollback");
+      yield* fs.makeDirectory(path.dirname(marker), { recursive: true });
+      yield* fs.writeFileString(marker, "");
+      expect(yield* service.uninstall).toBe(true);
+
+      const error = yield* service.install().pipe(Effect.flip);
+
+      expect(error).toMatchObject({
+        _tag: "BootServiceUpdatePendingError",
+        recoveryCommand: expect.stringContaining("/runtime/versions/1.2.3/t3' __service-launcher"),
+      });
+      expect(CliError.getUserMessage(error)).toBe(error.message);
+      expect(yield* fs.readFileString(statePath)).toBe(pendingState);
+    }),
+  );
+
+  it.effect("preserves a newer version that finishes updating during stop on linux", () =>
+    Effect.gen(function* () {
+      const { service, fs, statePath, commands, control } = yield* makeHarness();
+      const plan = yield* service.install();
+      const unit = yield* fs.readFileString(plan.unitPath);
+      control.stateAfterStop = `{"protocol":${SERVICE_LAUNCHER_PROTOCOL + 1},"activeVersion":"1.2.4"}`;
+      commands.length = 0;
+
+      const error = yield* service.install().pipe(Effect.flip);
+
+      expect(error).toMatchObject({
+        _tag: "BootServiceDowngradeRefusedError",
+        installedVersion: "1.2.4",
+        targetVersion: "1.2.3",
+      });
+      expect(CliError.getUserMessage(error)).toBe(error.message);
+      expect(yield* fs.readFileString(statePath)).toBe(control.stateAfterStop);
+      expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
+      expect(
+        commands.filter(
+          (command) => command.startsWith("systemctl ") && !command.includes("show-environment"),
+        ),
+      ).toEqual([
+        "systemctl --user stop t3code.service",
+        "systemctl --user reset-failed t3code.service",
+        "systemctl --user restart t3code.service",
+      ]);
+    }),
   );
 
   it.effect.each(["linux"] as const)(

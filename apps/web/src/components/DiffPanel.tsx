@@ -62,6 +62,7 @@ import {
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useDiffFileFilters } from "./diffs/useDiffFileFilters";
 import { DiffFileFilterMenu } from "./diffs/DiffFileFilterMenu";
+import { sanitizeNewRefName } from "@t3tools/shared/git";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { ChatMarkdownAssetImage } from "./chat/ChatMarkdownMedia";
@@ -117,6 +118,7 @@ import {
   ComboboxItem,
   ComboboxList,
   ComboboxPopup,
+  ComboboxStatus,
   ComboboxTrigger,
 } from "./ui/combobox";
 import {
@@ -894,6 +896,7 @@ export default function DiffPanel({
     visible && baseRefPickerOpen && canSelectBranchBase && activeThread && branchRefsCwd
       ? { environmentId: activeThread.environmentId, cwd: branchRefsCwd }
       : null;
+  const baseRefSearch = sanitizeNewRefName(baseRefQuery);
   const localBranchRefs = useEnvironmentQuery(
     branchRefsTarget
       ? vcsEnvironment.listRefs({
@@ -903,7 +906,7 @@ export default function DiffPanel({
             ...(repositoryTarget === undefined ? {} : { repositoryTarget }),
             includeMatchingRemoteRefs: true,
             refKind: "local",
-            ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
+            ...(baseRefSearch.length > 0 ? { query: baseRefSearch } : {}),
             limit: 100,
           },
         })
@@ -918,12 +921,16 @@ export default function DiffPanel({
             ...(repositoryTarget === undefined ? {} : { repositoryTarget }),
             includeMatchingRemoteRefs: true,
             refKind: "remote",
-            ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
+            ...(baseRefSearch.length > 0 ? { query: baseRefSearch } : {}),
             limit: 100,
           },
         })
       : null,
   );
+  const isLoadingBaseRefs = [localBranchRefs, remoteBranchRefs].some(
+    (refs) => refs.isPending && refs.data === null,
+  );
+  const baseRefsError = localBranchRefs.error ?? remoteBranchRefs.error;
   const baseRefChoices = buildBaseRefChoices(
     localBranchRefs.data?.refs.filter((ref) => ref.name !== comparisonHeadRef) ?? [],
     remoteBranchRefs.data?.refs ?? [],
@@ -938,7 +945,7 @@ export default function DiffPanel({
   );
   const baseRefItems = [AUTOMATIC_BASE_REF, ...baseRefChoiceByItem.keys()];
   const filteredBaseRefItems = [
-    ...(baseRefQuery.trim().length === 0 ? [AUTOMATIC_BASE_REF] : []),
+    ...(baseRefSearch.length === 0 ? [AUTOMATIC_BASE_REF] : []),
     ...matchingBaseRefChoices.map(valueForBaseRefChoice),
   ];
   const {
@@ -1013,10 +1020,16 @@ export default function DiffPanel({
   const isFileShown = (file: FileDiffMetadata) =>
     fileFilters.isFileVisible(resolveFileDiffPath(file), selectedFilePath);
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const rememberedPreviewPath = useDiffPanelSessionStore((state) =>
+    collapseScopeKey !== null ? (state.previewPathByScopeKey[collapseScopeKey] ?? null) : null,
+  );
+  const activePreviewPath =
+    rememberedPreviewPath ??
+    (previewSelection?.scope === collapseScopeKey ? previewSelection.path : null);
   const previewFilePath =
-    previewSelection?.scope === collapseScopeKey &&
-    shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === previewSelection.path)
-      ? previewSelection.path
+    activePreviewPath !== null &&
+    shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === activePreviewPath)
+      ? activePreviewPath
       : shownFileEntries.some(({ fileDiff }) => resolveFileDiffPath(fileDiff) === selectedFilePath)
         ? selectedFilePath
         : shownFileEntries[0]
@@ -1076,7 +1089,11 @@ export default function DiffPanel({
     );
     const file = renderableFileEntries[index];
     if (!file) return false;
-    setPreviewSelection({ scope: collapseScopeKey, path: filePath });
+    if (collapseScopeKey !== null) {
+      useDiffPanelSessionStore.getState().setPreviewPath(collapseScopeKey, filePath);
+    } else {
+      setPreviewSelection({ scope: collapseScopeKey, path: filePath });
+    }
     codeViewScroll.discard();
     if (lazySource) requestFile(filePath);
     codeViewReveal.request(file.fileKey);
@@ -1281,8 +1298,9 @@ export default function DiffPanel({
   };
   const selectGitRepository = (value: string) => {
     const nextPath = value === THREAD_FOLDER ? null : value;
-    if (nextPath === (gitRepository?.repositoryPath ?? null)) return;
+    // Saved even when already shown: an unsaved default moves to the repository changed last.
     if (panelThreadRef) useDiffPanelStore.getState().selectGitRepository(panelThreadRef, nextPath);
+    if (nextPath === (gitRepository?.repositoryPath ?? null)) return;
     // A commit or base ref of the repository being left means nothing in the next one.
     if (selectedCommitSha === null && rememberedBaseRef === null) return;
     selectBranchBaseRef(null);
@@ -1426,9 +1444,11 @@ export default function DiffPanel({
                   </DropdownMenuRadioItem>
                 </>
               )}
-              <DropdownMenuRadioItem value="latest" closeOnClick>
-                <span>{t("Latest turn")}</span>
-              </DropdownMenuRadioItem>
+              {latestTurn !== undefined ? (
+                <DropdownMenuRadioItem value="latest" closeOnClick>
+                  <span>{t("Latest turn")}</span>
+                </DropdownMenuRadioItem>
+              ) : null}
             </DropdownMenuRadioGroup>
             {orderedTurnDiffSummaries.length > 0 ? (
               <DropdownMenuSub>
@@ -1691,6 +1711,7 @@ export default function DiffPanel({
                 className="w-72 min-w-0 max-w-[calc(100vw-1rem)] overflow-hidden"
               >
                 <ComboboxSearchInput
+                  dir="ltr"
                   placeholder={t("Search refs...")}
                   value={baseRefQuery}
                   onChange={(event) => setBaseRefQuery(event.target.value)}
@@ -1702,7 +1723,11 @@ export default function DiffPanel({
                     <span className="text-right">{t("Remote")}</span>
                   </div>
                 </div>
-                <ComboboxEmpty>{t("No matching refs.")}</ComboboxEmpty>
+                <ComboboxEmpty>
+                  {isLoadingBaseRefs
+                    ? gt`Loading refs...`
+                    : baseRefsError === null && t("No matching refs.")}
+                </ComboboxEmpty>
                 <ComboboxList className="min-w-0 overflow-x-hidden" scrollAreaClassName="max-h-64">
                   {(item: string) => {
                     if (item === AUTOMATIC_BASE_REF) {
@@ -1766,6 +1791,7 @@ export default function DiffPanel({
                     );
                   }}
                 </ComboboxList>
+                {baseRefsError ? <ComboboxStatus>{baseRefsError}</ComboboxStatus> : null}
               </ComboboxPopup>
             </Combobox>
           </div>

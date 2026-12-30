@@ -1459,8 +1459,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         getTimelinePage: () =>
           Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
         getRunCount: () => Effect.succeed(1),
-        listProjectThreads: () => Effect.succeed([...threads.values()]),
-        getShellSnapshot: () => Effect.succeed(makeShellSnapshot([...threads.values()])),
+        listActiveThreadPage: () =>
+          Effect.succeed({ threads: [...threads.values()], total: threads.size }),
+        readShellSnapshot: () =>
+          Effect.succeed(Effect.succeed(makeShellSnapshot([...threads.values()]))),
         sendToThread: (input) => {
           sends.push(input.threadId);
           return Effect.succeed(makeSendResult(input, RunId.make("run-follow-up")));

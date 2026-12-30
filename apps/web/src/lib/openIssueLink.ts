@@ -105,16 +105,19 @@ export function useOpenIssueLink(
         .getState()
         .openIssue(REQUIREMENTS_PANEL_REF, { ...surface, environmentId });
       const destination = resolveRequirementsDestinationNow(
-        requirementsSearchFromIssuesSearch({
-          ...readIssueListPreferences(),
-          selectedEnvironmentId: environmentId,
-          selectedProjectId: target.ref.projectId,
-          ...(target.ref.host === undefined ? {} : { selectedHost: target.ref.host }),
-          tracker: target.ref.tracker,
-          scope: target.ref.scope,
-          key: target.ref.key,
-          url: targetUrl,
-        }),
+        patchRequirementsSearch(
+          currentRequirementsPatch(),
+          requirementsSearchFromIssuesSearch({
+            ...readIssueListPreferences(),
+            selectedEnvironmentId: environmentId,
+            selectedProjectId: target.ref.projectId,
+            ...(target.ref.host === undefined ? {} : { selectedHost: target.ref.host }),
+            tracker: target.ref.tracker,
+            scope: target.ref.scope,
+            key: target.ref.key,
+            url: targetUrl,
+          }),
+        ),
         environmentId,
       );
       void (destination.to === "/bot"

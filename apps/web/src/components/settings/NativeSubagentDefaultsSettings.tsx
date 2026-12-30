@@ -266,7 +266,7 @@ function NativeSubagentRow({
                   environmentId={environmentId}
                   activeInstanceId={entry.instanceId}
                   model={draft.model ?? ""}
-                  triggerAriaLabel={gt`Native subagent model`}
+                  settingLabel={gt`Native subagent model`}
                   {...(draft.model
                     ? model === undefined
                       ? { triggerLabel: draft.model }

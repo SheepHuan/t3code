@@ -95,6 +95,7 @@ import { type Gitlink, makeWorktreeFileInspection } from "./vcs/worktreeFileInsp
 import {
   isLinkedWorktree,
   linkedAdminDir,
+  PAUSED_OPERATION_STATES,
   REMOVAL_MARK,
   removeLinkedWorktree,
   removeWorktreeRebuildableFolders,
@@ -213,19 +214,6 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<
 }
 
 const DAY_MS = 86_400_000;
-// What Git keeps in its directory while an operation is paused. Status can be clean meanwhile,
-// with local edits only in the operation's autostash.
-const PAUSED_OPERATION_STATES = [
-  "rebase-merge",
-  "rebase-apply",
-  "MERGE_HEAD",
-  "MERGE_AUTOSTASH",
-  "CHERRY_PICK_HEAD",
-  "REVERT_HEAD",
-  // Holds the rest of a multi-commit pick or revert after `git commit` ends a conflict.
-  "sequencer",
-  "BISECT_LOG",
-];
 /** Total provider log bytes retained; older files are reclaimed above this. */
 const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 /** Recent logs stay even above the quota; above EventNdjsonLogger's idle sink window. */
@@ -4618,6 +4606,9 @@ const make = Effect.gen(function* () {
           reason: string,
           /** The commit that passed the rules. */
           checkedHead: string,
+          /** As `branchChanged` takes them. */
+          branch: string | null | undefined,
+          mergedHead?: string,
         ) {
           const blocked = Effect.fnUntraced(function* () {
             return (
@@ -4639,6 +4630,7 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 // The walk takes time: a turn may have started, or a file may have entered Git.
                 if (yield* blocked()) return null;
+                if (yield* branchChanged(root, branch, mergedHead)) return "changed";
                 const head = yield* git.resolveCommit({ cwd: root, revision: "HEAD" });
                 if (head.commitSha !== checkedHead) return null;
                 const current = new Set((yield* rebuildableFolders(root, retention)).flat());
@@ -4677,6 +4669,10 @@ const make = Effect.gen(function* () {
           }
           if (freed.success === null) {
             entries.push(keptEntry);
+            return;
+          }
+          if (freed.success === "changed") {
+            entries.push({ ...keptEntry, reason: sentence("repository or branch changed") });
             return;
           }
           const names = new Set(freed.success.folders.map((folder) => path.basename(folder)));
@@ -4752,6 +4748,7 @@ const make = Effect.gen(function* () {
                 root: taskFolder.root,
                 force: false,
                 forget: deleted,
+                resumeBranch: deleted ? undefined : thread.branch,
                 projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
                 inspect: (checkout, phase) =>
                   worktreeAdminDir(checkout.worktreePath).pipe(
@@ -4803,7 +4800,13 @@ const make = Effect.gen(function* () {
               for (const keptCheckout of result.kept) {
                 const checkedHead = freeableCheckouts.get(keptCheckout.path);
                 if (checkedHead !== undefined) {
-                  keptChanged.push([keptCheckout.path, keptCheckout.reason, checkedHead]);
+                  keptChanged.push([
+                    keptCheckout.path,
+                    keptCheckout.reason,
+                    checkedHead,
+                    undefined,
+                    keptCheckout.path === taskFolder.projectPath ? mergedHead : undefined,
+                  ]);
                   continue;
                 }
                 entries.push({
@@ -4882,8 +4885,7 @@ const make = Effect.gen(function* () {
         if (!eligible) return yield* keepNotDue(notDueReason);
         const mergedHead = detached ? head.commitSha : undefined;
         if (taskFolder !== null)
-          if (taskFolder !== null)
-            return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead);
+          return yield* removeTaskFolder(taskFolder, head.commitSha, mergedHead);
         const forceDeletedWorktree = deleted && !scratch;
         // Its missing files would count as local changes and keep it forever.
         const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
@@ -4899,7 +4901,7 @@ const make = Effect.gen(function* () {
         if (!forceDeletedWorktree) {
           const changes = yield* localChangesReason(worktreePath, retention);
           if (changes !== null) {
-            yield* keepAndFree(worktreePath, changes, head.commitSha);
+            yield* keepAndFree(worktreePath, changes, head.commitSha, thread.branch, mergedHead);
             return yield* noteFreedInThread;
           }
         }
@@ -4956,7 +4958,7 @@ const make = Effect.gen(function* () {
               ? yield* readCheckedOutBranch(worktreePath)
               : null;
             const adminDir = yield* worktreeAdminDir(worktreePath);
-            yield* removeLinkedWorktree({
+            const removal = removeLinkedWorktree({
               stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
               operation: "StorageCleanup.cleanupGit",
               cwd: repository,
@@ -4967,6 +4969,9 @@ const make = Effect.gen(function* () {
               execute: git.execute,
               run: cleanupGit,
             }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry, worktreePath)));
+            yield* deleted
+              ? removal
+              : git.removeKeepingHead({ path: worktreePath, branch: thread.branch }, removal);
             if (forceDeletedWorktree && checkedOutBranch !== null) {
               removedDeletedBranches.push({
                 commonDir: repository,
@@ -4979,7 +4984,7 @@ const make = Effect.gen(function* () {
             }
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
-            // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
+            // The thread's branch and path, and the head kept above, let a resume recreate it.
             yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
           }),
         );
@@ -5233,7 +5238,6 @@ const make = Effect.gen(function* () {
   });
 
   const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
-
   const cleanMergedBranches = Effect.fn("StorageCleanup.cleanMergedBranches")(function* (
     settings: ServerSettings,
     now: number,
@@ -6850,10 +6854,11 @@ const make = Effect.gen(function* () {
           WITH RECURSIVE deleted_candidates AS MATERIALIZED (
             SELECT t.thread_id,
               t.project_id,
-              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
-                AS "worktreePath"
+              json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
             FROM orchestration_v2_projection_threads t
             WHERE t.deleted_at IS NOT NULL
+              -- One unreadable row must not fail the sweep for every other deleted thread.
+              AND json_valid(t.payload_json)
               AND ${sql.in("t.project_id", [...projectIds])}
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_effect_outbox e
@@ -6870,12 +6875,17 @@ const make = Effect.gen(function* () {
               AND CASE WHEN json_valid(t.payload_json)
                 THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
             UNION
-            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN CASE WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+              -- A damaged fork row no longer names its source, but the transfer that made the fork does.
+              ELSE (
+                SELECT transfer.source_thread_id
+                FROM orchestration_v2_projection_context_transfers AS transfer
+                WHERE transfer.type = 'fork' AND transfer.target_thread_id = t.thread_id
+              ) END
             FROM orchestration_v2_projection_threads t
             JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-            WHERE json_valid(t.payload_json)
-              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
           ), cleanup_scopes AS MATERIALIZED (
           SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
             d."worktreePath" AS "worktreePath",
@@ -6886,8 +6896,11 @@ const make = Effect.gen(function* () {
               AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
           FROM deleted_candidates d
           LEFT JOIN projection_projects p ON p.project_id = d.project_id
-          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
-          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s
+            ON s.thread_id = d.thread_id AND json_valid(s.payload_json)
+          WHERE d.thread_id NOT IN (
+            SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
+          )
           )
           SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
             NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
@@ -6903,10 +6916,11 @@ const make = Effect.gen(function* () {
           WITH RECURSIVE deleted_candidates AS MATERIALIZED (
             SELECT t.thread_id,
               t.project_id,
-              CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END
-                AS "worktreePath"
+              json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
             FROM orchestration_v2_projection_threads t
             WHERE t.deleted_at IS NOT NULL
+              -- One unreadable row must not fail the sweep for every other deleted thread.
+              AND json_valid(t.payload_json)
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_effect_outbox e
                 WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
@@ -6922,12 +6936,17 @@ const make = Effect.gen(function* () {
               AND CASE WHEN json_valid(t.payload_json)
                 THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END IS NOT NULL
             UNION
-            SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+            SELECT CASE WHEN json_valid(t.payload_json)
+              THEN CASE WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+                THEN json_extract(t.payload_json, '$.forkedFrom.threadId') END
+              -- A damaged fork row no longer names its source, but the transfer that made the fork does.
+              ELSE (
+                SELECT transfer.source_thread_id
+                FROM orchestration_v2_projection_context_transfers AS transfer
+                WHERE transfer.type = 'fork' AND transfer.target_thread_id = t.thread_id
+              ) END
             FROM orchestration_v2_projection_threads t
             JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-            WHERE json_valid(t.payload_json)
-              AND json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-              AND json_extract(t.payload_json, '$.forkedFrom.threadId') IS NOT NULL
           ), cleanup_scopes AS MATERIALIZED (
           SELECT d.project_id AS "projectId", d.thread_id AS "threadId",
             d."worktreePath" AS "worktreePath",
@@ -6938,8 +6957,11 @@ const make = Effect.gen(function* () {
               AND json_array_length(s.payload_json, '$.workspace.resources') > 0) AS "hasWorkspaceResources"
           FROM deleted_candidates d
           LEFT JOIN projection_projects p ON p.project_id = d.project_id
-          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = d.thread_id
-          WHERE d.thread_id NOT IN (SELECT thread_id FROM retained_checkpoint_threads)
+          LEFT JOIN orchestration_v2_projection_checkpoint_scopes s
+            ON s.thread_id = d.thread_id AND json_valid(s.payload_json)
+          WHERE d.thread_id NOT IN (
+            SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
+          )
           )
           SELECT projectId, threadId, worktreePath, workspaceRoot, scopeId AS "ownerScopeId", scopeId, cwd,
             NULL AS "repositoryPath", repositoryScope, hasWorkspaceResources
@@ -7156,7 +7178,9 @@ const make = Effect.gen(function* () {
             const ordinalStart = ref.lastIndexOf("/") + 1;
             return (
               prefixes.has(ref.slice(0, ordinalStart)) &&
-              /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart))
+              (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
+                (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
+                  /^[1-9]\d*-(?:refused-)?start$/.test(ref.slice(ordinalStart))))
             );
           });
           if (refs.length > 0) {
