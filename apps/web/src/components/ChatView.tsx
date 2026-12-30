@@ -1813,8 +1813,9 @@ export default function ChatView(props: ChatViewProps) {
     activeProject,
     activeProjectIsScratch && draftId !== null,
     draftId !== null,
+    isAdhocGroupDraft ? draftThread?.selectedProjectIds : undefined,
   );
-  const hasMultipleEnvironments = !isAdhocGroupDraft && logicalProjectEnvironments.length > 1;
+  const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(

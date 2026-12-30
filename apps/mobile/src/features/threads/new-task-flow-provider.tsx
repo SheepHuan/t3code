@@ -24,19 +24,35 @@ import type {
   TagId,
 } from "@t3tools/contracts";
 import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
+  ProjectId,
   repositoryGroupingKeyOf,
   ThreadId,
   workspaceConfigRequiresMultipleRoots,
 } from "@t3tools/contracts";
+import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
+import {
+  isMultiRepoSession,
+  resolveRequiredSessionRepositories,
+  resolveTargetEnvironmentSessionMatch,
+} from "@t3tools/client-runtime/state/session-machine-targets";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
-import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import {
+  useProjects,
+  useServerConfigs,
+  useThreadShells,
+  waitForProject,
+} from "../../state/entities";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { uuidv4 } from "../../lib/uuid";
 import { filterMobileNonBotProjects } from "../bot/bot.logic";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -97,6 +113,7 @@ import { isScratchLikeProject } from "@t3tools/client-runtime/state/repository-s
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   EnvironmentProject,
@@ -372,6 +389,32 @@ export function filterNewTaskNonBotProjects<
   return filterMobileNonBotProjects(rawProjects, threads, serverConfigs).filter(
     (project) => !isInternalBotWorkspaceProject(project, threads, serverConfigs),
   );
+}
+
+async function createAndWaitForMultiRepoWorkspace<E>(input: {
+  readonly create: () => Promise<AtomCommandResult<{ readonly id: ProjectId }, E>>;
+  readonly wait: (projectId: ProjectId) => Promise<EnvironmentProject | null>;
+}): Promise<
+  | { readonly kind: "created"; readonly project: EnvironmentProject | null }
+  | {
+      readonly kind: "failure";
+      readonly result: Extract<
+        AtomCommandResult<{ readonly id: ProjectId }, E>,
+        { readonly _tag: "Failure" }
+      >;
+    }
+  | { readonly kind: "thrown"; readonly error: unknown }
+> {
+  try {
+    const result = await input.create();
+    if (result._tag === "Failure") {
+      return { kind: "failure", result };
+    }
+    const project = await input.wait(result.value.id);
+    return { kind: "created", project };
+  } catch (error) {
+    return { kind: "thrown", error };
+  }
 }
 
 export function NewTaskFlowProvider(
@@ -861,6 +904,7 @@ export function NewTaskFlowProvider(
     options?: {
       readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
       readonly keepScratchTags?: boolean;
+      readonly keepWorktreeBase?: boolean;
     },
   ) => {
     if (isDisallowedBotTarget(project)) {
@@ -933,6 +977,7 @@ export function NewTaskFlowProvider(
   };
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const prepareTriage = usePrepareTriage();
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
     if (environmentId === selectedEnvironmentId) {
@@ -944,6 +989,92 @@ export function NewTaskFlowProvider(
       return false;
     }
     if (!isScratchDraft) {
+      if (selectedProject !== null && isMultiRepoSession(selectedProject)) {
+        const required = resolveRequiredSessionRepositories({
+          activeProject: selectedProject,
+          allProjects: projects,
+        });
+        if (required?.kind !== "portable") return false;
+        const targetServerConfig = serverConfigs.get(environmentId);
+        const match = resolveTargetEnvironmentSessionMatch({
+          required: required.repositories,
+          targetEnvironmentId: environmentId,
+          allProjects: projects,
+          sameFolder: true,
+          supportsMultiRepositoryWorkspaces:
+            targetServerConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
+          canCreateWorkspace: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+          includeSetupScripts: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+        });
+        if (match === null) return false;
+        if (match.kind !== "adhoc-group") {
+          setProject(match.project, { keepWorktreeBase: true });
+          return true;
+        }
+        const activeSwitch = latestSwitchRef.current;
+        if (activeSwitch?.flowKey === flowKey && activeSwitch.environmentId === environmentId) {
+          return false;
+        }
+        const request = { id: ++nextSwitchIdRef.current, environmentId, flowKey };
+        latestSwitchRef.current = request;
+        setSwitchingToEnvironmentId(environmentId);
+        const { projectKey } = readFlow();
+        const isCurrent = () => latestSwitchRef.current === request;
+        const resetIfCurrent = () => {
+          if (isCurrent()) {
+            latestSwitchRef.current = null;
+            setSwitchingToEnvironmentId(null);
+          }
+        };
+        const outcome = await createAndWaitForMultiRepoWorkspace({
+          create: () =>
+            createProject({
+              environmentId,
+              input: {
+                ...workspaceCreateInput({
+                  projectId: ProjectId.make(uuidv4()),
+                  title: match.title,
+                  roots: match.flattened.roots,
+                  legacyPrimaryRoot:
+                    targetServerConfig?.environment.capabilities.repositoryTags !== true,
+                }),
+                commandId: CommandId.make(uuidv4()),
+              },
+            }),
+          wait: (projectId) => waitForProject({ environmentId, projectId }, 15_000),
+        });
+        if (!isCurrent()) return false;
+        resetIfCurrent();
+        if (outcome.kind === "failure") {
+          if (!isAtomCommandInterrupted(outcome.result)) {
+            const error = squashAtomCommandFailure(outcome.result);
+            Dialog.alert(
+              m(msg("Could not switch machine")),
+              errorDisplayMessage(error, m) ?? m(msg("An error occurred.")),
+            );
+          }
+          return false;
+        }
+        if (outcome.kind === "thrown") {
+          Dialog.alert(
+            m(msg("Could not switch machine")),
+            errorDisplayMessage(outcome.error, m) ?? m(msg("An error occurred.")),
+          );
+          return false;
+        }
+        if (readFlow().projectKey !== projectKey || isCrossEnvironmentSecuredDraft(environmentId)) {
+          return false;
+        }
+        if (!outcome.project) {
+          Dialog.alert(
+            m(msg("Could not switch machine")),
+            m(msg("The workspace is not available on this device yet. Try again.")),
+          );
+          return false;
+        }
+        setProject(outcome.project, { keepWorktreeBase: true });
+        return true;
+      }
       selectEnvironment(environmentId);
       return true;
     }
@@ -1210,6 +1341,10 @@ export function NewTaskFlowProvider(
     };
   };
 
+  const canCreateWorkspaceEnvironments = useEnvironmentsWithScope(
+    connectedEnvironments,
+    AuthOrchestrationOperateScope,
+  );
   const scratchEnvironments = connectedEnvironments.filter(
     (environment) =>
       availableScratchWorkspaceRoot(
@@ -1242,6 +1377,43 @@ export function NewTaskFlowProvider(
       readonly environmentLabel: string;
       readonly isPinned: boolean;
     }> = [];
+    const pushEnvironment = (environmentId: EnvironmentId) => {
+      if (seen.has(environmentId)) return;
+      const environment = savedConnectionsById[environmentId];
+      if (!environment) return;
+      seen.add(environmentId);
+      result.push({
+        environmentId,
+        environmentLabel: environment.environmentLabel,
+        isPinned: pinnedById.get(environmentId) === true,
+      });
+    };
+    if (selectedProject !== null && isMultiRepoSession(selectedProject)) {
+      pushEnvironment(selectedProject.environmentId);
+      const required = resolveRequiredSessionRepositories({
+        activeProject: selectedProject,
+        allProjects: projects,
+      });
+      if (required?.kind === "portable") {
+        for (const environment of Object.values(savedConnectionsById)) {
+          if (seen.has(environment.environmentId)) continue;
+          const match = resolveTargetEnvironmentSessionMatch({
+            required: required.repositories,
+            targetEnvironmentId: environment.environmentId,
+            allProjects: projects,
+            sameFolder: true,
+            supportsMultiRepositoryWorkspaces:
+              serverConfigs.get(environment.environmentId)?.environment.capabilities
+                .multiRepositoryWorkspaces === true,
+            canCreateWorkspace: canCreateWorkspaceEnvironments.has(environment.environmentId),
+          });
+          if (match !== null) {
+            pushEnvironment(environment.environmentId);
+          }
+        }
+      }
+      return orderPinnedEnvironmentsFirst(result, (environment) => environment.isPinned);
+    }
     const hostsSelectedRepository = (project: EnvironmentProject) => {
       if (selectedRepositoryKey === null && selectedWorkspaceBasename === null) {
         return true;
@@ -1262,19 +1434,7 @@ export function NewTaskFlowProvider(
       if (!hostsSelectedRepository(project)) {
         continue;
       }
-      if (seen.has(project.environmentId)) {
-        continue;
-      }
-      const environment = savedConnectionsById[project.environmentId];
-      if (!environment) {
-        continue;
-      }
-      seen.add(project.environmentId);
-      result.push({
-        environmentId: project.environmentId,
-        environmentLabel: environment.environmentLabel,
-        isPinned: pinnedById.get(project.environmentId) === true,
-      });
+      pushEnvironment(project.environmentId);
     }
     return orderPinnedEnvironmentsFirst(result, (environment) => environment.isPinned);
   })();

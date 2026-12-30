@@ -1,7 +1,13 @@
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import {
+  isMultiRepoSession,
+  resolveRequiredSessionRepositories,
+  resolveTargetEnvironmentSessionMatch,
+} from "@t3tools/client-runtime/state/session-machine-targets";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ProjectId,
   resolveEnvironmentMachineKind,
@@ -14,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
+import { useEnvironmentsWithScope } from "../state/session";
 import { useClientSettings } from "./useSettings";
 
 export function useLogicalProjectEnvironments(
@@ -21,8 +28,10 @@ export function useLogicalProjectEnvironments(
   scratchDraft: boolean,
   /** An unsent chat can move machine, so each machine offers the chat's own folder of the repository. */
   unsentChat = false,
+  selectedProjectIds?: readonly ProjectId[] | null,
 ): readonly EnvironmentOption[] {
   const { environments } = useEnvironments();
+  const canCreateWorkspace = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const allProjects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -32,11 +41,21 @@ export function useLogicalProjectEnvironments(
     environments.map((environment) => [environment.environmentId, environment]),
   );
   const envs: EnvironmentOption[] = [];
-  const pushEnvironment = (environmentId: EnvironmentId, projectId: ProjectId | null) => {
+  const seenEnvironmentIds = new Set<EnvironmentId>();
+  const pushEnvironment = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId | null,
+    matchedSelectedProjectIds?: readonly ProjectId[],
+  ) => {
+    if (seenEnvironmentIds.has(environmentId)) return;
+    seenEnvironmentIds.add(environmentId);
     const environment = environmentById.get(environmentId) ?? null;
     envs.push({
       environmentId,
       projectId,
+      ...(matchedSelectedProjectIds !== undefined
+        ? { selectedProjectIds: matchedSelectedProjectIds }
+        : {}),
       label: environment?.label ?? environmentId,
       isPrimary: environmentId === primaryEnvironmentId,
       pinned: environment?.pinned === true,
@@ -61,13 +80,51 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    for (const project of selectGroupProjectPerEnvironment(
-      activeProject,
-      allProjects,
-      projectGroupingSettings,
-      { sameFolder: unsentChat },
-    )) {
-      pushEnvironment(project.environmentId, project.id);
+    const multiRepo = isMultiRepoSession(activeProject, selectedProjectIds);
+    if (multiRepo) {
+      pushEnvironment(
+        activeProject.environmentId,
+        activeProject.id,
+        selectedProjectIds && selectedProjectIds.length >= 2 ? selectedProjectIds : undefined,
+      );
+      const required = resolveRequiredSessionRepositories({
+        activeProject,
+        allProjects,
+        selectedProjectIds,
+      });
+      if (required?.kind === "portable") {
+        for (const environment of environments) {
+          if (seenEnvironmentIds.has(environment.environmentId)) continue;
+          const match = resolveTargetEnvironmentSessionMatch({
+            required: required.repositories,
+            targetEnvironmentId: environment.environmentId,
+            allProjects,
+            sameFolder: unsentChat,
+            supportsMultiRepositoryWorkspaces:
+              environment.serverConfig?.environment.capabilities.multiRepositoryWorkspaces === true,
+            canCreateWorkspace: canCreateWorkspace.has(environment.environmentId),
+          });
+          if (match === null) continue;
+          if (match.kind === "adhoc-group") {
+            pushEnvironment(
+              environment.environmentId,
+              match.primaryProject.id,
+              match.selectedProjectIds,
+            );
+          } else {
+            pushEnvironment(environment.environmentId, match.project.id);
+          }
+        }
+      }
+    } else {
+      for (const project of selectGroupProjectPerEnvironment(
+        activeProject,
+        allProjects,
+        projectGroupingSettings,
+        { sameFolder: unsentChat },
+      )) {
+        pushEnvironment(project.environmentId, project.id);
+      }
     }
   }
   envs.sort((a, b) => {

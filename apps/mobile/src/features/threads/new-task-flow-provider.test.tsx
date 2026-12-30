@@ -53,21 +53,27 @@ vi.mock("../../state/atom-registry", () => ({
       mocks.registry().set(atom, value),
   },
 }));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: () => "00000000-0000-4000-8000-000000000001",
+}));
 vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => mocks.threads(),
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
   useServerConfigs: () => mocks.serverConfigs(),
+  waitForProject: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
 }));
 vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
-  projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
+  projectEnvironment: { readFile: mocks.readFile, openScratch: {}, create: {} },
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
+  readEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => new Set(),
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: mocks.presentation,
