@@ -762,10 +762,14 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/labs", "guest-links")).toBe("/settings/access");
     expect(movedSettingsPath("/settings/labs", "workflows-beta")).toBe("/settings/scheduled-tasks");
     expect(movedSettingsPath("/settings/labs", "bot-beta")).toBe("/settings/bot");
+    expect(movedSettingsPath("/settings/skills", "skills-in-slash-menu")).toBe("/settings/threads");
+    expect(movedSettingsPath("/settings/skills", "skills-composer")).toBe("/settings/threads");
     expect(movedSettingsPath("/settings/beta", "toString")).toBe("/settings/labs");
   });
 
   it("leaves current pages alone", () => {
+    expect(movedSettingsPath("/settings/skills", "")).toBeNull();
+    expect(movedSettingsPath("/settings/skills", "skill-management")).toBeNull();
     expect(movedSettingsPath("/settings/appearance", "language")).toBe("/settings/general");
     expect(movedSettingsPath("/settings/general", "time-format")).toBeNull();
     expect(movedSettingsPath("/settings/general", "toString")).toBeNull();
@@ -807,6 +811,11 @@ describe("localized settings search", () => {
     expect(searchSettings("Interface font").some((item) => item.id === "interface-font")).toBe(
       true,
     );
+    expect(searchSettings("Show skills in slash menu")[0]).toMatchObject({
+      id: "skills-in-slash-menu",
+      to: "/settings/threads",
+    });
+    expect(getSettingsSearchTargetScope("skills-in-slash-menu")?.scope).toBeNull();
     for (const [query, id] of [
       ["工作树位置", "storage-worktrees-location"],
       ["工作树清理", "storage-worktrees"],

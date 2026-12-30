@@ -1304,7 +1304,7 @@ const SETTINGS_ROWS = [
   {
     id: "skills-in-slash-menu",
     title: msg("Show skills in slash menu"),
-    to: "/settings/skills",
+    to: "/settings/threads",
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
@@ -2505,6 +2505,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/diffs",
   "/settings/providers",
+  "/settings/skills",
   "/settings/maintenance",
   "/settings/source-control",
   "/settings/connections",
@@ -2533,6 +2534,7 @@ const MOVED_SECTION_ANCHORS: ReadonlyMap<string, SettingsPath> = new Map([
   ["apksim", "/settings/devices"],
   ["tags-management", "/settings/projects"],
   ["source-control-defaults", "/settings/diffs"],
+  ["skills-composer", "/settings/threads"],
 ]);
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */

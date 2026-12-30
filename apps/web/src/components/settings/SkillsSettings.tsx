@@ -104,7 +104,6 @@ import { randomUUID } from "../../lib/utils";
 import { toastManager } from "../ui/toast";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
-import { SkillsInSlashMenuRow } from "./SettingsPanels";
 import { SkillCopyDialog } from "./SkillCopyDialog";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
@@ -4400,9 +4399,6 @@ export function SkillsSettings() {
           </SettingsSection>
         );
       })}
-      <SettingsSection id="skills-composer" title={t("Composer")}>
-        <SkillsInSlashMenuRow />
-      </SettingsSection>
     </SettingsPageContainer>
   );
 }
