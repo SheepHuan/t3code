@@ -9,6 +9,12 @@ import {
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
 import { BotLedgerContent } from "./BotLedgerContent";
+import {
+  resetBotLedgerFilterPreferences,
+  resolveBotLedgerAssigned,
+  useBotLedgerPreferences,
+  withBotLedgerProjectId,
+} from "./botLedgerPreferences";
 import { useBotLedger } from "./useBotLedger";
 import type { LedgerIssue } from "./botLedgerEntries";
 import {
@@ -170,10 +176,30 @@ export function BotLedgerView({
   const narrow = useMediaQuery("max-sm");
   const { active: panelAnimationsActive, durationMs } = usePanelAnimationSettings();
 
+  const [preferences, setPreferences] = useBotLedgerPreferences();
   const ledgerTab = search.ledgerTab ?? "ledger";
-  const includeHistory = search.includeHistory === true;
+  const includeHistory = search.includeHistory ?? preferences.includeHistory ?? false;
 
-  const projectId = search.projectId ?? null;
+  const environmentBaseProjects = filterNonBotProjects(
+    projects,
+    threadShells,
+    serverConfigs,
+  ).filter(
+    (project) =>
+      project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
+  );
+  const savedProjectId = preferences.projectIdByEnvironment?.[environmentId];
+  const resolvedSavedProjectId =
+    savedProjectId !== undefined &&
+    environmentBaseProjects.some(
+      (project) => project.id === savedProjectId && !isMultiRootProject(project),
+    )
+      ? savedProjectId
+      : null;
+  const projectId = search.projectId ?? resolvedSavedProjectId;
+  const environmentProjects = environmentBaseProjects.filter(
+    (project) => !isMultiRootProject(project) || project.id === projectId,
+  );
   const workItemsQuery = useEnvironmentQuery(
     serverEnvironment.workItemsLive({
       environmentId,
@@ -190,13 +216,13 @@ export function BotLedgerView({
   const canStart = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "start_delivery" }),
   );
-  const board = search.ledgerLayout !== "list";
+  const board = (search.ledgerLayout ?? preferences.ledgerLayout) !== "list";
   const [query, setQuery] = useState(search.q ?? "");
-  const [assigned, setAssigned] = useState(search.assignee === "me");
-  const [oldestFirst, setOldestFirst] = useState(false);
+  const assigned = resolveBotLedgerAssigned(search.assignee, preferences.assigned);
+  const oldestFirst = preferences.oldestFirst;
   const [todoFolded, setTodoFolded] = useState(false);
   const todoInput = useRef<HTMLTextAreaElement>(null);
-  const source = search.source ?? "all";
+  const source = search.source ?? preferences.source;
   const canCreate = useAtomValue(serverEnvironment.mutateWorkItem.permissionAtom(environmentId));
   const canConfirmScope = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "confirm_scope" }),
@@ -236,13 +262,6 @@ export function BotLedgerView({
     if (!open) updateSearch({ create: undefined });
   };
 
-  const environmentProjects = filterNonBotProjects(projects, threadShells, serverConfigs).filter(
-    (project) =>
-      project.environmentId === environmentId &&
-      !project.isScratch &&
-      project.archivedAt === null &&
-      (!isMultiRootProject(project) || project.id === projectId),
-  );
   const projectNames = new Map(
     projects
       .filter((project) => project.environmentId === environmentId && !project.isScratch)
@@ -290,11 +309,23 @@ export function BotLedgerView({
     local: gt`Personal todos`,
     ...requirementTrackerLabel,
   };
+  const updateAssigned = (next: boolean) => {
+    setPreferences((current) => ({ ...current, assigned: next }));
+    if (search.assignee !== undefined) updateSearch({ assignee: undefined });
+  };
+  const updateOldestFirst = (next: boolean) => {
+    setPreferences((current) => ({ ...current, oldestFirst: next }));
+  };
   const reset = () => {
     setQuery("");
-    setAssigned(false);
-    setOldestFirst(false);
-    updateSearch({ projectId: undefined, source: undefined, q: undefined, assignee: undefined });
+    setPreferences((current) => resetBotLedgerFilterPreferences(current, environmentId));
+    updateSearch({
+      projectId: undefined,
+      source: undefined,
+      q: undefined,
+      assignee: undefined,
+      includeHistory: undefined,
+    });
   };
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, REQUIREMENTS_PANEL_REF),
@@ -861,7 +892,10 @@ export function BotLedgerView({
                 value={[board ? "board" : "list"]}
                 onValueChange={(next) => {
                   const value = next[0];
-                  if (value === "list" || value === "board") updateSearch({ ledgerLayout: value });
+                  if (value === "list" || value === "board") {
+                    setPreferences((current) => ({ ...current, ledgerLayout: value }));
+                    updateSearch({ ledgerLayout: value });
+                  }
                 }}
               >
                 <Toggle value="list" aria-label={gt`List`}>
@@ -878,7 +912,11 @@ export function BotLedgerView({
                 variant={includeHistory ? "selected-outline" : "ghost-muted"}
                 aria-label={historyLabel}
                 title={historyLabel}
-                onClick={() => updateSearch({ includeHistory: includeHistory ? undefined : true })}
+                onClick={() => {
+                  const next = !includeHistory;
+                  setPreferences((current) => ({ ...current, includeHistory: next }));
+                  updateSearch({ includeHistory: next ? true : undefined });
+                }}
               >
                 <HistoryIcon aria-hidden />
                 <span className="hidden @[750px]/ledger:inline">{historyLabel}</span>
@@ -895,7 +933,12 @@ export function BotLedgerView({
                       onClick: () => {
                         setQuery("");
                         setTodoFolded(false);
-                        updateSearch({ source: undefined, create: undefined });
+                        if (source !== "all" && source !== "local") {
+                          setPreferences((current) => ({ ...current, source: "all" }));
+                          updateSearch({ source: undefined, create: undefined });
+                        } else {
+                          updateSearch({ create: undefined });
+                        }
                         requestAnimationFrame(() => todoInput.current?.focus());
                       },
                     }
@@ -904,7 +947,7 @@ export function BotLedgerView({
               environments={connectedEnvironments.filter(
                 (environment) => environment.environmentId === environmentId,
               )}
-              {...(search.projectId ? { projectId: search.projectId } : {})}
+              {...(projectId ? { projectId } : {})}
               createTrackerIssue={(_id, target) => setCreatingTracker(target)}
               createIssue={(_id, provider) => setCreatingIssue(provider)}
               createLocal={() => undefined}
@@ -976,10 +1019,14 @@ export function BotLedgerView({
                   <MenuRadioGroup
                     value={projectId ?? ""}
                     onValueChange={(value) => {
+                      const nextProjectId = environmentProjects.find(
+                        (project) => project.id === value,
+                      )?.id;
                       setTodoProjectId(null);
-                      updateSearch({
-                        projectId: environmentProjects.find((project) => project.id === value)?.id,
-                      });
+                      setPreferences((current) =>
+                        withBotLedgerProjectId(current, environmentId, nextProjectId ?? null),
+                      );
+                      updateSearch({ projectId: nextProjectId });
                     }}
                   >
                     <MenuRadioItem closeOnClick value="">{gt`All projects`}</MenuRadioItem>
@@ -1004,11 +1051,13 @@ export function BotLedgerView({
                 <MenuPopup align="end">
                   <MenuRadioGroup
                     value={source}
-                    onValueChange={(value) =>
+                    onValueChange={(value) => {
+                      const nextSource = value as RequirementSource;
+                      setPreferences((current) => ({ ...current, source: nextSource }));
                       updateSearch({
-                        source: value === "all" ? undefined : (value as RequirementSource),
-                      })
-                    }
+                        source: nextSource === "all" ? undefined : nextSource,
+                      });
+                    }}
                   >
                     {Object.entries(sourceLabels).map(([key, label]) => (
                       <MenuRadioItem closeOnClick key={key} value={key}>
@@ -1035,11 +1084,11 @@ export function BotLedgerView({
                 <MenuPopup align="end">
                   <MenuCheckboxItem
                     checked={assigned}
-                    onCheckedChange={setAssigned}
+                    onCheckedChange={updateAssigned}
                   >{gt`Issues assigned to me`}</MenuCheckboxItem>
                   <MenuCheckboxItem
                     checked={oldestFirst}
-                    onCheckedChange={setOldestFirst}
+                    onCheckedChange={updateOldestFirst}
                   >{gt`Oldest first`}</MenuCheckboxItem>
                   <MenuSeparator />
                   <MenuItem onClick={reset}>{gt`Reset filters`}</MenuItem>
@@ -1335,7 +1384,7 @@ export function BotLedgerView({
           environmentId={environmentId}
           provider={creatingIssue}
           projects={environmentProjects}
-          {...(search.projectId ? { initialProjectId: search.projectId } : {})}
+          {...(projectId ? { initialProjectId: projectId } : {})}
           close={() => setCreatingIssue(null)}
           created={(issue, target) => {
             setCreatingIssue(null);

@@ -40,7 +40,7 @@ export const Route = createFileRoute("/_chat/bot")({
     const item = typeof raw.item === "string" ? raw.item.trim() : "";
     const view = parseView(raw.view);
     const ledgerTab = parseLedgerTab(raw.ledgerTab);
-    const includeHistory = raw.includeHistory === true;
+    const includeHistory = typeof raw.includeHistory === "boolean" ? raw.includeHistory : undefined;
     // `view` is Bot-owned here; keep the requirements decoder from validating a ledger tab as a
     // board/list view.
     const { view: _requirementsView, ...requirementsRaw } = raw;
@@ -56,7 +56,7 @@ export const Route = createFileRoute("/_chat/bot")({
         ? { ledgerLayout: raw.ledgerLayout }
         : {}),
       ...(ledgerTab !== undefined ? { ledgerTab } : {}),
-      ...(includeHistory ? { includeHistory: true } : {}),
+      ...(includeHistory !== undefined ? { includeHistory } : {}),
     };
   },
   component: BotPage,
