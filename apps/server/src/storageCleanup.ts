@@ -3297,6 +3297,28 @@ const make = Effect.gen(function* () {
       workspaceIntegrationInputs.set(key, input);
       return Cache.get(workspaceIntegrationCache, key);
     };
+    const workspaceLocalChangesInputs = new Map<
+      string,
+      {
+        readonly resourcePath: string;
+        readonly rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">;
+      }
+    >();
+    const workspaceLocalChangesCache = yield* Cache.makeWith(
+      (key: string) => {
+        const input = workspaceLocalChangesInputs.get(key)!;
+        return localChangesReason(input.resourcePath, input.rules);
+      },
+      { capacity: 512, timeToLive: successOnlyTtl },
+    );
+    const checkWorkspaceLocalChanges = (
+      resourcePath: string,
+      rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">,
+    ) => {
+      const key = `${resourcePath}\0${rules.worktreeKeepWhen}`;
+      workspaceLocalChangesInputs.set(key, { resourcePath, rules });
+      return Cache.get(workspaceLocalChangesCache, key);
+    };
     type WorkspaceGroupMemberCheck = {
       readonly member: CleanupThreadShell;
       readonly rules: WorktreeCleanupRules;
@@ -3451,6 +3473,8 @@ const make = Effect.gen(function* () {
             });
             if (!integrated.eligible) return;
           }
+          const changes = yield* checkWorkspaceLocalChanges(resource.path, rules);
+          if (changes !== null) return;
         }
       }
     });
@@ -3841,26 +3865,11 @@ const make = Effect.gen(function* () {
             const prepared = yield* prepareWorkspaceGroup(workspaceGroup);
             if (typeof prepared === "string") return prepared;
             const { keepWhen, memberChecks, bindings } = prepared;
-            const cached = Effect.fnUntraced(function* <K, A, E, R>(
-              cache: Map<K, A>,
-              key: K,
-              compute: () => Effect.Effect<A, E, R>,
-            ) {
-              const existing = cache.get(key);
-              if (existing !== undefined) return existing;
-              const value = yield* compute();
-              cache.set(key, value);
-              return value;
-            });
             let reason = "";
             const observed = new Map<ThreadId, CleanupThreadShell>();
             const settlementChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const subagentSettledChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const detachedChecks = new Map<string, string | undefined>();
-            const localChangesCache = new Map<
-              string,
-              Effect.Success<ReturnType<typeof localChangesReason>>
-            >();
             for (const {
               member,
               rules,
@@ -3928,11 +3937,7 @@ const make = Effect.gen(function* () {
                     );
                   reason = integrated.reason!;
                 }
-                const changes = yield* cached(
-                  localChangesCache,
-                  `${resource.path}\0${rules.worktreeKeepWhen}`,
-                  () => localChangesReason(resource.path, rules),
-                );
+                const changes = yield* checkWorkspaceLocalChanges(resource.path, rules);
                 if (changes !== null) return changes;
               }
               if (old) reason = "inactive retention expired";
