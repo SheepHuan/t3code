@@ -10,42 +10,11 @@ import {
 
 const mocks = vi.hoisted(() => ({
   floatingTabs: false,
-  hasConnections: true,
   insetsBottom: 0,
-  enabledTabs: ["threads", "requirements", "pullRequests", "usage"] as readonly string[],
-  capturedFabSize: null as number | null,
+  enabledTabs: ["threads", "bot", "requirements", "pullRequests", "workbench"] as readonly string[],
 }));
 
 vi.mock("react-native", () => ({
-  StyleSheet: { hairlineWidth: 1 },
-  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
-  Pressable: ({
-    children,
-    accessibilityLabel,
-    onPress,
-    style,
-  }: {
-    children?: ReactNode;
-    accessibilityLabel?: string;
-    onPress?: () => void;
-    style?: unknown;
-  }) => {
-    const flattened = Array.isArray(style)
-      ? Object.assign({}, ...style.filter(Boolean))
-      : ((style as Record<string, unknown> | undefined) ?? {});
-    if (typeof flattened.height === "number") {
-      mocks.capturedFabSize = flattened.height;
-    }
-    return createElement(
-      "button",
-      {
-        "data-fab": String(flattened.height ?? ""),
-        "aria-label": accessibilityLabel,
-        onClick: onPress,
-      },
-      children,
-    );
-  },
   View: ({
     children,
     onLayout,
@@ -59,20 +28,9 @@ vi.mock("react-native", () => ({
     return createElement("div", null, children);
   },
 }));
-vi.mock("../../components/ui/AppSymbol", () => ({
-  SymbolView: () => null,
-}));
-vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
-}));
-vi.mock("react-native-keyboard-controller", () => ({
-  KeyboardController: { isVisible: () => false },
-  KeyboardEvents: { addListener: () => ({ remove() {} }) },
-}));
 vi.mock("react-native-safe-area-context", async () => {
   const React = await import("react");
   return {
-    // The layout reports the content insets to descendants through this context.
     SafeAreaInsetsContext: React.createContext({ top: 0, right: 0, bottom: 0, left: 0 }),
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: mocks.insetsBottom, left: 0 }),
   };
@@ -88,19 +46,13 @@ vi.mock("../layout/workspace/WorkspaceTabsContext", async () => {
     useWorkspaceTabControls: () => ({ bottomClearance: 0 }),
   };
 });
-vi.mock("../../state/workspace", () => ({
-  useWorkspaceState: () => ({ state: { hasConnections: mocks.hasConnections } }),
-}));
 vi.mock("../layout/workspace/navigation-tabs", () => ({
   useEnabledNavigationTabs: () => mocks.enabledTabs,
 }));
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- replacing ScrollComposeButton with direct AppSymbol/AppText puts this legacy mocked harness one call over its maxOccurrences cap.
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 }, themeAppearance: "light" }),
   useAndroidFloatingTabs: () => mocks.floatingTabs,
 }));
 
-import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { WorkspaceTabsContext } from "../layout/workspace/WorkspaceTabsContext";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab.android";
 
@@ -111,7 +63,7 @@ function Probe({ onClearance }: { readonly onClearance: (value: number | null) =
 }
 
 describe("AndroidHomeFab bottom clearance", () => {
-  it("never lets a 0 workspace bottomClearance suppress fallback FAB clearance", () => {
+  it("never lets a 0 workspace bottomClearance suppress fallback clearance", () => {
     expect(resolveHomeListBottomClearance(0, 164)).toBe(164);
     expect(resolveHomeListBottomClearance(undefined, 164)).toBe(164);
     expect(resolveHomeListBottomClearance(88, 164)).toBe(88);
@@ -121,26 +73,14 @@ describe("AndroidHomeFab bottom clearance", () => {
     expect(
       androidHomeFabBottomClearance({
         floatingTabsEnabled: true,
-        showFab: true,
+        showFab: false,
         safeAreaBottom: 24,
-        fabBottom: 40,
+        fabBottom: 24,
         fabSize: 56,
         floatingTabsBottom: FLOATING_TABS.bottom,
         floatingTabsEdge: FLOATING_TABS.edge,
       }),
     ).toBe(24 + FLOATING_TABS.bottom + FLOATING_TABS.edge + 56);
-
-    expect(
-      androidHomeFabBottomClearance({
-        floatingTabsEnabled: false,
-        showFab: true,
-        safeAreaBottom: 0,
-        fabBottom: 16,
-        fabSize: 56,
-        floatingTabsBottom: FLOATING_TABS.bottom,
-        floatingTabsEdge: FLOATING_TABS.edge,
-      }),
-    ).toBe(16 + 56 + 16);
 
     expect(
       androidHomeFabBottomClearance({
@@ -155,10 +95,9 @@ describe("AndroidHomeFab bottom clearance", () => {
     ).toBe(16);
   });
 
-  it("provides FAB bottom clearance through WorkspaceTabsContext under standard Material nav", async () => {
+  it("renders no bottom overlay button under Material nav so Workbench is never occluded", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.floatingTabs = false;
-    mocks.hasConnections = true;
     mocks.insetsBottom = 0;
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -175,20 +114,19 @@ describe("AndroidHomeFab bottom clearance", () => {
           </AndroidHomeFabLayout>,
         );
       });
-      expect(capturedClearance).toBe(16 + 56 + 16);
+      expect(container.querySelector("button")).toBeNull();
+      expect(capturedClearance).toBe(0);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     }
   });
 
-  it("sizes floating tabs for up to 4 visible tabs without reserving a 5th Settings slot", async () => {
+  it("sizes floating tab clearance for all 5 visible tabs without rendering a bottom compose FAB", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.floatingTabs = true;
-    mocks.hasConnections = true;
     mocks.insetsBottom = 20;
-    mocks.enabledTabs = ["threads", "requirements", "pullRequests", "usage"];
-    mocks.capturedFabSize = null;
+    mocks.enabledTabs = ["threads", "bot", "requirements", "pullRequests", "workbench"];
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
@@ -204,41 +142,11 @@ describe("AndroidHomeFab bottom clearance", () => {
           </AndroidHomeFabLayout>,
         );
       });
-      const expectedHeight = floatingTabsMetrics(4, 1, 56, 390).height;
-      expect(mocks.capturedFabSize).toBe(expectedHeight);
+      const expectedHeight = floatingTabsMetrics(5, 1, 56, 390).height;
+      expect(container.querySelector("button")).toBeNull();
       expect(capturedClearance).toBe(
         20 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedHeight,
       );
-    } finally {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("hides the FAB when its workspace tab is inactive without dropping bottom clearance", async () => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    mocks.floatingTabs = false;
-    mocks.hasConnections = true;
-    mocks.insetsBottom = 0;
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    try {
-      let capturedClearance: number | null = null;
-      await act(async () => {
-        root.render(
-          <NativeWorkspaceTabActivityContext value={{ active: false, isActive: () => false }}>
-            <AndroidHomeFabLayout onStartNewTask={() => {}}>
-              <Probe
-                onClearance={(value) => {
-                  capturedClearance = value;
-                }}
-              />
-            </AndroidHomeFabLayout>
-          </NativeWorkspaceTabActivityContext>,
-        );
-      });
-      expect(container.querySelector("[data-fab]")).toBeNull();
-      expect(capturedClearance).toBe(16 + 56 + 16);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

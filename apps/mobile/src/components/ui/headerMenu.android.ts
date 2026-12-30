@@ -155,6 +155,14 @@ export function createAndroidHeaderOverflow(
     });
   }
 
+  function hasLeafAction(actions: ReadonlyArray<MenuAction>): boolean {
+    return actions.some(
+      (action) =>
+        !action.attributes?.hidden &&
+        (action.subactions !== undefined ? hasLeafAction(action.subactions) : true),
+    );
+  }
+
   const menuItems = menus.map((menu): MenuAction => {
     const path = ["menu", menu.title];
     const subactions = menuActionsFromAppBarItems(scopeItems(menu.items, path));
@@ -164,7 +172,7 @@ export function createAndroidHeaderOverflow(
       image: menuImage(menu.icon),
       subtitle: menu.status,
       subactions,
-      attributes: subactions.length === 0 ? { disabled: true } : undefined,
+      attributes: !hasLeafAction(subactions) ? { disabled: true } : undefined,
     };
   });
   return {

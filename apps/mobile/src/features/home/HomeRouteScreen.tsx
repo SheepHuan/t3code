@@ -353,6 +353,9 @@ export function HomeRouteScreen() {
             openSettings(navigation, "SettingsEnvironments");
           }}
           onOpenSettings={Platform.OS === "android" ? () => selectTab("settings") : undefined}
+          onStartNewTask={
+            Platform.OS === "android" && catalogState.hasConnections ? startNewTask : undefined
+          }
           shelfCounts={headerShelfCounts}
           searchMessages={searchMessages}
           onToggleSearchMessages={() => setSearchMessages((current) => !current)}

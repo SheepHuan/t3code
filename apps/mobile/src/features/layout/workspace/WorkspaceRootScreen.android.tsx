@@ -50,7 +50,7 @@ function WorkspaceRoot() {
   );
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
-  const { fabClearance, fabSize } = useAndroidControlSizing();
+  const { fabSize } = useAndroidControlSizing();
   // Each pane gets values for its own tab, so switching tabs leaves every pane's context alone
   // and hidden panes do not re-render.
   const panes = useMemo(() => {
@@ -59,9 +59,7 @@ function WorkspaceRoot() {
         ? controls.bottomClearance
         : floatingTabsEnabled
           ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
-          : paneTab === "threads"
-            ? fabClearance + 16
-            : 16;
+          : 16;
       return {
         context: { ...controls, bottomClearance },
         insets: layout.usesSplitView
@@ -77,7 +75,7 @@ function WorkspaceRoot() {
       WorkspaceTab,
       ReturnType<typeof paneFor>
     >;
-  }, [controls, layout.usesSplitView, floatingTabsEnabled, insets, fabClearance, fabSize]);
+  }, [controls, layout.usesSplitView, floatingTabsEnabled, insets, fabSize]);
   const selectTab = useSelectWorkspaceTab();
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.

@@ -15,7 +15,7 @@ export function AndroidNavigationAppearanceSection() {
       <View accessibilityRole="radiogroup">
         <SettingsChoiceRow
           label="One UI"
-          description={t("Floating navigation with a separate compose button.")}
+          description={t("Floating navigation pill at the bottom.")}
           disabled={!isReady}
           selected={androidNavigationStyle === "one-ui"}
           onPress={() => setAndroidNavigationStyle("one-ui")}

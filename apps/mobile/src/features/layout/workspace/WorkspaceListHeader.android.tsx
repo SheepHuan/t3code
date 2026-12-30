@@ -96,7 +96,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       })
     : false;
 
-  // Keep Home header focused on Filter + Search (Add project / Archive / Settings live in Workbench).
+  // Keep Home header focused on Filter + Search + New thread (Add project / Archive / Settings live in Workbench).
   const headerTrailing = selection ? (
     <HomeFilterTriggerButton
       active={hasActiveFilters}
@@ -104,6 +104,15 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       onPress={() => setFilterSheetOpen(true)}
     />
   ) : undefined;
+  const headerActions = props.onStartNewTask
+    ? [
+        {
+          accessibilityLabel: gt`New thread`,
+          icon: "square.and.pencil" as const,
+          onPress: props.onStartNewTask,
+        },
+      ]
+    : undefined;
 
   const leadingTitle = selection ? (
     <AndroidHomeListFilters
@@ -183,6 +192,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
           )
         }
         trailing={headerTrailing}
+        actions={headerActions}
         search={{
           inputRef: searchInputRef,
           value: search.value,

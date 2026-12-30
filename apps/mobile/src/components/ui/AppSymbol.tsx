@@ -37,7 +37,7 @@ const CUSTOM_ICONS = {
   "user.exclamation": IconUserExclamation,
 };
 
-function AppSymbolView(props: AppSymbolViewProps) {
+function AppSymbolView({ emphasized: _emphasized, ...props }: AppSymbolViewProps) {
   const name = typeof props.name === "string" ? props.name : props.name.ios;
   const CustomIcon = CUSTOM_ICONS[name as keyof typeof CUSTOM_ICONS];
   if (CustomIcon) {

@@ -38,6 +38,11 @@ function iosIcon(icon: AppSymbolName) {
   return name === "robot" ? "cpu" : name;
 }
 
+function iosSubmenuTitle(item: Extract<AppBarMenuItem, { readonly items: unknown }>) {
+  if (!item.title) return undefined;
+  return !item.inline && item.subtitle ? `${item.title} · ${item.subtitle}` : item.title;
+}
+
 function titleMenu(items: ReadonlyArray<AppBarMenuItem>, id: string): StackHeaderMenuIOS {
   return {
     id,
@@ -46,7 +51,7 @@ function titleMenu(items: ReadonlyArray<AppBarMenuItem>, id: string): StackHeade
       const childId = `${id}:${item.id}`;
       const icon = item.icon ? { type: "sfSymbol" as const, name: item.icon } : undefined;
       return "items" in item
-        ? { ...titleMenu(item.items, childId), title: item.title, icon }
+        ? { ...titleMenu(item.items, childId), title: iosSubmenuTitle(item), icon }
         : { ...item, id: childId, type: "menuItem", itemType: "action", icon };
     }),
   };
@@ -61,8 +66,8 @@ function mailMenuItems(
     "items" in item
       ? {
           type: "submenu",
-          title: item.title ?? "",
-          displayInline: item.compactSection ? item.inline : undefined,
+          title: iosSubmenuTitle(item) ?? "",
+          displayInline: item.inline,
           items: mailMenuItems(item.items, item.compactSection),
         }
       : {

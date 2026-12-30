@@ -34,6 +34,8 @@ export function sharedSlotAbsentee(
 
 export interface NavigationTabVisibilityOptions {
   readonly botEnabled?: boolean;
+  /** Android non-rail bars host Settings inside Workbench, so Workbench must stay visible. */
+  readonly requireWorkbench?: boolean;
 }
 
 export function effectiveHiddenNavigationTabs(
@@ -43,7 +45,10 @@ export function effectiveHiddenNavigationTabs(
   options?: NavigationTabVisibilityOptions,
 ) {
   const botEnabled = options?.botEnabled === true;
-  const hidden = resolveHiddenNavigationTabs(saved);
+  const rawHidden = resolveHiddenNavigationTabs(saved);
+  const hidden = options?.requireWorkbench
+    ? rawHidden.filter((tab) => tab !== "workbench")
+    : rawHidden;
   // Bot and Requirements sit side-by-side when Bot is enabled, matching desktop's primary rail.
   const withAvailability: readonly NavigationTab[] = botEnabled
     ? hidden

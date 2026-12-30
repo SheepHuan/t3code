@@ -310,25 +310,30 @@ export function GlobalEnvironmentPill(props: {
         accessibilityLabel={gt`Filter environments: ${{ environments: label }}`}
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen(true)}
-        className="min-h-[44px] min-w-[44px] justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]"
+        className="min-h-[44px] min-w-[44px] max-w-full shrink justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]"
       >
         <View
           className={cn(
-            "flex-row items-center gap-1.5 rounded-lg border px-2.5",
+            "min-w-0 max-w-full shrink flex-row items-center gap-1.5 rounded-lg border px-2.5",
             props.compact ? "h-8" : "h-9",
             filter.isFiltered ? "border-input-border bg-subtle" : "border-border bg-screen",
           )}
         >
           <View className={cn("size-2 shrink-0 rounded-full", statusTone)} />
-          <Text numberOfLines={1} className="max-w-36 text-xs font-t3-semibold text-foreground">
+          <Text
+            numberOfLines={1}
+            className="min-w-0 max-w-36 shrink text-xs font-t3-semibold text-foreground"
+          >
             {label}
           </Text>
-          <SymbolView
-            name="chevron.down"
-            size={11}
-            tintColorClassName="accent-foreground-muted"
-            type="monochrome"
-          />
+          <View className="shrink-0">
+            <SymbolView
+              name="chevron.down"
+              size={11}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+          </View>
         </View>
       </Pressable>
       <GlobalEnvironmentPickerSheet

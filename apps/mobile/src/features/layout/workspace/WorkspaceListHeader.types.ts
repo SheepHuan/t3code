@@ -30,6 +30,8 @@ export interface WorkspaceListHeaderProps {
   };
   /** iOS: a settings button. Android reaches Settings from the workspace navigation. */
   readonly onOpenSettings?: () => void;
+  /** Android: primary action to create a new thread from the top bar without occluding bottom navigation. */
+  readonly onStartNewTask?: () => void;
   /**
    * Set when the list is the workspace's sidebar column, which draws its own bar on iOS. Without
    * it the iOS workspace root's toolbar draws the list's bar and search.

@@ -8,6 +8,7 @@ import type { AndroidScopeFilter } from "../../components/ui/AndroidScopeFilters
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
+import { PullRequestGlyph } from "./pullRequestGlyphs";
 import {
   DEFAULT_PR_LIST_CONTROLS,
   DEFAULT_PULL_REQUEST_GROUP_BY,
@@ -289,6 +290,7 @@ export function usePullRequestListFilters(props: {
   const reset = (withEnvironment: boolean): MenuProps["actions"][number] => ({
     id: id("reset", withEnvironment ? "environment" : ""),
     title: m(msg("Reset filters")),
+    image: "arrow.uturn.backward",
     attributes: {
       disabled:
         count === 0 &&
@@ -362,21 +364,103 @@ export function usePullRequestListFilters(props: {
     value.sort !== "updated" ||
     groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY ||
     props.environmentId !== null;
+  const androidAdvancedFilters: MenuProps["actions"] = [
+    {
+      id: "drafts",
+      title: m(msg({ context: "filter menu" })`Drafts`),
+      subtitle: value.filters.draft ? m(DRAFTS[value.filters.draft]) : undefined,
+      image: PullRequestGlyph.draft,
+      subactions: choices("draft", resolveOptions(DRAFTS, m), value.filters.draft ?? "all"),
+    },
+    {
+      id: "reviews",
+      title: m(msg({ context: "filter menu" })`Reviews`),
+      subtitle: value.filters.review ? m(REVIEWS[value.filters.review]) : undefined,
+      image: "eye",
+      subactions: choices("review", resolveOptions(REVIEWS, m), value.filters.review ?? "all"),
+    },
+    {
+      id: "checks",
+      title: m(msg({ context: "filter menu" })`Checks`),
+      subtitle: value.filters.checks ? m(CHECKS[value.filters.checks]) : undefined,
+      image: "checkmark.circle",
+      subactions: choices("checks", resolveOptions(CHECKS, m), value.filters.checks ?? "all"),
+    },
+  ];
   const headerMenu: PullRequestFilterMenu | null =
     Platform.OS === "android"
       ? {
           actions: [
             {
-              id: "groupBy",
-              title:
-                groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY ? m(GROUP_BY[groupBy]) : gt`Group by`,
-              subactions: groupByActions,
+              id: "view-section",
+              title: "",
+              displayInline: true,
+              subactions: [
+                ...(projectActions.length > 0
+                  ? [
+                      {
+                        id: "project-scope",
+                        title: t("Project"),
+                        subtitle: selectedProject?.title ?? allProjectsLabel,
+                        image: "folder",
+                        subactions: projectActions,
+                      },
+                    ]
+                  : []),
+                {
+                  id: "groupBy",
+                  title: gt`Group by`,
+                  subtitle: m(GROUP_BY[groupBy]),
+                  image: PullRequestGlyph.stack,
+                  subactions: groupByActions,
+                },
+                {
+                  ...sortAction,
+                  subtitle: m(SORTS[value.sort]),
+                },
+              ],
             },
-            { id: "state", title: t("State"), subactions: stateActions },
-            { id: "involvement", title: t("Involvement"), subactions: involvementActions },
-            { id: "labels", title: t("Labels"), subactions: labelActions },
-            { id: "author", title: t("Author"), subactions: authorActions },
-            ...advancedFilters,
+            {
+              id: "filter-section",
+              title: "",
+              displayInline: true,
+              subactions: [
+                {
+                  id: "state",
+                  title: t("State"),
+                  subtitle: m(STATES[value.state]),
+                  image: PullRequestGlyph.pullRequest,
+                  subactions: stateActions,
+                },
+                {
+                  id: "involvement",
+                  title: t("Involvement"),
+                  subtitle: m(INVOLVEMENT[value.involvement]),
+                  image: "person.2",
+                  subactions: involvementActions,
+                },
+                {
+                  id: "labels",
+                  title: t("Labels"),
+                  subtitle:
+                    selectedLabels.length === 1
+                      ? selectedLabels[0]
+                      : selectedLabels.length > 1
+                        ? gt`${{ count: selectedLabels.length }} selected`
+                        : undefined,
+                  image: "tag",
+                  subactions: labelActions,
+                },
+                {
+                  id: "author",
+                  title: t("Author"),
+                  subtitle: author === "me" ? t("Me") : author,
+                  image: "person.crop.circle",
+                  subactions: authorActions,
+                },
+                ...androidAdvancedFilters,
+              ],
+            },
             reset(true),
           ],
           scope: {
@@ -400,7 +484,6 @@ export function usePullRequestListFilters(props: {
           },
           onSelect: select,
           customized,
-          sortAction,
         }
       : null;
   return {

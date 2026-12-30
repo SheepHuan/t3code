@@ -6,6 +6,8 @@ const header = vi.hoisted(() => ({
   options: {} as Record<string, unknown>,
   deviceType: "phone" as "phone" | "duo-folded",
   nativeColumns: false,
+  mailSearchToolbar: false,
+  mailFilterMenu: null as unknown,
   renderedMenus: [] as Array<{ readonly title: string; readonly items: ReadonlyArray<unknown> }>,
   renderedPills: [] as Array<{ readonly label: string }>,
 }));
@@ -55,7 +57,7 @@ vi.mock("../../native/NativeWorkspaceColumns", () => ({
 }));
 vi.mock("../../native/native-layout-metrics", () => ({ useDeviceType: () => header.deviceType }));
 vi.mock("../../native/use-native-mail-search-toolbar", () => ({
-  useNativeMailSearchToolbar: () => false,
+  useNativeMailSearchToolbar: () => header.mailSearchToolbar,
 }));
 vi.mock("../../features/layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
@@ -65,8 +67,11 @@ vi.mock("../../features/layout/inspector-bar-store", () => ({
   InspectorCloseContext: createContext(null),
 }));
 vi.mock("../../features/layout/native-mail-search-toolbar", () => ({
-  createNativeMailSearchToolbarItem: () => null,
-  NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED: false,
+  createNativeMailSearchToolbarItem: (input: { readonly filterMenu?: unknown }) => {
+    header.mailFilterMenu = input.filterMenu ?? null;
+    return null;
+  },
+  NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED: true,
 }));
 vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeVariables: {} }),
@@ -82,6 +87,8 @@ afterEach(() => {
   header.options = {};
   header.deviceType = "phone";
   header.nativeColumns = false;
+  header.mailSearchToolbar = false;
+  header.mailFilterMenu = null;
   header.renderedMenus = [];
   header.renderedPills = [];
 });
@@ -132,5 +139,58 @@ it("renders pillMenu directly on phone and folds it into More actions on Duo", (
     id: "pill:Switch Bot machine",
     title: "GM5pro",
     icon: "server.rack",
+  });
+});
+
+it("preserves untitled inline sections and submenu subtitles in iOS compact mail search filter menus", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  header.mailSearchToolbar = true;
+  const appBarRoot = createRoot(document.createElement("div"));
+  root = appBarRoot;
+  act(() =>
+    appBarRoot.render(
+      <AppBar
+        title="Board"
+        search={{ value: "", onChangeText: () => {}, placeholder: "Search" }}
+        menus={[
+          {
+            title: "Filter & view",
+            icon: "line.3.horizontal.decrease.circle",
+            items: [
+              {
+                id: "filter-scope",
+                inline: true,
+                items: [
+                  {
+                    id: "saved-views",
+                    title: "Saved views",
+                    subtitle: "Sprint",
+                    items: [{ id: "v1", title: "Sprint", onPress: () => {} }],
+                  },
+                ],
+              },
+            ],
+          },
+        ]}
+      />,
+    ),
+  );
+  const toolbarItems = header.options.unstable_headerToolbarItems as (() => unknown[]) | undefined;
+  expect(toolbarItems).toBeTypeOf("function");
+  toolbarItems?.();
+  expect(header.mailFilterMenu).toMatchObject({
+    items: [
+      {
+        type: "submenu",
+        title: "",
+        displayInline: true,
+        items: [
+          {
+            type: "submenu",
+            title: "Saved views · Sprint",
+          },
+        ],
+      },
+    ],
   });
 });

@@ -89,6 +89,9 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
   const { themeAppearance } = useAppearancePreferences();
   const { colors } = useControlTheme();
   const { iconSize, buttonSize } = useAndroidControlSizing();
+  const menuIconName = typeof menu.icon === "string" ? menu.icon : menu.icon.ios;
+  const activeFilterDot =
+    menu.statusDot === undefined && menuIconName === "line.3.horizontal.decrease.circle.fill";
   const hasCustomButton =
     menu.customIcon !== undefined || menu.statusDot !== undefined || menu.onLongPress !== undefined;
   const dotColor =
@@ -179,11 +182,19 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
             </View>
           </View>
         ) : (
-          <AndroidHeaderIconButton
-            accessibilityLabel={menu.title}
-            icon={menu.icon}
-            onPress={open}
-          />
+          <View className="relative">
+            <AndroidHeaderIconButton
+              accessibilityLabel={menu.title}
+              icon={menu.icon}
+              onPress={open}
+            />
+            {activeFilterDot ? (
+              <View
+                pointerEvents="none"
+                className="absolute right-2.5 top-2.5 size-2 rounded-full bg-foreground"
+              />
+            ) : null}
+          </View>
         )
       }
     </AndroidAnchoredMenu>

@@ -3696,6 +3696,7 @@
   "49c9b8a07b7e7cf2": ["Hide connection details for ", ["title"]],
   "49cdbde045bf626b": ["Tap to connect in ", ["app"]],
   "49cdf81a7cacba8c": "Legal",
+  "56fae809a68ddee0": "Android navigation shows up to five sections. Workbench stays visible so Settings remains reachable. Saved on this device.",
   "49d1fea9aeb4b81f": "Local folder",
   "49d64133cd934a93": "Daily cost",
   "49e19ccac406b144": "machine",
@@ -4838,7 +4839,6 @@
   "1cc1001134b9c937": "New requirement",
   "180a160f89d51b43": "Source",
   "4ca6604763ab9ec4": "Assignee",
-  "1fd8634cf0e8261a": ["Saved views · ", ["name"]],
   "b82e7a44e4dbe966": "Saved views",
   "615a9ee126070fb6": "Save current view…",
   "42fe44dc8844d5bd": "Update saved view",
@@ -5961,7 +5961,6 @@
       }
     ]
   ],
-  "186146fa3b624239": "New",
   "4cde99c3c6972059": "Filter and view",
   "767c5d67fe1a1da5": [["label"], ", ", ["value"]],
   "7680872380257a67": "Wrap lines",
@@ -9770,6 +9769,7 @@
   "b6bcd5a674924f68": "Pull requests",
   "b6ce3d3b43671157": "Account",
   "b6d5f10b268ac6b6": "All labels",
+  "3d4100a88648be13": [["count"], " selected"],
   "b6d8055f0ebe5dbc": "Client Storage",
   "b6dc56b0523de27f": "Issuer",
   "b7015c38581f686e": "Could not revoke client access",

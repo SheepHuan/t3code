@@ -132,7 +132,7 @@ vi.mock("../../../components/ui/SheetScrollView", () => ({
   SheetScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../../components/ui/AppBar", () => ({
-  AppBar: ({ titleContent, search, trailing }: AppBarProps) =>
+  AppBar: ({ titleContent, search, trailing, actions }: AppBarProps) =>
     search?.active ? (
       <div>
         <div data-search-row="primary">
@@ -145,6 +145,15 @@ vi.mock("../../../components/ui/AppBar", () => ({
         {titleContent}
         {trailing}
         <button onClick={search?.onOpen}>Search</button>
+        {actions?.map((action) => (
+          <button
+            key={action.accessibilityLabel}
+            aria-label={action.accessibilityLabel}
+            onClick={action.onPress}
+          >
+            {action.accessibilityLabel}
+          </button>
+        ))}
       </div>
     ),
 }));
@@ -205,6 +214,7 @@ it("consolidates header filters into GlobalEnvironmentPill + 2-icon Filter/Searc
   const onGroupByChange = vi.fn();
   const onMembershipModeChange = vi.fn();
   const onToggleSearchMessages = vi.fn();
+  const onStartNewTask = vi.fn();
 
   function Probe({
     searching,
@@ -229,6 +239,7 @@ it("consolidates header filters into GlobalEnvironmentPill + 2-icon Filter/Searc
         searchMessages
         onToggleSearchMessages={onToggleSearchMessages}
         onOpenEnvironments={() => {}}
+        onStartNewTask={onStartNewTask}
         selection={{
           environments: envList,
           projects,
@@ -273,11 +284,14 @@ it("consolidates header filters into GlobalEnvironmentPill + 2-icon Filter/Searc
   };
   const click = (label: string) => act(() => button(label).click());
 
-  // Multi-environment header shows "T3 Code" + GlobalEnvironmentPill on the left and Filter & View + Search on the right (no overflow More).
+  // Multi-environment header shows "T3 Code" + GlobalEnvironmentPill on the left and Filter & View + Search + New thread on the right (no overflow More).
   expect(rootElement.textContent).toContain("T3 Code");
   expect(button("Filter environments").textContent).toBe("All environments");
   expect(button("Filter and view")).toBeDefined();
   expect(button("Search")).toBeDefined();
+  expect(button("New thread")).toBeDefined();
+  click("New thread");
+  expect(onStartNewTask).toHaveBeenCalledOnce();
   expect(findButton("More actions")).toBeUndefined();
 
   // Single-environment unfiltered header hides the environment pill and keeps the clean "T3 Code" brand title.

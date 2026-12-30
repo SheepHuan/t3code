@@ -16,7 +16,16 @@ function renderMenuItems(items: ReadonlyArray<AppBarMenuItem>) {
   const probe = perfProbe;
   return items.map((item) =>
     "items" in item ? (
-      <Toolbar.Menu key={item.id} title={item.title} icon={item.icon} inline={item.inline}>
+      <Toolbar.Menu
+        key={item.id}
+        title={
+          !item.inline && item.title && item.subtitle
+            ? `${item.title} · ${item.subtitle}`
+            : item.title
+        }
+        icon={item.icon}
+        inline={item.inline}
+      >
         {renderMenuItems(item.items)}
       </Toolbar.Menu>
     ) : (

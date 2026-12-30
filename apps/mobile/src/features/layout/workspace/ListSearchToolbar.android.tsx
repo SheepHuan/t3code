@@ -82,19 +82,34 @@ export function ListSearchToolbar(props: {
       ? t("Issues")
       : gt({ context: "compact header title for pull requests tab" })`PR`;
 
+  const hasActionId = (
+    actions: ReadonlyArray<{
+      readonly id?: string;
+      readonly subactions?: ReadonlyArray<{ readonly id?: string }>;
+    }>,
+    id: string,
+  ) =>
+    actions.some(
+      (action) =>
+        action.id === id || (action.subactions?.some((child) => child.id === id) ?? false),
+    );
+  const includesProjectScope = filters ? hasActionId(filters.actions, "project-scope") : false;
+  const includesSort = filters ? hasActionId(filters.actions, "sort") : false;
   const unifiedFilterActions = filters
     ? [
-        ...(scope?.project && scope.project.actions.length > 0
+        ...(!includesProjectScope && scope?.project && scope.project.actions.length > 0
           ? [
               {
                 id: "project-scope",
                 title: scope.project.title,
+                subtitle: scope.project.accessibilityValue,
+                image: "folder",
                 subactions: scope.project.actions,
               },
             ]
           : []),
+        ...(!includesSort && filters.sortAction ? [filters.sortAction] : []),
         ...filters.actions,
-        ...(filters.sortAction ? [filters.sortAction] : []),
       ]
     : [];
 

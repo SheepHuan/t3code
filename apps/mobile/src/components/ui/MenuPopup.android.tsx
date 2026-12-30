@@ -12,9 +12,11 @@ import {
 } from "@expo/ui/jetpack-compose";
 import {
   defaultMinSize,
+  fillMaxWidth,
   padding,
   semantics,
   size,
+  weight,
   width,
 } from "@expo/ui/jetpack-compose/modifiers";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -32,46 +34,79 @@ import { isAppSymbolName, SymbolView, type AppSymbolName } from "./AppSymbol.and
 // The Compose glyph host consumes touches; run the action here and keep accessibility on the row.
 function MenuIcon(props: {
   readonly name: AppSymbolName;
+  readonly size: number;
   readonly color?: MenuAction["imageColor"];
+  readonly tone?: "default" | "muted" | "chevron" | "selected" | "destructive";
   readonly onPress: () => void;
   readonly destructive?: boolean;
   readonly disabled?: boolean;
 }) {
-  const { iconSize } = useAndroidControlSizing();
+  const tintClass = props.disabled
+    ? "accent-icon-subtle"
+    : props.destructive || props.tone === "destructive"
+      ? "accent-danger-foreground"
+      : props.tone === "chevron"
+        ? "accent-chevron"
+        : props.tone === "muted"
+          ? "accent-icon-muted"
+          : props.tone === "selected"
+            ? "accent-foreground"
+            : "accent-icon";
   return (
-    <RNHostView matchContents modifiers={[size(iconSize, iconSize)]}>
+    <RNHostView matchContents modifiers={[size(props.size, props.size)]}>
       <Pressable
         accessible={false}
         focusable={false}
         disabled={props.disabled}
         onPress={props.onPress}
-        style={{ width: iconSize, height: iconSize }}
+        style={{ width: props.size, height: props.size }}
         importantForAccessibility="no-hide-descendants"
       >
         <SymbolView
           name={props.name}
-          size={iconSize}
+          size={props.size}
           type="monochrome"
           {...(typeof props.color === "string" && !props.disabled
             ? { tintColor: props.color }
-            : {
-                tintColorClassName: props.disabled
-                  ? "accent-icon-subtle"
-                  : props.destructive
-                    ? "accent-danger-foreground"
-                    : "accent-foreground",
-              })}
+            : { tintColorClassName: tintClass })}
         />
       </Pressable>
     </RNHostView>
   );
 }
 
-// Material 3 expressive corner radius for popup menus.
-const MENU_CORNER_RADIUS = 12;
+const MENU_CORNER_RADIUS = 14;
 
 function visibleSubactions(action: PopupMenuAction): PopupMenuAction[] {
   return (action.subactions ?? []).filter((item) => !item.attributes?.hidden);
+}
+
+function summaryUnitWidth(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  // Wide East Asian / emoji glyphs take roughly double the horizontal advance of Latin chars.
+  return code > 0x2e7f ? 2 : 1;
+}
+
+function formatTrailingSummary(summary: string, maxUnits = 12): string {
+  const trimmed = summary.trim();
+  const chars = Array.from(trimmed);
+  let used = 0;
+  let cutIndex = chars.length;
+  for (let i = 0; i < chars.length; i += 1) {
+    const next = used + summaryUnitWidth(chars[i]!);
+    if (next > maxUnits) {
+      cutIndex = i;
+      break;
+    }
+    used = next;
+  }
+  if (cutIndex === chars.length) return trimmed;
+  // Reserve ~1 unit for the ellipsis when truncating.
+  while (cutIndex > 1 && used + 1 > maxUnits) {
+    cutIndex -= 1;
+    used -= summaryUnitWidth(chars[cutIndex]!);
+  }
+  return `${chars.slice(0, cutIndex).join("").trimEnd()}…`;
 }
 
 export function MenuPopupItems(
@@ -79,10 +114,32 @@ export function MenuPopupItems(
 ) {
   const gt = useGT();
   const { appearance, fontFamilies, themeVariables: colors } = useAppearancePreferences();
-  const { scale, iconSize, menuItemHeight } = useAndroidControlSizing();
+  const { scale, menuItemHeight } = useAndroidControlSizing();
+  const leadingIconSize = Math.round(18 * scale);
+  const quickActionIconSize = Math.round(20 * scale);
+  const chevronSize = Math.round(14 * scale);
+  const checkmarkSize = Math.round(16 * scale);
+  const backIconSize = Math.round(17 * scale);
+  const baseBody = resolveScaledTextRole("body", appearance.baseFontSize);
+  const titleFontSize = Math.max(14, baseBody.fontSize - 1);
   const body = {
-    ...resolveScaledTextRole("body", appearance.baseFontSize),
+    fontSize: titleFontSize,
+    lineHeight: Math.round(titleFontSize * 1.35),
     fontFamily: fontFamilies.regular,
+  };
+  const selectedFontFamily =
+    fontFamilies.medium && fontFamilies.medium !== fontFamilies.regular
+      ? fontFamilies.medium
+      : (fontFamilies.semibold ?? fontFamilies.regular);
+  const selectedBody = {
+    ...body,
+    fontFamily: selectedFontFamily,
+    fontWeight: "500" as const,
+  };
+  const headerTitleStyle = {
+    ...body,
+    fontFamily: fontFamilies.semibold ?? fontFamilies.medium ?? fontFamilies.regular,
+    fontWeight: "600" as const,
   };
   const caption = {
     ...resolveScaledTextRole("caption", appearance.baseFontSize),
@@ -94,87 +151,161 @@ export function MenuPopupItems(
   const itemModifiers = [width(props.menuWidth), defaultMinSize({ minHeight: menuItemHeight })];
   // Compose does not redraw a mounted row when a slot is added, only when a slot's content changes.
   const staysOpen = props.actions.some((action) => action.attributes?.keepsMenuPresented);
+  // Keep every item's text aligned on a single vertical column whenever any sibling row has an icon.
+  const hasAnyLeadingIcon = props.actions.some((action) => {
+    if (action.attributes?.hidden) return false;
+    if ((action.displayInline || action.compactSection) && action.subactions) {
+      if (action.preferredElementSize === "small") return false;
+      return visibleSubactions(action).some((child) =>
+        Boolean(child.image && isAppSymbolName(child.image)),
+      );
+    }
+    return Boolean(action.image && isAppSymbolName(action.image));
+  });
   function renderRow(action: PopupMenuAction, index: number, compact = false) {
     const key = action.id ?? `${index}-${action.title}`;
+    const hasSubactions = (action.subactions?.length ?? 0) > 0;
+    const isSelected = action.state === "on";
+    const trailingSummary = hasSubactions && action.subtitle ? action.subtitle : undefined;
+    const formattedTrailingSummary = trailingSummary
+      ? formatTrailingSummary(trailingSummary)
+      : undefined;
+    const belowSubtitle = !hasSubactions && action.subtitle ? action.subtitle : undefined;
     const titleOverflow =
-      compact || action.title.includes("…")
+      compact || hasSubactions || action.title.includes("…")
         ? { maxLines: 1, overflow: "ellipsis" as const }
         : undefined;
     const subtitleOverflow = compact ? { maxLines: 1, overflow: "ellipsis" as const } : undefined;
+    const hasRowIcon = Boolean(action.image && isAppSymbolName(action.image));
+    const fullDescription = [action.title, action.subtitle].filter(Boolean).join(", ");
+    const rowModifiers = isSelected
+      ? [
+          ...itemModifiers,
+          semantics({
+            contentDescription: gt`${{ label: fullDescription }}, selected`,
+          }),
+        ]
+      : trailingSummary
+        ? [
+            ...itemModifiers,
+            semantics({
+              contentDescription: fullDescription,
+            }),
+          ]
+        : itemModifiers;
+    const titleColor = action.attributes?.disabled
+      ? muted
+      : action.attributes?.destructive
+        ? colors["--color-danger-foreground"]
+        : foreground;
     return (
       <DropdownMenuItem
         key={key}
         enabled={!action.attributes?.disabled}
-        modifiers={
-          action.state === "on"
-            ? [
-                ...itemModifiers,
-                semantics({
-                  contentDescription: gt`${{ label: [action.title, action.subtitle].filter(Boolean).join(", ") }}, selected`,
-                }),
-              ]
-            : itemModifiers
-        }
+        modifiers={rowModifiers}
         onClick={() => props.onPress(action)}
       >
-        {action.image && isAppSymbolName(action.image) ? (
+        {hasRowIcon && action.image && isAppSymbolName(action.image) ? (
           <DropdownMenuItem.LeadingIcon>
             <MenuIcon
               name={action.image}
+              size={leadingIconSize}
               color={action.imageColor}
+              tone={isSelected ? "selected" : "default"}
               onPress={() => props.onPress(action)}
               destructive={action.attributes?.destructive}
               disabled={action.attributes?.disabled}
             />
           </DropdownMenuItem.LeadingIcon>
+        ) : hasAnyLeadingIcon ? (
+          <DropdownMenuItem.LeadingIcon>
+            <Box modifiers={[size(leadingIconSize, leadingIconSize)]} />
+          </DropdownMenuItem.LeadingIcon>
         ) : null}
         <DropdownMenuItem.Text>
-          <Column>
-            <Text
-              {...titleOverflow}
-              style={{ typography: "bodyLarge", ...body }}
-              color={
-                action.attributes?.disabled
-                  ? muted
-                  : action.attributes?.destructive
-                    ? colors["--color-danger-foreground"]
-                    : foreground
-              }
+          {formattedTrailingSummary ? (
+            <Row
+              verticalAlignment="center"
+              horizontalArrangement={{ spacedBy: 8 * scale }}
+              modifiers={[fillMaxWidth()]}
             >
-              {action.title}
-            </Text>
-            {action.subtitle ? (
               <Text
-                {...subtitleOverflow}
+                {...titleOverflow}
+                modifiers={[weight(1)]}
+                style={{ typography: "bodyLarge", ...(isSelected ? selectedBody : body) }}
+                color={titleColor}
+              >
+                {action.title}
+              </Text>
+              <Text
+                maxLines={1}
+                overflow="ellipsis"
                 color={muted}
                 style={{ typography: "bodySmall", ...caption }}
               >
-                {action.subtitle}
+                {formattedTrailingSummary}
               </Text>
-            ) : null}
-          </Column>
+            </Row>
+          ) : (
+            <Column>
+              <Text
+                {...titleOverflow}
+                style={{ typography: "bodyLarge", ...(isSelected ? selectedBody : body) }}
+                color={titleColor}
+              >
+                {action.title}
+              </Text>
+              {belowSubtitle ? (
+                <Text
+                  {...subtitleOverflow}
+                  color={muted}
+                  style={{ typography: "bodySmall", ...caption }}
+                >
+                  {belowSubtitle}
+                </Text>
+              ) : null}
+            </Column>
+          )}
         </DropdownMenuItem.Text>
-        {(action.subactions?.length ?? 0) > 0 ? (
+        {hasSubactions ? (
           <DropdownMenuItem.TrailingIcon>
-            <MenuIcon
-              name="chevron.right"
-              onPress={() => props.onPress(action)}
-              disabled={action.attributes?.disabled}
-            />
-          </DropdownMenuItem.TrailingIcon>
-        ) : action.state === "on" || staysOpen ? (
-          <DropdownMenuItem.TrailingIcon>
-            {action.state === "on" ? (
+            <Row
+              verticalAlignment="center"
+              horizontalArrangement="end"
+              modifiers={[width(Math.max(Math.round(24 * scale), chevronSize))]}
+            >
               <MenuIcon
-                name="checkmark"
+                name="chevron.right"
+                size={chevronSize}
+                tone="chevron"
                 onPress={() => props.onPress(action)}
                 disabled={action.attributes?.disabled}
               />
+            </Row>
+          </DropdownMenuItem.TrailingIcon>
+        ) : isSelected || staysOpen ? (
+          <DropdownMenuItem.TrailingIcon>
+            {isSelected ? (
+              <Row
+                verticalAlignment="center"
+                horizontalArrangement="end"
+                modifiers={[width(Math.max(Math.round(24 * scale), checkmarkSize))]}
+              >
+                <MenuIcon
+                  name="checkmark"
+                  size={checkmarkSize}
+                  tone="selected"
+                  onPress={() => props.onPress(action)}
+                  disabled={action.attributes?.disabled}
+                />
+              </Row>
             ) : null}
           </DropdownMenuItem.TrailingIcon>
         ) : compact ? (
           <DropdownMenuItem.TrailingIcon>
-            <Box modifiers={[size(iconSize, iconSize)]} />
+            <Box
+              modifiers={[size(Math.max(Math.round(24 * scale), checkmarkSize), checkmarkSize)]}
+            />
           </DropdownMenuItem.TrailingIcon>
         ) : null}
       </DropdownMenuItem>
@@ -206,6 +337,7 @@ export function MenuPopupItems(
             {item.image && isAppSymbolName(item.image) ? (
               <MenuIcon
                 name={item.image}
+                size={quickActionIconSize}
                 color={item.imageColor}
                 onPress={() => props.onPress(item)}
                 destructive={item.attributes?.destructive}
@@ -287,6 +419,14 @@ export function MenuPopupItems(
     });
   }
 
+  const divider = (
+    <HorizontalDivider
+      thickness={1}
+      color={colors["--color-border-subtle"]}
+      modifiers={[width(props.menuWidth), padding(12 * scale, 4 * scale, 12 * scale, 4 * scale)]}
+    />
+  );
+
   return (
     <>
       {props.parent ? (
@@ -296,37 +436,48 @@ export function MenuPopupItems(
             modifiers={[...itemModifiers, semantics({ contentDescription: gt`Navigate up` })]}
           >
             <DropdownMenuItem.LeadingIcon>
-              <MenuIcon name="arrow.left" onPress={props.onBack} />
+              <MenuIcon name="arrow.left" size={backIconSize} tone="muted" onPress={props.onBack} />
             </DropdownMenuItem.LeadingIcon>
             <DropdownMenuItem.Text>
               <Column>
-                <Text color={foreground} style={{ typography: "bodyLarge", ...body }}>
+                <Text
+                  maxLines={1}
+                  overflow="ellipsis"
+                  color={foreground}
+                  style={{ typography: "bodyLarge", ...headerTitleStyle }}
+                >
                   {props.parent.title}
                 </Text>
                 {props.parent.subtitle ? (
-                  <Text color={muted} style={{ typography: "bodySmall", ...caption }}>
+                  <Text
+                    maxLines={1}
+                    overflow="ellipsis"
+                    color={muted}
+                    style={{ typography: "bodySmall", ...caption }}
+                  >
                     {props.parent.subtitle}
                   </Text>
                 ) : null}
               </Column>
             </DropdownMenuItem.Text>
           </DropdownMenuItem>
-          {blocks.length > 0 ? (
-            <HorizontalDivider
-              thickness={1}
-              color={colors["--color-border-subtle"]}
-              modifiers={[width(props.menuWidth), padding(0, 4 * scale, 0, 4 * scale)]}
-            />
-          ) : null}
+          {blocks.length > 0 ? divider : null}
         </>
       ) : props.title ? (
-        <Text
-          color={muted}
-          style={{ typography: "bodySmall", ...caption }}
-          modifiers={[padding(16 * scale, 8 * scale, 16 * scale, 8 * scale)]}
-        >
-          {props.title}
-        </Text>
+        <>
+          <Text
+            color={muted}
+            style={{
+              typography: "bodySmall",
+              ...caption,
+              fontFamily: fontFamilies.semibold ?? fontFamilies.medium ?? fontFamilies.regular,
+            }}
+            modifiers={[padding(16 * scale, 8 * scale, 16 * scale, 6 * scale)]}
+          >
+            {props.title}
+          </Text>
+          {blocks.length > 0 ? divider : null}
+        </>
       ) : null}
       {blocks.map((block, blockIndex) => {
         const previous = blockIndex > 0 ? blocks[blockIndex - 1] : undefined;
@@ -334,13 +485,7 @@ export function MenuPopupItems(
           previous !== undefined && (previous.isInlineSection || block.isInlineSection);
         return (
           <Fragment key={block.key}>
-            {showDivider ? (
-              <HorizontalDivider
-                thickness={1}
-                color={colors["--color-border-subtle"]}
-                modifiers={[width(props.menuWidth), padding(0, 4 * scale, 0, 4 * scale)]}
-              />
-            ) : null}
+            {showDivider ? divider : null}
             {block.content}
           </Fragment>
         );

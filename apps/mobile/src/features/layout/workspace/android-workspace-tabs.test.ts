@@ -4,6 +4,10 @@ import {
   androidWorkspaceNavigationTabs,
   androidWorkspaceTabNavigationState,
 } from "./android-workspace-tabs";
+import {
+  effectiveHiddenNavigationTabs,
+  resolveSelectedNavigationTab,
+} from "./navigation-tab-order";
 
 const PRIMARY_TABS = ["threads", "bot", "requirements", "pullRequests", "workbench"] as const;
 
@@ -14,13 +18,8 @@ describe("android workspace navigation tabs", () => {
     );
   });
 
-  it("keeps four tabs in the One UI floating pill beside the new-thread button", () => {
-    expect(androidWorkspaceNavigationTabs(undefined, undefined, false, true)).toEqual([
-      "threads",
-      "bot",
-      "requirements",
-      "pullRequests",
-    ]);
+  it("shows all five primary tabs in the One UI floating pill so Workbench stays reachable", () => {
+    expect(androidWorkspaceNavigationTabs(undefined, undefined, false, true)).toEqual(PRIMARY_TABS);
   });
 
   it("shows every primary tab plus pinned Settings in the wide rail", () => {
@@ -41,6 +40,21 @@ describe("android workspace navigation tabs", () => {
       "pullRequests",
       "workbench",
     ]);
+  });
+
+  it("retains Workbench on non-rail bars and selection even when stale preferences hide workbench", () => {
+    const effectiveHidden = effectiveHiddenNavigationTabs(["workbench"], "workbench", undefined, {
+      botEnabled: true,
+      requireWorkbench: true,
+    });
+    expect(effectiveHidden).not.toContain("workbench");
+    expect(resolveSelectedNavigationTab(undefined, effectiveHidden, "workbench")).toBe("workbench");
+    expect(androidWorkspaceNavigationTabs(undefined, ["workbench"], false, false)).toEqual(
+      PRIMARY_TABS,
+    );
+    expect(androidWorkspaceNavigationTabs(undefined, ["workbench"], false, true)).toEqual(
+      PRIMARY_TABS,
+    );
   });
 });
 

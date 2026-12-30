@@ -41,7 +41,22 @@ vi.mock("@expo/ui/jetpack-compose", () => {
       { Trigger: Slot, Items: Slot },
     ),
     DropdownMenuItem: Object.assign(
-      ({ children }: { children: ReactNode }) => <div data-row="item">{children}</div>,
+      ({
+        children,
+        modifiers,
+      }: {
+        children: ReactNode;
+        modifiers?: ReadonlyArray<{ contentDescription?: string } | undefined>;
+      }) => (
+        <div
+          data-row="item"
+          data-row-description={
+            modifiers?.find((entry) => entry?.contentDescription)?.contentDescription
+          }
+        >
+          {children}
+        </div>
+      ),
       { LeadingIcon: Slot, TrailingIcon: Slot, Text: Slot },
     ),
     HorizontalDivider: () => <hr />,
@@ -82,9 +97,11 @@ vi.mock("@expo/ui/jetpack-compose", () => {
 });
 vi.mock("@expo/ui/jetpack-compose/modifiers", () => ({
   defaultMinSize: vi.fn(),
+  fillMaxWidth: vi.fn(),
   padding: vi.fn(),
   semantics: (config: { contentDescription: string }) => config,
   size: vi.fn(),
+  weight: vi.fn(),
   width: vi.fn(),
 }));
 
@@ -168,4 +185,40 @@ it("forces single-line ellipsis on middle-truncated titles and sets DropdownMenu
     '<span data-max-lines="1" data-overflow="ellipsis">lg/android-u…ptimization</span>',
   );
   expect(html).toContain("<span>Normal action</span>");
+});
+
+it("truncates CJK and emoji trailing summaries safely while preserving full accessibility labels", () => {
+  const html = renderToStaticMarkup(
+    <MenuPopupItems
+      menuWidth={264}
+      title="Filter pull requests"
+      parent={null}
+      onPress={() => {}}
+      onBack={() => {}}
+      actions={[
+        {
+          id: "project",
+          title: "Project",
+          subtitle: "🚀移动端核心重构项目视图",
+          image: "folder",
+          subactions: [{ id: "p1", title: "p1" }],
+        },
+        {
+          id: "sort",
+          title: "Sort",
+          subtitle: "Recently updated",
+          subactions: [{ id: "updated", title: "Recently updated" }],
+        },
+      ]}
+    />,
+  );
+
+  // Title header renders a single divider before items.
+  expect(html.match(/<hr\/>/g)).toHaveLength(1);
+  // Untruncated full subtitle is preserved for TalkBack semantics.
+  expect(html).toContain('data-row-description="Project, 🚀移动端核心重构项目视图"');
+  expect(html).toContain('data-row-description="Sort, Recently updated"');
+  // Rendered summary is codepoint-safe (contains full rocket emoji + ellipsis, no split surrogate).
+  expect(html).toContain(">🚀移动端核…</span>");
+  expect(html).toContain(">Recently up…</span>");
 });
