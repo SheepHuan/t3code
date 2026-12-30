@@ -3165,7 +3165,9 @@ export default function ChatView(props: ChatViewProps) {
       !isLocalDraftThread ||
       sendEnvMode !== "worktree" ||
       activeWorktreePath ||
-      worktreeRepositoryChoices.tracksGitRepositories
+      worktreeRepositoryChoices.tracksGitRepositories ||
+      draftRequiresMultipleRoots ||
+      workspaceConfigRequiresMultipleRoots(activeProject?.workspaceConfig)
     )
       return;
     createWorktreeWhileTyping(

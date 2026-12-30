@@ -774,7 +774,8 @@ export function NewTaskDraftScreen(props: {
     if (
       flow.workspaceMode !== "worktree" ||
       flow.pullRequestReference ||
-      flow.tracksGitRepositories
+      flow.tracksGitRepositories ||
+      workspaceConfigRequiresMultipleRoots(flow.selectedProject?.workspaceConfig)
     )
       return;
     createWorktreeWhileTyping(
