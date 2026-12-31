@@ -378,7 +378,7 @@ function VerificationForm({
   return (
     <div className="space-y-3 text-xs">
       <ApprovedSpecsList
-        approvedSpecs={approvedSpecs}
+        approvedSpecs={approvedSpecs.filter((entry) => entry.specHash !== approval?.specHash)}
         busy={busy}
         canRevoke={canRevoke}
         onSelect={(entry) => {
