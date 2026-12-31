@@ -88,7 +88,6 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const host = yield* HostProcess.Environment;
-  const platform = yield* HostProcess.Platform;
   const settings = yield* ServerSettings.ServerSettingsService;
   const runner = yield* ProcessRunner.ProcessRunner;
   const approvals = yield* Approvals.VerificationCommandApprovals;
@@ -184,18 +183,7 @@ export const make = Effect.gen(function* () {
         const env: NodeJS.ProcessEnv = {
           ...worktreeDependencyEnvironment(yield* settings.getSettings, run.projectId),
         };
-        for (const key of [
-          "PATH",
-          "HOME",
-          "TMPDIR",
-          "TEMP",
-          "TMP",
-          "LANG",
-          "LC_ALL",
-          "SystemRoot",
-          "USERPROFILE",
-          "PATHEXT",
-        ])
+        for (const key of ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"])
           if (host[key]) env[key] = host[key];
         const output = captureOutput(check);
         const signal = yield* Effect.abortSignal;
@@ -222,9 +210,8 @@ export const make = Effect.gen(function* () {
         });
         const result = yield* runner
           .run({
-            ...(platform === "win32"
-              ? { command: "cmd.exe", args: ["/d", "/s", "/c", check.command] }
-              : { command: "/bin/sh", args: ["-c", check.command] }),
+            command: "/bin/sh",
+            args: ["-c", check.command],
             cwd,
             env,
             extendEnv: false,
