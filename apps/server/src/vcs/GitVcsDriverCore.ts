@@ -13750,6 +13750,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { allowNonZeroExit: true },
         );
         if (head.exitCode !== 0) return { branch: base, created: false };
+        if (input.canSwitchBranch !== undefined && !(yield* input.canSwitchBranch)) {
+          return { branch: base, created: false };
+        }
         const remote =
           input.startFromOrigin &&
           (yield* originRemoteExists(input.cwd)) &&
