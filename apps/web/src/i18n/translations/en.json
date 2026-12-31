@@ -16932,7 +16932,6 @@
     ]
   ],
   "d188aae2ef2f1815": "No keyboard shortcut assigned. Click Unassigned to set one.",
-  "aa915fe1bf69bf17": "Search your sent prompts and reuse favorites in a draft.",
   "d18a37db2d462005": ["File: ", ["name"]],
   "d18b054508621cf8": [
     [
@@ -20497,6 +20496,7 @@
   "fddda8ab066bb6b8": "GCP location",
   "fde32582280275c3": "Worktree layout",
   "fde6363e9a175991": "The license manifest took too long to load.",
+  "aa915fe1bf69bf17": "Search your sent prompts and reuse favorites in a draft.",
   "fdebafe2d78433fd": "Check the Expo account before choosing a project.",
   "fded5ecafb4a8e2c": ["Expand tasks, ", ["done"], " of ", ["total"], " completed"],
   "fdef4e817dfb7ea7": "Use skill",

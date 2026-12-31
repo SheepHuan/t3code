@@ -524,10 +524,6 @@ export function useThreadComposerState(input: {
 
   const saveQueuedRunEdit = async () => {
     const thread = selectedThreadShell;
-    const composerSessionId = thread
-      ? appAtomRegistry.get(environmentSession.sessionStateValueAtom(thread.environmentId))
-          ?.sessionId
-      : undefined;
     if (!thread || savingQueuedEditRef.current) return;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     const edit = getQueuedRunEdit(threadKey);
@@ -540,6 +536,9 @@ export function useThreadComposerState(input: {
       );
       return;
     }
+    const composerSessionId = appAtomRegistry.get(
+      environmentSession.sessionStateValueAtom(thread.environmentId),
+    )?.sessionId;
     const draft = getComposerDraftSnapshot(draftKey);
     const text = trimMessageText(draft.text);
     const keptAttachments = keptQueuedEditAttachments(edit, draft.context);

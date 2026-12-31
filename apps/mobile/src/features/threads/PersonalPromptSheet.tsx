@@ -10,6 +10,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentPresentations } from "../../state/presentation";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { environmentShell } from "../../state/shell";
 
@@ -35,6 +36,11 @@ export function PersonalPromptSheet(props: {
       presentations: environmentPresentations,
       sessions: environmentSession,
       shell: environmentShell.stateValueAtom,
+      enabled: () => {
+        const settings = appAtomRegistry.get(mobilePreferencesAtom);
+        return settings._tag === "Success" && settings.value.personalPromptsEnabled === true;
+      },
+      subscribeSettings: (listener) => appAtomRegistry.subscribe(mobilePreferencesAtom, listener),
     }),
   );
   const state = useSyncExternalStore(browser.subscribe, browser.snapshot);

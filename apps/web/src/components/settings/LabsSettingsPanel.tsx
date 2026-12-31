@@ -21,6 +21,7 @@ import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
+import { PersonalPromptsRow } from "./PersonalPromptsRow";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -52,27 +53,6 @@ export function LabsSettingsPanel() {
         <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
-  );
-}
-
-function PersonalPromptsRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const update = useUpdateScopedSettings();
-  const gt = useGT();
-  return (
-    <SettingsRow
-      {...searchableSetting("personal-prompts")}
-      devicePreference
-      description={gt`Search your sent prompts and reuse favorites in a draft.`}
-      control={
-        <Switch
-          checked={settings.personalPromptsEnabled}
-          aria-label={gt`Prompt history`}
-          onCheckedChange={(personalPromptsEnabled) => update({ personalPromptsEnabled })}
-        />
-      }
-    />
   );
 }
 

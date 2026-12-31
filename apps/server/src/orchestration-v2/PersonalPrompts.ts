@@ -221,6 +221,9 @@ const make = Effect.gen(function* () {
         AND json_extract(m.payload_json, '$.linkedSender') IS NULL
         AND json_extract(m.payload_json, '$.notification') IS NULL
     `;
+      // A newer send may win the history row, but only the original source grants
+      // access to the edited copy. Never substitute the latest row for that source.
+      const readableFavorite = sql`${eligible} AND f.source_id = p.message_id`;
       const request = "request" in input ? input.request : { ...input, type: "write" as const };
       if (request.type === "search") {
         const { favorites, query, projectId, offset } = request;
@@ -233,19 +236,21 @@ const make = Effect.gen(function* () {
             ${favorites ? sql`f.revision` : sql`NULL`} AS revision,
             ${favorites ? sql`f.used_at` : sql`p.delivered_at`} AS time,
             ${favorites ? sql`f.name` : sql`''`} AS name,
-            f.source_id AS favoriteSource,
             substr(${text},max(1,instr(lower(${text}),lower(${query}))-12),180) AS snippet,
             row_number() OVER (PARTITION BY p.digest ORDER BY p.delivered_at DESC,p.rowid DESC) AS position
-          ${eligible}
+          ${favorites ? readableFavorite : eligible}
           ${projectId === null ? sql`` : sql`AND threads.project_id = ${projectId}`}
-          ${favorites ? sql`AND f.source_id = p.message_id` : sql``}
           AND (instr(lower(${text}), lower(${query})) > 0
             ${favorites ? sql`OR instr(lower(f.name),lower(${query})) > 0` : sql``})
         )
         SELECT messageId,projectId,project,digest,omitted,revision,time,name,snippet,
-          favoriteSource IS NOT NULL AND EXISTS (
-            SELECT 1 ${eligible} AND p.message_id = hits.favoriteSource AND p.digest = hits.digest
-          ) AS favorite
+          ${
+            favorites
+              ? sql`1`
+              : sql`EXISTS (
+            SELECT 1 ${readableFavorite} AND p.digest = hits.digest
+          )`
+          } AS favorite
         FROM hits
         WHERE position = 1 ORDER BY time DESC, messageId DESC LIMIT ${pageSize + 1} OFFSET ${offset}`;
         return {
@@ -262,8 +267,9 @@ const make = Effect.gen(function* () {
       const [source] = yield* sql<{
         body: string;
       }>`SELECT ${revision === null ? sql`p.body` : sql`f.body`} AS body
-      ${eligible} AND p.message_id = ${messageId} AND p.digest = ${digest} AND threads.project_id = ${request.projectId}
-      ${revision === null ? sql`` : sql`AND f.source_id = p.message_id AND f.revision = ${revision}`}`;
+      ${revision === null ? eligible : readableFavorite}
+      AND p.message_id = ${messageId} AND p.digest = ${digest} AND threads.project_id = ${request.projectId}
+      ${revision === null ? sql`` : sql`AND f.revision = ${revision}`}`;
       if (!source) return unavailable;
       if (request.type !== "write") return { ...empty, body: source.body };
       const { change } = request;
@@ -275,9 +281,14 @@ const make = Effect.gen(function* () {
         return { ...empty, body: source.body };
       }
       if (change.type === "add" && revision === null) {
+        // Re-favoriting a still-readable prompt is idempotent. A revoked copy
+        // cannot be relinked: start fresh from the newly authorized text.
         yield* sql`INSERT INTO personal_prompt_favorites(owner,digest,source_id,name,body,revision,used_at)
         VALUES (${owner},${digest},${messageId},'',${source.body},${randomUUID()},${now})
-        ON CONFLICT(owner,digest) DO NOTHING`;
+        ON CONFLICT(owner,digest) DO UPDATE SET
+          source_id = excluded.source_id, name = excluded.name, body = excluded.body,
+          revision = excluded.revision, used_at = excluded.used_at
+        WHERE NOT EXISTS (SELECT 1 ${readableFavorite} AND p.digest = ${digest})`;
       } else if (change.type === "remove" && revision !== null) {
         yield* sql`DELETE FROM personal_prompt_favorites WHERE ${target}`;
       } else if (change.type === "edit" && revision !== null) {

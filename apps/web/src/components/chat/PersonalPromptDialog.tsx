@@ -7,7 +7,11 @@ import {
 import { useGT } from "gt-react";
 import { PencilIcon, StarIcon, Trash2Icon } from "lucide-react";
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { useClientSettings } from "../../hooks/useSettings";
+import {
+  getClientSettings,
+  subscribeClientSettings,
+  useClientSettings,
+} from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentPresentations } from "../../state/presentation";
@@ -46,6 +50,8 @@ export default function PersonalPromptDialog({
       presentations: environmentPresentations,
       sessions: environmentSession,
       shell: environmentShell.stateValueAtom,
+      enabled: () => getClientSettings().personalPromptsEnabled,
+      subscribeSettings: subscribeClientSettings,
     }),
   );
   const state = useSyncExternalStore(browser.subscribe, browser.snapshot);

@@ -72,6 +72,8 @@ export function createPersonalPromptBrowser(options: {
     "readPersonalPrompts" | "writePersonalPrompt"
   >;
   shell: (id: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+  enabled: () => boolean;
+  subscribeSettings: (listener: () => void) => () => void;
   environmentId: EnvironmentId;
   projectId: ProjectId;
   sessionId: string;
@@ -140,12 +142,20 @@ export function createPersonalPromptBrowser(options: {
     accessState = undefined;
   };
   const live = (signal: AbortSignal) =>
-    !!notify && !signal.aborted && registry.get(access).key === accessState?.key;
+    !!notify &&
+    !signal.aborted &&
+    options.enabled() &&
+    state.status !== "expired" &&
+    registry.get(access).key === accessState?.key;
+  const expire = () => {
+    cancel();
+    update({ ...initial, status: "expired" });
+  };
   const invalidate = () => update({ ...initial, status: "failed" });
 
   const preview = async (index: number) => {
     const row = state.rows[index];
-    if (!row || state.busy || state.editing) return;
+    if (!row || state.busy || state.editing || !live(pending.signal)) return;
     const signal = cancel();
     update({ selected: index, body: null, issue: null });
     const { target, projectId, messageId, digest, revision } = row;
@@ -171,7 +181,7 @@ export function createPersonalPromptBrowser(options: {
   };
 
   const search = (query: string, scope: Scope, more = false) => {
-    if (!accessState || state.status === "expired") return;
+    if (!accessState || !live(pending.signal)) return;
     const signal = cancel();
     if (!more) {
       pages = new Map();
@@ -183,6 +193,7 @@ export function createPersonalPromptBrowser(options: {
     );
     timer = setTimeout(
       async () => {
+        if (!live(signal)) return;
         const next = new Map<EnvironmentId, number>();
         const rows = new Map(state.rows.map((row) => [row.digest, row]));
         let failed = scope === "project" ? 0 : missing;
@@ -254,7 +265,8 @@ export function createPersonalPromptBrowser(options: {
   };
 
   const onAccess = () => {
-    if (!notify) return;
+    if (!notify || state.status === "expired") return;
+    if (!options.enabled()) return expire();
     const next = registry.get(access);
     const previous = accessState;
     if (
@@ -263,7 +275,6 @@ export function createPersonalPromptBrowser(options: {
     )
       return;
     accessState = next;
-    cancel();
     if (
       next.targets.find((t) => t.environmentId === environmentId)?.sessionId !==
         options.sessionId ||
@@ -275,8 +286,7 @@ export function createPersonalPromptBrowser(options: {
         ),
       )
     ) {
-      update({ ...initial, status: "expired" });
-      return;
+      return expire();
     }
     search(state.query, state.scope);
   };
@@ -285,8 +295,13 @@ export function createPersonalPromptBrowser(options: {
     subscribe: (listener: () => void) => {
       notify = listener;
       const unsubscribe = registry.subscribe(access, onAccess);
+      // Latch a disable even if React batches off and on into one render.
+      const unsubscribeSettings = options.subscribeSettings(() => {
+        if (!options.enabled()) expire();
+      });
       onAccess();
       return () => {
+        unsubscribeSettings();
         unsubscribe();
         dismiss();
       };
@@ -297,7 +312,9 @@ export function createPersonalPromptBrowser(options: {
     preview,
     retry,
     more: () => search(state.query, state.scope, true),
-    edit: (editing: State["editing"]) => update({ editing, issue: null }),
+    edit: (editing: State["editing"]) => {
+      if (live(pending.signal) && !state.busy) update({ editing, issue: null });
+    },
     apply: async (
       change: Change,
       draftValid: () => boolean,
@@ -316,6 +333,7 @@ export function createPersonalPromptBrowser(options: {
       const { target, projectId, messageId, digest, revision } = row;
       const signal = cancel();
       update({ busy: true, issue: null });
+      if (!live(signal)) return;
       const result = await runAtomCommand(
         registry,
         commands.writePersonalPrompt,

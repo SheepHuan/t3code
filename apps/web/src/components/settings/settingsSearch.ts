@@ -769,17 +769,17 @@ const SETTINGS_ROWS = [
     ],
   },
   {
-    id: "personal-prompts",
-    title: msg("Prompt history"),
-    to: "/settings/labs",
-    searchTerms: [msg("composer search favorites")],
-  },
-  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: ["beta Meituan 美团 MIS MEP ONES MCM mtskills daxiang 大象 oidc cloud sandbox"],
+  },
+  {
+    id: "personal-prompts",
+    title: msg("Prompt history"),
+    to: "/settings/labs",
+    searchTerms: [msg("Labs"), msg("composer search favorites")],
   },
   {
     id: "bot-beta",
@@ -2429,7 +2429,7 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "meituan-integration-beta", "personal-prompts"],
+    rows: ["thread-popout-windows", "meituan-integration-beta"],
   },
   about: {
     title: msg("App"),
