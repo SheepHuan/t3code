@@ -4592,15 +4592,15 @@
     ["environment"],
     "."
   ],
-  "a8ccab4e1777b976": ["Check code ", ["code"], " on ", ["device"]],
-  "e3d4d08d10bbbf5a": [
-    "Allow ",
+  "36546c7ec98dbbb5": "Remote browsing request",
+  "ee5e2ee510a1ab61": [
+    "Match the code on ",
     ["device"],
-    " to use the network on ",
-    ["environment"],
-    " for public and internal sites? Only allow if the codes match. All tabs in this session can visit new sites without further approval. Access ends when the last tab closes or the computers disconnect. Respond by ",
+    " before ",
     ["time"],
-    "."
+    ". All tabs in this session can use the network on ",
+    ["environment"],
+    " to visit public and internal sites without further approval. Access ends when the last tab closes or the computers disconnect."
   ],
   "5ab61492f25b40ff": [
     [

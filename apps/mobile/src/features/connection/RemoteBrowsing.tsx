@@ -96,16 +96,15 @@ function useBrowsingDecision() {
       });
       return;
     }
-    Dialog.alert(
-      gt`Check code ${{ code }} on ${{ device }}`,
-      gt`Allow ${{ device }} to use the network on ${{ environment: label }} for public and internal sites? Only allow if the codes match. All tabs in this session can visit new sites without further approval. Access ends when the last tab closes or the computers disconnect. Respond by ${{ time }}.`,
-      [
-        { text: gt`Later`, style: "cancel", onPress: close },
-        { text: gt`Reject`, style: "destructive", onPress: respond("reject") },
-        { text: gt`Allow this session`, onPress: respond("approve") },
-      ],
-      { onDismiss: close },
-    );
+    Dialog.verifyCode({
+      title: gt`Remote browsing request`,
+      code,
+      message: gt`Match the code on ${{ device }} before ${{ time }}. All tabs in this session can use the network on ${{ environment: label }} to visit public and internal sites without further approval. Access ends when the last tab closes or the computers disconnect.`,
+      later: { text: gt`Later`, style: "cancel", onPress: close },
+      reject: { text: gt`Reject`, style: "destructive", onPress: respond("reject") },
+      approve: { text: gt`Allow this session`, onPress: respond("approve") },
+      onDismiss: close,
+    });
   };
 }
 
@@ -149,16 +148,12 @@ export function RemoteBrowsingDetails({ environmentId }: { environmentId: Enviro
   const state = query.data;
   const approver = access !== "needs-dpop" && state && canApproveBrowsing(state, access.approver);
   return (
-    <View className="gap-2">
+    <View className="gap-3 border-t border-border pt-4">
       <Text className="text-sm font-t3-bold text-foreground">{gt`Remote browsing`}</Text>
       {access === "needs-dpop" || (state && (!state.key || state.role === "unavailable")) ? (
         <Text className="text-sm text-foreground-muted">{gt`Pair this phone again with a DPoP connection to approve browsing sessions.`}</Text>
       ) : query.error ? (
-        <Button
-          label={gt`Retry loading browsing sessions`}
-          size="compact"
-          onPress={query.refresh}
-        />
+        <Button label={gt`Retry loading browsing sessions`} fullWidth onPress={query.refresh} />
       ) : state ? (
         <>
           <Text className="text-sm text-foreground-muted">
@@ -166,25 +161,12 @@ export function RemoteBrowsingDetails({ environmentId }: { environmentId: Enviro
               ? gt`This phone approves browsing requests. Keep T3 Code open to receive them.`
               : gt`To approve requests on this phone, paste its key into Settings → Labs on ${{ environment: access.label }}.`}
           </Text>
-          <Text selectable className="text-xs font-mono text-foreground">
-            {state.key}
-          </Text>
-          <Button
-            label={copied === state.key ? gt`Key copied` : gt`Copy this phone’s key`}
-            size="compact"
-            onPress={() => {
-              void tryCopyTextWithHaptic(state.key).then((ok) => {
-                setCopied(ok ? state.key : null);
-                if (!ok) Dialog.alert(gt`Could not copy the key.`);
-              });
-            }}
-          />
           {approver && state.sessions.length === 0 ? (
             <Text className="text-sm text-foreground-muted">{gt`No pending or active sessions.`}</Text>
           ) : null}
           {approver
             ? state.sessions.map((session) => (
-                <View key={session.id} className="gap-1">
+                <View key={session.id} className="gap-2 border-t border-border pt-3">
                   <Text className="text-sm font-t3-bold text-foreground">{session.device}</Text>
                   <Text className="text-sm text-foreground-muted">
                     {session.phase === "pending"
@@ -192,7 +174,7 @@ export function RemoteBrowsingDetails({ environmentId }: { environmentId: Enviro
                       : gt`Active until ${{ time: new Date(session.expiresAt).toLocaleTimeString() }}`}
                   </Text>
                   <Button
-                    size="compact"
+                    fullWidth
                     tone={session.phase === "pending" ? "primary" : "danger"}
                     label={session.phase === "pending" ? gt`Review request` : gt`Revoke access`}
                     onPress={() => review(environmentId, access.label, session)}
@@ -200,6 +182,27 @@ export function RemoteBrowsingDetails({ environmentId }: { environmentId: Enviro
                 </View>
               ))
             : null}
+          {!approver ? (
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              className="rounded-xl bg-secondary px-3 py-2.5 text-xs font-mono text-foreground"
+            >
+              {state.key}
+            </Text>
+          ) : null}
+          <Button
+            tone={approver ? "text" : "secondary"}
+            icon={copied === state.key ? "checkmark" : "doc.on.doc"}
+            label={copied === state.key ? gt`Key copied` : gt`Copy this phone’s key`}
+            fullWidth
+            onPress={() => {
+              void tryCopyTextWithHaptic(state.key).then((ok) => {
+                setCopied(ok ? state.key : null);
+                if (!ok) Dialog.alert(gt`Could not copy the key.`);
+              });
+            }}
+          />
         </>
       ) : null}
     </View>

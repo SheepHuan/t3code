@@ -326,7 +326,6 @@ export function ConnectionEnvironmentRow(props: {
             />
           ) : null}
 
-          <RemoteBrowsingDetails environmentId={props.environment.environmentId} />
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
               {showRouteEditor ? (
@@ -429,6 +428,7 @@ export function ConnectionEnvironmentRow(props: {
               </Pressable>
             </View>
           )}
+          <RemoteBrowsingDetails environmentId={props.environment.environmentId} />
         </View>
       ) : null}
     </View>
