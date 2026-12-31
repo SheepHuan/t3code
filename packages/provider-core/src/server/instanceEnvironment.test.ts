@@ -78,11 +78,25 @@ describe("mergeProviderInstanceEnvironment", () => {
                 sensitive: true,
               },
             ],
-            { ANTHROPIC_API_KEY: "inherited", OPENAI_API_KEY: "inherited", PATH: "/bin" },
+            {
+              ANTHROPIC_API_KEY: "inherited",
+              OPENAI_API_KEY: "inherited",
+              ELECTRON_RUN_AS_NODE: "1",
+              PATH: "/bin",
+            },
           ),
         ).toEqual({
           OPENROUTER_API_KEY: "sk-or-test",
           ANTHROPIC_API_KEY: "",
+          PATH: "/bin",
+        });
+        expect(
+          yield* mergeProviderInstanceEnvironment(
+            [{ name: "ELECTRON_RUN_AS_NODE", value: "1", sensitive: false }],
+            { ELECTRON_RUN_AS_NODE: "1", PATH: "/bin" },
+          ),
+        ).toEqual({
+          ELECTRON_RUN_AS_NODE: "1",
           PATH: "/bin",
         });
       }),
@@ -127,34 +141,37 @@ describe("mergeProviderInstanceEnvironment", () => {
       }),
   );
 
-  it.live("keeps the AppImage runtime out of a spawn that extends the server's environment", () =>
-    Effect.gen(function* () {
-      const runtime = {
-        APPIMAGE: "/home/ada/T3-Code.AppImage",
-        APPDIR: appDir,
-        ARGV0: "/home/ada/T3-Code.AppImage",
-        OWD: "/home/ada",
-        LD_LIBRARY_PATH: `${appDir}/usr/lib`,
-      };
-      const keys = Object.keys(runtime);
-      yield* Effect.acquireRelease(
-        Effect.sync(() => replaceServerEnv(runtime)),
-        (previous) => Effect.sync(() => replaceServerEnv(previous)),
-      );
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const seen = yield* spawner.string(
-        ChildProcess.make(
-          process.execPath,
-          [
-            "-e",
-            `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
-          ],
-          { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
-        ),
-      );
+  it.live(
+    "keeps the AppImage runtime and Electron run-as-Node out of a spawn that extends the server's environment",
+    () =>
+      Effect.gen(function* () {
+        const runtime = {
+          APPIMAGE: "/home/ada/T3-Code.AppImage",
+          APPDIR: appDir,
+          ARGV0: "/home/ada/T3-Code.AppImage",
+          OWD: "/home/ada",
+          LD_LIBRARY_PATH: `${appDir}/usr/lib`,
+          ELECTRON_RUN_AS_NODE: "1",
+        };
+        const keys = Object.keys(runtime);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => replaceServerEnv(runtime)),
+          (previous) => Effect.sync(() => replaceServerEnv(previous)),
+        );
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const seen = yield* spawner.string(
+          ChildProcess.make(
+            process.execPath,
+            [
+              "-e",
+              `process.stdout.write(JSON.stringify(${JSON.stringify(keys)}.filter((key) => key in process.env)))`,
+            ],
+            { env: yield* mergeProviderInstanceEnvironment(undefined), extendEnv: true },
+          ),
+        );
 
-      expect(JSON.parse(seen)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+        expect(JSON.parse(seen)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("keeps POSIX environment names case-sensitive", () =>

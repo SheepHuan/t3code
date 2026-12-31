@@ -33,8 +33,13 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   environment: ProviderInstanceEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ) {
-  // Commands the agent runs inherit this env; the AppImage mount's libraries would shadow the system's.
-  const hostEnv = stripAppImageRuntimeEnv(baseEnv);
+  // Commands the agent runs inherit this env: AppImage libraries would shadow the system's, and
+  // Electron's run-as-Node flag would make GUI apps launched by agents exit in Node mode.
+  const stripped = stripAppImageRuntimeEnv(baseEnv);
+  const hostEnv =
+    stripped.ELECTRON_RUN_AS_NODE === undefined
+      ? stripped
+      : { ...stripped, ELECTRON_RUN_AS_NODE: undefined };
   if (!environment || environment.length === 0) {
     return hostEnv;
   }
@@ -45,8 +50,10 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
     // An unresolved secret reference carries no value (the registry resolves it for the
     // provider), and an inherited value of the same name must not stand in for it.
     const name = variable.name;
-    if (typeof variable.value !== "string") delete next[name];
-    else next[name] = expandHomeVariable(name, variable.value, home);
+    if (typeof variable.value !== "string") {
+      if (name === "ELECTRON_RUN_AS_NODE") next[name] = undefined;
+      else delete next[name];
+    } else next[name] = expandHomeVariable(name, variable.value, home);
   }
   return next;
 });
