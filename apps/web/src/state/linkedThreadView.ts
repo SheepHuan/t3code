@@ -313,6 +313,13 @@ function waitForEnvironmentConnected(
   });
 }
 
+function isEnvironmentConnectedForPanel(environmentId: EnvironmentId): boolean {
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  return (
+    presentations.size === 0 || presentations.get(environmentId)?.connection.phase === "connected"
+  );
+}
+
 /**
  * Connects this client to the environment `surface`'s thread lives in. One step when the linking
  * environment can get a pairing for this client: the thread then opens there, in place of the
@@ -401,6 +408,16 @@ export function useConnectLinkedEnvironment(
       return outcome;
     }
     if (outcome.type === "connected") {
+      if (panelRef !== null) {
+        if (tabClosed) {
+          setState({ phase: "idle" });
+          return outcome;
+        }
+        if (!isEnvironmentConnectedForPanel(surface.environmentId)) {
+          setState({ phase: "unreachable", label: surface.label });
+          return { type: "unreachable", label: surface.label };
+        }
+      }
       setState({ phase: "idle" });
       if (tabClosed) return outcome;
       const shouldUpgrade = stayed();

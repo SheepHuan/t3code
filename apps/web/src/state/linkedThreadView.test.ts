@@ -15,13 +15,14 @@ import { useConnectLinkedEnvironment } from "./linkedThreadView";
 const pairing = vi.hoisted(() => ({
   navigate: vi.fn(),
   finish: vi.fn(),
+  setState: vi.fn(),
   presentationsAtom: null as unknown as Atom.Writable<
     ReadonlyMap<EnvironmentId, { readonly connection: { readonly phase: string } }>
   >,
 }));
 
 vi.mock("@effect/atom-react", () => ({
-  useAtom: () => [{ phase: "idle" }, vi.fn()],
+  useAtom: () => [{ phase: "idle" }, pairing.setState],
   useAtomSet: () => vi.fn(),
   useAtomValue: () => true,
 }));
@@ -74,6 +75,20 @@ vi.mock("../hooks/useSettings", () => ({
 const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-A"));
 const remoteRef = scopeThreadRef(EnvironmentId.make("env-2"), ThreadId.make("remote"));
 
+function watchPresentationsSubscription() {
+  const subscribed = Promise.withResolvers<void>();
+  const originalSubscribe = appAtomRegistry.subscribe.bind(appAtomRegistry);
+  const spy = vi.spyOn(appAtomRegistry, "subscribe").mockImplementation(((
+    atom: unknown,
+    listener: never,
+    options?: never,
+  ) => {
+    if (atom === pairing.presentationsAtom) subscribed.resolve();
+    return originalSubscribe(atom as never, listener, options);
+  }) as typeof appAtomRegistry.subscribe);
+  return { subscribed, spy };
+}
+
 describe("useConnectLinkedEnvironment", () => {
   it.each([
     {
@@ -116,7 +131,10 @@ describe("useConnectLinkedEnvironment", () => {
       store.openLinkedThread(ref, surface);
       const requested = Promise.withResolvers<void>();
       const response = Promise.withResolvers<{ _tag: "Success" }>();
+      const { subscribed, spy } = watchPresentationsSubscription();
+      using _spy = spy;
       pairing.navigate.mockClear();
+      pairing.setState.mockClear();
       pairing.finish.mockImplementationOnce(() => {
         requested.resolve();
         return response.promise;
@@ -125,8 +143,7 @@ describe("useConnectLinkedEnvironment", () => {
       const result = useConnectLinkedEnvironment(ref, surface).connect();
       await requested.promise;
       response.resolve({ _tag: "Success" });
-      await Promise.resolve();
-      await Promise.resolve();
+      await subscribed.promise;
       // While the newly registered environment is still connecting, keep the read-only tab intact.
       expect(pairing.navigate).not.toHaveBeenCalled();
       expect(
@@ -156,6 +173,85 @@ describe("useConnectLinkedEnvironment", () => {
         isOpen,
       });
       expect(panelState.surfaces.some((entry) => entry.id === surface.id)).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      reason: "enters an error phase",
+      settle: async () => {
+        appAtomRegistry.set(
+          pairing.presentationsAtom,
+          new Map([
+            [ref.environmentId, { connection: { phase: "connected" } }],
+            [remoteRef.environmentId, { connection: { phase: "error" } }],
+          ]),
+        );
+      },
+      useFakeTimers: false,
+    },
+    {
+      reason: "times out while connecting",
+      settle: async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      },
+      useFakeTimers: true,
+    },
+  ])(
+    "keeps the read-only tab intact when the post-pairing socket $reason",
+    async ({ settle, useFakeTimers }) => {
+      if (useFakeTimers) vi.useFakeTimers();
+      try {
+        const surface = linkedThreadSurface({
+          viaEnvironmentId: ref.environmentId,
+          environmentId: remoteRef.environmentId,
+          threadId: remoteRef.threadId,
+          label: "Remote",
+          title: null,
+        });
+        useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+        appAtomRegistry.set(
+          pairing.presentationsAtom,
+          new Map([
+            [ref.environmentId, { connection: { phase: "connected" } }],
+            [remoteRef.environmentId, { connection: { phase: "connecting" } }],
+          ]),
+        );
+        const store = useRightPanelStore.getState();
+        store.open(ref, "diff");
+        store.openLinkedThread(ref, surface);
+        const requested = Promise.withResolvers<void>();
+        const response = Promise.withResolvers<{ _tag: "Success" }>();
+        const { subscribed, spy } = watchPresentationsSubscription();
+        using _spy = spy;
+        pairing.navigate.mockClear();
+        pairing.setState.mockClear();
+        pairing.finish.mockImplementationOnce(() => {
+          requested.resolve();
+          return response.promise;
+        });
+
+        const result = useConnectLinkedEnvironment(ref, surface).connect();
+        await requested.promise;
+        response.resolve({ _tag: "Success" });
+        await subscribed.promise;
+        await settle();
+
+        expect(await result).toEqual({ type: "unreachable", label: "Remote" });
+        expect(pairing.setState).toHaveBeenLastCalledWith({
+          phase: "unreachable",
+          label: "Remote",
+        });
+        expect(pairing.navigate).not.toHaveBeenCalled();
+        expect(
+          selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref),
+        ).toMatchObject({
+          activeSurfaceId: surface.id,
+          isOpen: true,
+        });
+      } finally {
+        if (useFakeTimers) vi.useRealTimers();
+      }
     },
   );
 });

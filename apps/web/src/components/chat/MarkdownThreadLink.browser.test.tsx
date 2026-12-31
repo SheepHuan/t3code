@@ -9,6 +9,8 @@ import { act, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentPresentations } from "../../state/presentation";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
@@ -23,6 +25,12 @@ const state = vi.hoisted(() => ({
   cached: null as unknown,
   subagents: [] as unknown[],
   linked: new Map<string, string>(),
+  peerLinkNamesAtom: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<
+      { readonly links: ReadonlyArray<{ readonly environmentId: string; readonly label: string }> },
+      unknown
+    >
+  >,
   connected: [] as Array<string>,
 }));
 vi.mock(import("../../state/threads"), async () => {
@@ -83,22 +91,43 @@ vi.mock(import("../../state/environments"), () => ({
     { environmentId: EnvironmentId.make("saved-vm"), label: "Saved VM" },
   ],
   useConnectedEnvironmentIds: () => state.connected as never,
+  readEnvironment: (environmentId: string) =>
+    state.connected.includes(environmentId)
+      ? ({
+          environmentId,
+          label: environmentId === "environment" ? "Here" : "Remote",
+          connection: { phase: "connected" },
+        } as never)
+      : null,
 }));
 vi.mock(import("../../state/peerLinks"), async () => {
   const { AsyncResult: EffectAsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
+  state.peerLinkNamesAtom = EffectAtom.keepAlive(
+    EffectAtom.make<
+      AsyncResult.AsyncResult<
+        {
+          readonly links: ReadonlyArray<{ readonly environmentId: string; readonly label: string }>;
+        },
+        unknown
+      >
+    >(EffectAsyncResult.success({ links: [] })),
+  );
   return {
     useLinkedEnvironments: ((environmentId: string | null) =>
       environmentId === null ? new Map() : state.linked) as never,
     peerLinkEnvironment: {
       names: () =>
-        EffectAtom.make(() =>
-          EffectAsyncResult.success({
-            links: [...state.linked.entries()].map(([environmentId, label]) => ({
-              environmentId,
-              label,
-            })),
-          }),
-        ),
+        state.linked.size > 0
+          ? EffectAtom.make(() =>
+              EffectAsyncResult.success({
+                links: [...state.linked.entries()].map(([environmentId, label]) => ({
+                  environmentId,
+                  label,
+                })),
+              }),
+            )
+          : state.peerLinkNamesAtom,
+      refreshNamesLacking: () => undefined,
     } as never,
   };
 });
@@ -126,6 +155,7 @@ function setup() {
   state.here = null;
   state.subagents = [];
   state.linked = new Map();
+  appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.success({ links: [] }));
   state.cached = null;
   state.connected = ["environment", "remote"];
   useRightPanelStore.setState({ byThreadKey: {} });
@@ -523,4 +553,67 @@ it("opens a peer-linked cross-environment ThreadContextChip as a read-only panel
       `/linked/environment/${linkedEnv}/${linkedThreadId}`,
     ),
   );
+});
+
+it("handles uncached cross-environment ThreadContextChip middle-click and drops stale async opens after navigation", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const linkedEnv = EnvironmentId.make("linked-vm");
+  const linkedThreadId = ThreadId.make("worker-uncached");
+  appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
+  const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+  using _spy = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
+    if (atom === environmentPresentations.presentationsAtom) {
+      return new Map([[HERE.environmentId, { connection: { phase: "connected" } }]]) as never;
+    }
+    return originalGet(atom);
+  });
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <ThreadContextChip
+        record={{
+          environmentId: linkedEnv,
+          threadId: linkedThreadId,
+          title: "Uncached worker",
+        }}
+        panelRef={HERE}
+      />
+    </RegistryContext>,
+    { router: "/environment/here" },
+  );
+  // No cached peer link yet: middle-click resolves asynchronously via peer link to /linked/... main view.
+  const chip = screen.getByRole("link", { name: "Thread, Uncached worker" });
+  const linkEl = chip.element();
+  linkEl.dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true }));
+  linkEl.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+  appAtomRegistry.set(
+    state.peerLinkNamesAtom,
+    AsyncResult.success({ links: [{ environmentId: linkedEnv, label: "fs-17" }] }),
+  );
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/linked/environment/${linkedEnv}/${linkedThreadId}`,
+    ),
+  );
+
+  // Navigate elsewhere before an async uncached click settles: the stale click must neither open the panel nor navigate.
+  appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
+  await screen.router?.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: "environment", threadId: "other-thread" },
+  });
+  linkEl.dispatchEvent(new MouseEvent("click", { button: 0, bubbles: true, cancelable: true }));
+  await screen.router?.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: "environment", threadId: "stayed-here" },
+  });
+  appAtomRegistry.set(
+    state.peerLinkNamesAtom,
+    AsyncResult.success({ links: [{ environmentId: linkedEnv, label: "fs-17" }] }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(screen.router?.state.location.pathname).toBe("/environment/stayed-here");
+  expect(panel().surfaces).toEqual([]);
 });

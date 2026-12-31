@@ -10,17 +10,19 @@ import {
   type ThreadContextRecord,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
 import { use } from "react";
 
+import { contextMenuSourceOf } from "~/contextMenuSource";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { canOpenLinkedReadInPanel, isSubagentSidePanelTarget } from "~/lib/relatedThreadPanel";
 import { openLinkedThreadRead, openSideThread, resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { readLocalApi } from "~/localApi";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { readThreadShell, useProject } from "~/state/entities";
@@ -77,6 +79,17 @@ const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
 const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.projectId;
 
+let latestLinkedChipOpenGeneration = 0;
+
+function nextLinkedChipOpenGeneration(): number {
+  latestLinkedChipOpenGeneration += 1;
+  return latestLinkedChipOpenGeneration;
+}
+
+function isCurrentLinkedChipOpenGeneration(generation: number): boolean {
+  return generation === latestLinkedChipOpenGeneration;
+}
+
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
   /** The thread showing this chip; subagent links open in its side panel when available. */
@@ -111,6 +124,7 @@ export function ThreadContextChip(props: {
     ? localizedBotName(botIdentity?.botName ?? props.record.title, m)
     : shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
+  const router = useRouter();
   const view = useOwnerWindow();
   const canOpenSideThreads = use(SideThreadsOpenContext);
   const trigger = useSideThreadTrigger();
@@ -145,10 +159,39 @@ export function ThreadContextChip(props: {
     };
     const cachedLabel = readPeerLinkLabel(panelRef.environmentId, environmentId);
     if (cachedLabel !== null) {
+      nextLinkedChipOpenGeneration();
       openViaLink(cachedLabel);
       return;
     }
+    const generation = nextLinkedChipOpenGeneration();
+    const startedLocation = router.latestLocation;
     void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) => {
+      if (
+        !isCurrentLinkedChipOpenGeneration(generation) ||
+        router.latestLocation !== startedLocation
+      ) {
+        return;
+      }
+      if (!isUnconnectedCrossEnvTarget(threadRef, panelRef)) {
+        if (isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))) {
+          openSideThread({
+            threadRef,
+            panelRef,
+            intent,
+            navigate: (ref) =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(ref),
+              }),
+          });
+          return;
+        }
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+        });
+        return;
+      }
       if (open === "linked") {
         openViaLink(
           readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ?? environmentId,
@@ -210,10 +253,7 @@ export function ThreadContextChip(props: {
         }}
         onMouseDown={(event) => {
           if (!canOpenSideThreads || event.button !== 1) return;
-          if (
-            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
-            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
-          ) {
+          if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
             linkedTrigger.onMouseDown?.(event);
             return;
           }
@@ -224,10 +264,7 @@ export function ThreadContextChip(props: {
         }}
         onAuxClick={(event) => {
           if (!canOpenSideThreads || event.button !== 1) return;
-          if (
-            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
-            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
-          ) {
+          if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
             linkedTrigger.onAuxClick?.(event);
             return;
           }
@@ -238,10 +275,7 @@ export function ThreadContextChip(props: {
         }}
         onKeyDown={(event) => {
           if (!canOpenSideThreads || event.key !== "Enter") return;
-          if (
-            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
-            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
-          ) {
+          if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
             linkedTrigger.onKeyDown?.(event);
             return;
           }
@@ -252,11 +286,84 @@ export function ThreadContextChip(props: {
         }}
         onContextMenu={(event) => {
           if (!canOpenSideThreads) return;
-          if (
-            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
-            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
-          ) {
-            linkedTrigger.onContextMenu?.(event);
+          if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
+            const panelRef = props.panelRef;
+            if (readPeerLinkLabel(panelRef.environmentId, environmentId) !== null) {
+              linkedTrigger.onContextMenu?.(event);
+              return;
+            }
+            const api = readLocalApi();
+            if (!api) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const position = { x: event.clientX, y: event.clientY };
+            const source = contextMenuSourceOf(event);
+            const generation = nextLinkedChipOpenGeneration();
+            const startedLocation = router.latestLocation;
+            void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) => {
+              if (
+                !isCurrentLinkedChipOpenGeneration(generation) ||
+                router.latestLocation !== startedLocation
+              ) {
+                return;
+              }
+              const panelOption =
+                view === window &&
+                (open === "linked"
+                  ? canOpenLinkedReadInPanel(threadRef, panelRef)
+                  : !isUnconnectedCrossEnvTarget(threadRef, panelRef) &&
+                    isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef)));
+              const items = [
+                ...(panelOption ? ([{ id: "panel", label: gt`Open in side panel` }] as const) : []),
+                { id: "main", label: gt`Open in main view` },
+              ] as const;
+              void api.contextMenu.show(items, position, source).then(
+                (clicked) => {
+                  if (
+                    !isCurrentLinkedChipOpenGeneration(generation) ||
+                    router.latestLocation !== startedLocation
+                  ) {
+                    return;
+                  }
+                  if (clicked !== "panel" && clicked !== "main") return;
+                  if (open === "linked") {
+                    openLinkedThreadRead({
+                      panelRef: canOpenLinkedReadInPanel(threadRef, panelRef) ? panelRef : null,
+                      target: {
+                        viaEnvironmentId: panelRef.environmentId,
+                        ...threadRef,
+                        label:
+                          readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ??
+                          environmentId,
+                        title,
+                      },
+                      intent: clicked,
+                      navigate,
+                    });
+                  } else if (
+                    !isUnconnectedCrossEnvTarget(threadRef, panelRef) &&
+                    isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))
+                  ) {
+                    openSideThread({
+                      threadRef,
+                      panelRef,
+                      intent: clicked,
+                      navigate: (ref) =>
+                        void navigate({
+                          to: "/$environmentId/$threadId",
+                          params: buildThreadRouteParams(ref),
+                        }),
+                    });
+                  } else {
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(threadRef),
+                    });
+                  }
+                },
+                () => undefined,
+              );
+            });
             return;
           }
           if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
