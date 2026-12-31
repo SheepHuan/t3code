@@ -2279,6 +2279,163 @@ it.live(
 );
 
 it.live(
+  "restore skips inventory when a thread has no snapshots or only snapshots with unrelated checkout paths",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, sql, temp, thread } = context;
+      const spans: Array<string> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name.startsWith("ManagedWorktrees.")) {
+              spans.push(span.name);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+
+        spans.length = 0;
+        const unrelatedRoot = path.join(temp, "unrelated-checkout");
+        const payload = JSON.stringify({
+          id: "unrelated-snapshot-group",
+          threads: [],
+          resources: [
+            {
+              identity: {
+                checkoutRoot: unrelatedRoot,
+                gitDir: path.join(unrelatedRoot, ".git"),
+                commonDir: path.join(unrelatedRoot, ".git"),
+                gitDirIdentity: "unrelated",
+                commonDirIdentity: "unrelated",
+              },
+              branch: null,
+              commit: "unrelated",
+              ref: "refs/heads/unrelated",
+              removed: true,
+            },
+          ],
+        });
+        yield* sql`
+          INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+          VALUES (${"unrelated-snapshot-group"}, ${payload})
+        `;
+
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore fails closed for corrupt target group snapshots while skipping unrelated corrupt snapshots",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, persist, sql, temp, thread } = context;
+      const unrelatedThread = {
+        ...thread,
+        id: ThreadId.make(`${thread.id}-unrelated`),
+        workspace: undefined,
+        worktreePath: path.join(temp, "other-checkout"),
+      };
+      yield* persist(unrelatedThread);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [group] = yield* service.list({});
+        assert.isDefined(group);
+        const corruptPayloads = [
+          "{not-json",
+          JSON.stringify({
+            id: group!.id,
+            threads: [],
+            resources: [
+              {
+                identity: {
+                  checkoutRoot: "\t",
+                  gitDir: "/tmp/git",
+                  commonDir: "/tmp/git",
+                  gitDirIdentity: "id",
+                  commonDirIdentity: "id",
+                },
+                branch: null,
+                commit: "sha",
+                ref: "refs/heads/main",
+                removed: true,
+              },
+            ],
+          }),
+        ];
+        for (const payload of corruptPayloads) {
+          yield* sql`
+            INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+            VALUES (${group!.id}, ${payload})
+            ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json
+          `;
+
+          const targetError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+          assert.isDefined(targetError);
+
+          yield* service.restore({ threadId: unrelatedThread.id });
+        }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore ignores non-NotFound errors from unrelated snapshot checkout roots", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, sql, temp, thread } = context;
+    const loopA = path.join(temp, "loop-a");
+    const loopB = path.join(temp, "loop-b");
+    yield* fs.symlink(loopB, loopA);
+    yield* fs.symlink(loopA, loopB);
+    const payload = JSON.stringify({
+      id: "loop-snapshot-group",
+      threads: [],
+      resources: [
+        {
+          identity: {
+            checkoutRoot: loopA,
+            gitDir: path.join(loopA, ".git"),
+            commonDir: path.join(loopA, ".git"),
+            gitDirIdentity: "loop",
+            commonDirIdentity: "loop",
+          },
+          branch: null,
+          commit: "loop",
+          ref: "refs/heads/loop",
+          removed: true,
+        },
+      ],
+    });
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"loop-snapshot-group"}, ${payload})
+    `;
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
   "restore and targeted list query snapshots on reader connections without decoding unrelated snapshots",
   () =>
     Effect.gen(function* () {
@@ -2340,19 +2497,23 @@ it.live(
             entry.query.includes("managed_worktree_snapshots"),
         );
         const payloadReads = snapshotReads.filter((entry) => entry.query.includes("payload_json"));
-        assert.lengthOf(payloadReads, 4);
+        assert.lengthOf(payloadReads, 5);
         for (const entry of payloadReads) {
           assert.include(entry.query, "WHERE");
           assert.equal(entry.connection, "reader");
         }
-        const presenceChecks = snapshotReads.filter((entry) =>
-          entry.query.includes("SELECT 1 AS present FROM managed_worktree_snapshots LIMIT 1"),
+        const rootsChecks = snapshotReads.filter((entry) =>
+          entry.query.includes("'$.identity.checkoutRoot'"),
         );
-        assert.lengthOf(presenceChecks, 1);
-        assert.equal(presenceChecks[0]!.connection, "reader");
-        assert.notInclude(presenceChecks[0]!.query, "payload_json");
-        for (const entry of missingRestoreQueries) {
-          if (!entry.query.includes("orchestration_v2_projection_threads")) continue;
+        assert.lengthOf(rootsChecks, 1);
+        assert.equal(rootsChecks[0]!.connection, "reader");
+        assert.include(rootsChecks[0]!.query, "json_valid(s.payload_json)");
+        assert.notMatch(rootsChecks[0]!.query, /SELECT\s+(?:DISTINCT\s+)?(?:s\.)?payload_json\b/i);
+        const missingThreadReads = missingRestoreQueries.filter((entry) =>
+          entry.query.includes("orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(missingThreadReads, 1);
+        for (const entry of missingThreadReads) {
           assert.include(entry.query, "t.thread_id =");
         }
 
@@ -2430,11 +2591,11 @@ it.live("restore short-circuits on an empty snapshot table without scanning work
           entry.query.includes("FROM managed_worktree_snapshot_threads AS st"),
         ),
       );
-      assert.isDefined(
-        queries.find((entry) =>
-          entry.query.includes("SELECT 1 AS present FROM managed_worktree_snapshots LIMIT 1"),
-        ),
-      );
+      const rootsCheck = queries.find((entry) => entry.query.includes("'$.identity.checkoutRoot'"));
+      assert.isDefined(rootsCheck);
+      assert.equal(rootsCheck!.connection, "reader");
+      assert.include(rootsCheck!.query, "FROM managed_worktree_snapshots");
+      assert.notMatch(rootsCheck!.query, /SELECT\s+(?:DISTINCT\s+)?(?:s\.)?payload_json\b/i);
       assert.isUndefined(
         queries.find((entry) => entry.query.includes("orchestration_v2_projection_threads")),
       );

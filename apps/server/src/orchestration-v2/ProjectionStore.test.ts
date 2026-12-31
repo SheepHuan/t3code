@@ -755,6 +755,12 @@ it.effect("record reads restrict provider histories to delivery identities", () 
       })).providerThreads,
       1,
     );
+    assert.deepEqual(
+      (yield* store.getThreadRecords(threadId, ["providerThreads"], {
+        providerThreadIds: [ProviderThreadId.make("provider-thread:owned")],
+      })).providerThreads.map((row) => row.id),
+      ["provider-thread:owned"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -3286,6 +3292,64 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     assert.notInclude(plan, `SCAN orchestration_v2_projection_${table}`);
     assert.notInclude(plan, "subagents_settled_idx (thread_id=?)");
   }
+  const fullProviderTrace = traceSqlStatements();
+  const fullProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"])
+    .pipe(Effect.withTracer(fullProviderTrace.tracer));
+  assert.lengthOf(fullProviderRecords.providerThreads, subagents.length);
+  const fullProviderQuery = fullProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(fullProviderQuery);
+  const fullProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${fullProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    fullProviderPlan,
+    "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
+  );
+  assert.include(
+    fullProviderPlan,
+    "SEARCH owned USING COVERING INDEX orchestration_v2_projection_provider_threads_owner_idx",
+  );
+  assert.notInclude(fullProviderPlan, "SCAN owned");
+  assert.include(fullProviderPlan, "orchestration_v2_projection_provider_threads_owner_idx");
+  assert.notInclude(fullProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  const requestedProviderThreadId = ProviderThreadId.make(
+    "provider-thread:settled-subagents:delivered",
+  );
+  const selectedProviderTrace = traceSqlStatements();
+  const selectedProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"], {
+      providerThreadIds: [requestedProviderThreadId],
+    })
+    .pipe(Effect.withTracer(selectedProviderTrace.tracer));
+  assert.deepEqual(
+    selectedProviderRecords.providerThreads.map((row) => row.id),
+    [requestedProviderThreadId],
+  );
+  const selectedProviderQuery = selectedProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(selectedProviderQuery);
+  const selectedProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${selectedProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    selectedProviderPlan,
+    "sqlite_autoindex_orchestration_v2_projection_provider_threads_1 (provider_thread_id=?)",
+  );
+  assert.include(
+    selectedProviderPlan,
+    "USING COVERING INDEX orchestration_v2_projection_subagents_provider_thread_idx (provider_thread_id=? AND thread_id=?)",
+  );
+  assert.notInclude(selectedProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
+  assert.notInclude(selectedProviderPlan, "MERGE (UNION)");
+  assert.notInclude(selectedProviderPlan, "subagents_settled_idx (thread_id=?)");
   const subagentNames = (records: {
     readonly subagents: ReadonlyArray<{ readonly title: string | null }>;
   }) => records.subagents.map((subagent) => subagent.title ?? "").toSorted();
