@@ -31,7 +31,7 @@ import {
   WORK_ITEM_STATUS_LABELS,
 } from "@t3tools/client-runtime/work-item";
 import { ArchiveIcon, PlusIcon, XIcon, EllipsisIcon, PencilIcon } from "lucide-react";
-import { randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useProjects, useQuietThreadShell } from "../../state/entities";
@@ -471,7 +471,7 @@ function WorkItemDetails({
         pullRequestPanelRef={panelRef}
         lineBreaks
         parseRawHtml={false}
-        className={options?.muted ? "text-muted-foreground" : ""}
+        className={cn("work-item-markdown leading-5", options?.muted && "text-muted-foreground")}
       />
     </div>
   );
@@ -588,17 +588,17 @@ function WorkItemDetails({
         className="border-t border-border/60 pt-3"
       >
         <summary className="cursor-pointer text-xs font-medium">{t("Goal")}</summary>
-        <div className="mt-3 space-y-4">
+        <div className="mt-2 space-y-3">
           {item.description ? renderMarkdown(item.description) : null}
           {item.constraints.length ? (
             <div>
-              <h3 className="mb-2 text-sm font-medium">{t("Constraints")}</h3>
+              <h3 className="mb-1 text-sm font-medium">{t("Constraints")}</h3>
               {renderMarkdown(markdownList(item.constraints), { muted: true })}
             </div>
           ) : null}
           {item.acceptanceCriteria.length ? (
             <div>
-              <h3 className="mb-2 text-sm font-medium">{t("Acceptance criteria")}</h3>
+              <h3 className="mb-1 text-sm font-medium">{t("Acceptance criteria")}</h3>
               {renderMarkdown(markdownList(item.acceptanceCriteria))}
             </div>
           ) : null}
