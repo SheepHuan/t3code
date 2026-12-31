@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
       unknown
     >
   >,
+  pendingLinkedOpens: [] as Array<Promise<unknown>>,
   connected: [] as Array<string>,
 }));
 vi.mock(import("../../state/threads"), async () => {
@@ -143,6 +144,17 @@ vi.mock(import("../ThreadChipHoverCard"), () => ({ ThreadChipHoverCard: () => <s
 vi.mock(import("../contextChipParts"), () => ({
   UnresolvedChip: ({ label }: { label: string }) => <span>{label}</span>,
 }));
+vi.mock(import("../../state/linkedThreadView"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    readLinkedThreadOpen: (...args: Parameters<typeof original.readLinkedThreadOpen>) => {
+      const promise = original.readLinkedThreadOpen(...args);
+      state.pendingLinkedOpens.push(promise);
+      return promise;
+    },
+  };
+});
 vi.mock(import("../../state/orchestration"), () => ({
   orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
 }));
@@ -156,6 +168,7 @@ function setup() {
   state.here = null;
   state.subagents = [];
   state.linked = new Map();
+  state.pendingLinkedOpens = [];
   appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.success({ links: [] }));
   state.cached = null;
   state.connected = ["environment", "remote"];
@@ -625,17 +638,21 @@ it("handles uncached cross-environment ThreadContextChip middle-click, supersede
 
   // Clicking a local subagent chip on the same route invalidates an in-flight uncached cross-env open.
   appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
+  const beforeLocalSupersede = state.pendingLinkedOpens.length;
   linkEl.dispatchEvent(new MouseEvent("click", { button: 0, bubbles: true, cancelable: true }));
+  expect(state.pendingLinkedOpens).toHaveLength(beforeLocalSupersede + 1);
+  const supersededByLocal = state.pendingLinkedOpens.at(-1)!;
   await screen.getByRole("link", { name: "Thread, Local worker" }).click();
   appAtomRegistry.set(
     state.peerLinkNamesAtom,
     AsyncResult.success({ links: [{ environmentId: linkedEnv, label: "fs-17" }] }),
   );
-  await Promise.resolve();
+  await supersededByLocal;
   await Promise.resolve();
   expect(panel()).toMatchObject({
     isOpen: true,
     activeSurfaceId: `thread:${localChildId}`,
+    surfaces: [{ kind: "thread", threadId: localChildId }],
   });
 
   // Right-clicking a cross-env chip whose machine connects while the menu is open re-checks live state.
@@ -665,7 +682,10 @@ it("handles uncached cross-environment ThreadContextChip middle-click, supersede
     to: "/$environmentId/$threadId",
     params: { environmentId: "environment", threadId: "other-thread" },
   });
+  const beforeRouteSupersede = state.pendingLinkedOpens.length;
   linkEl.dispatchEvent(new MouseEvent("click", { button: 0, bubbles: true, cancelable: true }));
+  expect(state.pendingLinkedOpens).toHaveLength(beforeRouteSupersede + 1);
+  const supersededByRoute = state.pendingLinkedOpens.at(-1)!;
   await screen.router?.navigate({
     to: "/$environmentId/$threadId",
     params: { environmentId: "environment", threadId: "stayed-here" },
@@ -674,7 +694,7 @@ it("handles uncached cross-environment ThreadContextChip middle-click, supersede
     state.peerLinkNamesAtom,
     AsyncResult.success({ links: [{ environmentId: linkedEnv, label: "fs-17" }] }),
   );
-  await Promise.resolve();
+  await supersededByRoute;
   await Promise.resolve();
   expect(screen.router?.state.location.pathname).toBe("/environment/stayed-here");
   expect(panel().surfaces).toEqual([]);
