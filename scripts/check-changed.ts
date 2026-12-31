@@ -392,13 +392,38 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const { ref, base } = yield* comparisonBase(root, input.ref);
   // --no-renames lists a rename as its old and new path, as CI does.
   const changedFiles = gitPaths(root, "diff", ["--name-only", "--no-renames", base, "--"]);
-  const untrackedFiles = gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
+  // A worktree edit can cancel a staged edit in `git diff <base>`. Checks only read
+  // the worktree, so they cannot certify a different version in the index.
+  const readUntrackedAndVerifyIndex = Effect.gen(function* () {
+    const untracked = yield* gitPaths(root, "ls-files", ["--others", "--exclude-standard"]);
+    const staged = yield* gitPaths(root, "diff", [
+      "--cached",
+      "--name-only",
+      "--no-renames",
+      "HEAD",
+      "--",
+    ]);
+    if (staged.length === 0) return untracked;
+    // Recreating a staged deletion leaves an untracked file.
+    const unstaged = new Set([
+      ...untracked,
+      ...(yield* gitPaths(root, "diff", ["--name-only", "--no-renames", "--"])),
+    ]);
+    const mismatch = staged.find((file) => unstaged.has(file));
+    if (mismatch !== undefined) {
+      return yield* Effect.fail(
+        `check:changed: staged and working tree versions differ for ${JSON.stringify(mismatch)}. ` +
+          "Resolve the difference or unstage the file, then rerun check:changed.",
+      );
+    }
+    return untracked;
+  });
   const rerun = "check:changed: inputs changed during the run. Rerun check:changed.";
   const confirmScope = Effect.fn("checkChanged.confirmScope")(function* (
     files: ReadonlyArray<string>,
   ) {
     const current = yield* comparisonBase(root, input.ref);
-    const paths = new Set([...(yield* changedFiles), ...(yield* untrackedFiles)]);
+    const paths = new Set([...(yield* changedFiles), ...(yield* readUntrackedAndVerifyIndex)]);
     if (
       current.base !== base ||
       paths.size !== files.length ||
@@ -458,7 +483,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       paths.some((file) => file.includes("\uFFFD"));
     // Plan from the same paths we hash: a separate listing could miss a newly added source.
     const trackedPaths = needsPatch ? yield* changedFiles : paths;
-    const untracked = yield* untrackedFiles;
+    const untracked = yield* readUntrackedAndVerifyIndex;
     const files = [...new Set([...trackedPaths, ...untracked])].sort();
     if (files.length === 0) return undefined;
     const tracked = yield* hashFiles(
