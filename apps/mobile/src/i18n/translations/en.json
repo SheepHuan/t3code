@@ -9533,6 +9533,8 @@
   ],
   "af8f2a96e9672196": [["error"], " Save the ZIP to open it in another app."],
   "afb937fdab286709": [["label"], " in ", ["elapsed"]],
+  "5970c4e2fa669746": [["first"], ", ", ["rest"]],
+  "e9f7bbee69f6ff6b": [["items"], " and ", ["last"]],
   "afbd60f79b703561": ["Asks: ", ["question"]],
   "afbfe24dc5a37287": "Some context is unavailable",
   "afc329bbe82009fa": "This restores the selected local version as the desired release.",
