@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { part, plural, useGT } from "gt-react";
-import { ServerIcon } from "lucide-react";
+import { CircleDashedIcon, ServerIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -45,15 +45,16 @@ function RunningAgentCount(props: {
   const count = known.length > 0 ? known.reduce((sum, value) => sum + value, 0) : null;
   return (
     <span id={props.id} className="inline-flex shrink-0 items-center gap-2 text-muted-foreground">
-      {props.total || count !== null ? (
-        <span className={props.total ? "text-2xs" : "sr-only"}>{gt`Running agents`}</span>
+      {props.total ? (
+        <span aria-hidden className="inline-flex items-center gap-1 text-2xs">
+          {gt({ context: "Environment running agent count" })`Agent`}
+          <CircleDashedIcon className="size-3.5 text-info-foreground" />
+        </span>
       ) : null}
+      {count !== null ? <span className="sr-only">{gt`Running agents`}</span> : null}
       <span
         aria-hidden={count === null}
-        className={cn(
-          "min-w-7 rounded-md px-1 text-center text-xs leading-5 font-medium tabular-nums",
-          count !== null && count > 0 && "bg-info/10 text-info-foreground",
-        )}
+        className="min-w-7 px-1 text-center text-xs leading-5 font-medium tabular-nums"
       >
         {count ?? "–"}
       </span>
