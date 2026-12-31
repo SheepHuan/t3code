@@ -186,6 +186,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
+import * as McpWebhookTransport from "./mcp/McpWebhookTransport.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -963,6 +964,10 @@ const layerDeliverySync = DeliverySync.layer.pipe(
   Layer.provide(layerMeituanExternalStatusCache),
 );
 
+// A linked relay is supplied by a client. Check the addresses at connect time on every
+// host request (including recovery and background publishes), and never follow redirects.
+const layerRelayHttp = McpWebhookTransport.make([]).layerClient;
+
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   WechatBridge.layer.pipe(
     Layer.provide(layerBotService),
@@ -972,9 +977,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   SourceControlToolMaintenance.layer.pipe(
     Layer.provide(SourceControlToolInstaller.layer.pipe(Layer.provide(VcsProcess.layer))),
   ),
-  AgentAwarenessRelay.layer,
+  AgentAwarenessRelay.layer.pipe(Layer.provide(layerRelayHttp)),
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
-  HeldHooksWaker.layer,
+  HeldHooksWaker.layer.pipe(Layer.provide(layerRelayHttp)),
   HostTimeZone.layer,
   layerThreadSettlementWorker,
   ProjectConfigurationService.layer.pipe(
@@ -1542,6 +1547,11 @@ const layerMakeServer = Layer.unwrap(
             if (typeof address === "string" || !("port" in address)) return;
             const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
             const endpointRuntime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
+            yield* Effect.sleep("15 seconds").pipe(
+              Effect.andThen(cloudLink.checkRelayFailover),
+              Effect.forever,
+              Effect.forkScoped,
+            );
             const runManagedTunnelRecovery = yield* makeManagedTunnelRecovery({
               recover: (config, options) =>
                 cloudLink.recoverManagedTunnel(localOrigin, config, {
@@ -1593,15 +1603,13 @@ const layerMakeServer = Layer.unwrap(
                 ),
               ),
             }).pipe(Effect.forkScoped);
-            const wantsCliLink = hasCloudPublicConfig
-              ? yield* CloudCliState.readCliDesiredCloudLink.pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("Failed to read the desired T3 Connect link", { cause }).pipe(
-                      Effect.as(false),
-                    ),
-                  ),
-                )
-              : false;
+            const wantsCliLink = yield* CloudCliState.readCliDesiredCloudLink.pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Failed to read the desired T3 Connect link", { cause }).pipe(
+                  Effect.as(false),
+                ),
+              ),
+            );
             // Recover reads so this fiber still registers and consumes recovery requests.
             const desiredCliLinkMode = wantsCliLink
               ? yield* CloudCliState.readCliDesiredLinkMode.pipe(
@@ -1812,7 +1820,12 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication
       .pipe(
-        Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+        Layer.provide(
+          CloudLink.layer.pipe(
+            Layer.provide(layerRelayHttp),
+            Layer.provideMerge(ConnectReachability.layer),
+          ),
+        ),
         Layer.provide(
           DaxiangApproval.layer.pipe(
             Layer.provide(DaxiangApprovalExecutor.layer.pipe(Layer.provide(ProcessRunner.layer))),
