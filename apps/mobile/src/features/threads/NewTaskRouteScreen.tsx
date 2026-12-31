@@ -24,7 +24,6 @@ import {
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject, type CreateProjectInput } from "@t3tools/client-runtime/state/projects";
-import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
 import {
   buildProjectRepositoryLookup,
@@ -86,9 +85,10 @@ import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   createNewTaskDraft,
+  getLockedDraftEnvironmentId,
   retargetSavedNewTaskDraft,
   setComposerDraftInitialScratchTagIds,
-  useComposerDraft,
+  useDraftEnvironmentLock,
 } from "../../state/use-composer-drafts";
 import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
@@ -293,15 +293,15 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     : navigation.getParent();
   const rootNavState = rootNav?.getState();
   const precedingThreadRoute = rootNavState?.routes[rootNavState.index - 1];
-  const draft = useComposerDraft(
-    routeDraftId ?? (isDraftThreadRoute(precedingThreadRoute) ? (flow.draftKey ?? null) : null),
-  );
+  const onDraft = routeDraftId === undefined && isDraftThreadRoute(precedingThreadRoute);
+  const draftKey = routeDraftId ?? (onDraft ? flow.draftKey : null);
+  const lock = useDraftEnvironmentLock(draftKey);
   const lockedEnvironmentId =
-    routeDraftId === undefined && isDraftThreadRoute(precedingThreadRoute) && flow.hasSecuredKeys
-      ? (draft.project?.environmentId ?? selectedEnvironmentId)
-      : routeDraftId !== undefined && pastedSecretReferenceFiles(draft.text).length > 0
-        ? (draft.project?.environmentId ?? null)
-        : null;
+    lock.lockedEnvironmentId ?? (onDraft && flow.hasSecuredKeys ? selectedEnvironmentId : null);
+  const canTargetEnvironment = (environmentId: EnvironmentProject["environmentId"]) => {
+    const locked = draftKey === null ? null : getLockedDraftEnvironmentId(draftKey);
+    return locked === null || locked === environmentId;
+  };
   const incomingShareSubtitle = incomingShare
     ? incomingShare.attachments.length === 0
       ? gt`Choose a project for what you shared`
@@ -587,6 +587,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     signal?: AbortSignal,
     options?: { readonly isScratch?: boolean },
   ): Promise<void> {
+    if (!canTargetEnvironment(project.environmentId)) return;
     if (incomingShare?.destination && !reservedDestinationProject) {
       try {
         await releaseShareReservation(incomingShare.id, incomingShare.destination);
@@ -639,17 +640,13 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     const rootState = root?.getState();
     const threadRoute = rootState?.routes[rootState.index - 1];
     if (routeDraftId === undefined && isDraftThreadRoute(threadRoute)) {
-      if (options?.isScratch) {
-        if (initialScratchTagIds !== null && initialScratchTagIds.length > 0) {
-          setProject(project, { initialScratchTagIds });
-        } else if (flow.isScratchDraft && projectSupportsTags) {
-          setProject(project, { keepScratchTags: true });
-        } else {
-          setProject(project);
-        }
-      } else {
-        setProject(project);
-      }
+      const accepted =
+        options?.isScratch && initialScratchTagIds !== null && initialScratchTagIds.length > 0
+          ? setProject(project, { initialScratchTagIds })
+          : options?.isScratch && flow.isScratchDraft && projectSupportsTags
+            ? setProject(project, { keepScratchTags: true })
+            : setProject(project);
+      if (!accepted) return;
       rememberSelection();
       root?.goBack();
       return;
@@ -676,6 +673,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       Dialog.alert(gt`Could not change project`, gt`Saved drafts could not be loaded. Try again.`);
       return;
     }
+    if (routeDraftId !== undefined && !retargeted) return;
     rememberSelection();
     let draftId = retargeted ? routeDraftId : undefined;
     if (initialScratchTagIds !== null && initialScratchTagIds.length > 0 && options?.isScratch) {
@@ -721,6 +719,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       return;
     }
     const { environmentId } = selection.primaryProject;
+    if (!canTargetEnvironment(environmentId)) return;
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       throw new Error(gt`This connection cannot create a workspace right now.`);
     }
@@ -764,6 +763,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   async function startScratch(): Promise<void> {
     if (!canStartScratch || !scratchOption || pendingScratchRef.current) return;
     const environmentId = scratchOption.environmentId;
+    if (!canTargetEnvironment(environmentId)) return;
     const request = new AbortController();
     pendingScratchRef.current = request;
     const result = await openScratch({ environmentId, input: {} });
@@ -867,7 +867,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               : {}),
           }}
         >
-          {lockedEnvironmentId !== null ? (
+          {lock.hasSecuredKeys || (onDraft && flow.hasSecuredKeys) ? (
             <View className="rounded-xl bg-grouped-card px-4 py-3">
               <Text textRole="footnote" className="text-foreground-muted">
                 {gt`Machine is locked while this draft contains saved secrets. Remove them to switch machines.`}

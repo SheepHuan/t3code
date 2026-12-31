@@ -64,7 +64,7 @@ const harness = vi.hoisted(() => ({
   serverConfigs: undefined as Map<EnvironmentId, Record<string, unknown>> | undefined,
   tagRegistry: undefined as MergedTagRegistry | undefined,
   readNewThreadProject: vi.fn((project: EnvironmentProject) => project),
-  setProject: vi.fn(),
+  setProject: vi.fn().mockReturnValue(true),
   setComposerDraftInitialScratchTagIds: vi.fn(),
   openScratch: vi.fn(),
   createProject: vi.fn(),
@@ -225,8 +225,11 @@ vi.mock("../../state/use-composer-drafts", () => ({
   retargetSavedNewTaskDraft: vi.fn(),
   setComposerDraftInitialScratchTagIds: (...args: unknown[]) =>
     harness.setComposerDraftInitialScratchTagIds(...args),
-  useComposerDraft: (key: string | null) =>
-    key === null ? { text: "", attachments: [], project: undefined } : harness.routeDraft,
+  useDraftEnvironmentLock: (key: string | null) => ({
+    lockedEnvironmentId: key === null ? null : (harness.routeDraft.project?.environmentId ?? null),
+    hasSecuredKeys: key !== null && harness.routeDraft.text !== "",
+  }),
+  getLockedDraftEnvironmentId: () => harness.routeDraft.project?.environmentId ?? null,
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({
@@ -312,6 +315,10 @@ it("keeps the project picked while No project was still opening", async () => {
   await act(async () => opening.resolve({ _tag: "Success", value: scratch }));
 
   expect(harness.setProject.mock.calls).toEqual([[regular]]);
+  expect(harness.navigation.goBack).toHaveBeenCalledTimes(1);
+
+  harness.setProject.mockReturnValueOnce(false);
+  await act(async () => row("app").click());
   expect(harness.navigation.goBack).toHaveBeenCalledTimes(1);
 });
 
