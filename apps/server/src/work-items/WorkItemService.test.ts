@@ -62,6 +62,10 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { threadShellFromProjection } from "../orchestration-v2/ProjectionStore.ts";
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
+} from "../orchestration-v2/ProjectionStore.ts";
 import { workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -157,6 +161,11 @@ function setup(
   const unreferences: UnlinkThreadIssueInput[] = [];
   const recordBarriers = new Map<ThreadId, Effect.Effect<void>>();
   const threadRecordReads: ThreadId[] = [];
+  const threadRecordCalls: Array<{
+    readonly threadId: ThreadId;
+    readonly fields: ReadonlyArray<ProjectionRecordField>;
+    readonly filter: ProjectionRecordFilter | undefined;
+  }> = [];
   const launched: Array<Parameters<ThreadLaunch.ThreadLaunchService["Service"]["launch"]>[0]> = [];
   const stopped: ThreadId[] = [];
   const dispatched = new Map<CommandId, OrchestrationV2ServerCommand>();
@@ -243,11 +252,12 @@ function setup(
                 ? threadShellFromProjection(projections.get(id) ?? projection(id))
                 : null,
             ),
-      getThreadRecords: (id) =>
+      getThreadRecords: (id, fields, filter) =>
         failures.records
           ? Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId: id }))
           : Effect.sync(() => {
               threadRecordReads.push(id);
+              threadRecordCalls.push({ threadId: id, fields, filter });
             }).pipe(
               Effect.andThen(Effect.succeed(projections.get(id) ?? projection(id))),
               Effect.tap(() => recordBarriers.get(id) ?? Effect.void),
@@ -366,6 +376,7 @@ function setup(
     unreferences,
     recordBarriers,
     threadRecordReads,
+    threadRecordCalls,
     launched,
     stopped,
     failures,
@@ -2426,6 +2437,13 @@ it.effect("does not replace a failed execution with a later unrelated successful
     yield* service.drain();
     const execution = (yield* service.get(item.id)).executions[0];
     assert.ok(execution);
+    const refreshCall = test.threadRecordCalls.find(
+      (call) => call.threadId === execution.threadId && call.fields.includes("runtimeRequests"),
+    );
+    assert.isDefined(refreshCall);
+    assert.notInclude(refreshCall.fields, "turnItems");
+    assert.deepEqual(refreshCall.filter, { runtimeRequestStatuses: ["pending"] });
+    assert.isFalse(test.threadRecordCalls.some((call) => call.fields.includes("turnItems")));
     const current = test.projections.get(execution.threadId);
     const root = current?.runs[0];
     assert.ok(current && root);
@@ -2483,6 +2501,16 @@ it.effect("does not replace a failed execution with a later unrelated successful
       ],
     });
     yield* service.drain();
+    const failureCalls = test.threadRecordCalls.filter(
+      (call) => call.threadId === execution.threadId && call.fields.includes("turnItems"),
+    );
+    assert.equal(failureCalls.length, 1);
+    assert.deepEqual(failureCalls[0]?.fields, ["turnItems"]);
+    assert.deepEqual(failureCalls[0]?.filter, {
+      turnItemRunId: root.id,
+      turnItemTypes: ["error"],
+      turnItemStatuses: ["failed"],
+    });
     const result = (yield* service.get(item.id)).executions[0];
     assert.equal(result?.status, "failed");
     assert.equal(result?.error, "Branch policy requires main.");
