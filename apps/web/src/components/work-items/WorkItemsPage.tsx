@@ -1,4 +1,5 @@
 import { useAssetResourceRefresher, useAssetUrls } from "../../assets/assetUrls";
+import ChatMarkdown from "../ChatMarkdown";
 import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { AttachmentImage } from "../media/AttachmentImage";
@@ -418,6 +419,12 @@ function WorkItemImages({
   );
 }
 
+function markdownList(lines: ReadonlyArray<string>) {
+  return [...new Set(lines)]
+    .map((line) => (/^(?:[-+*]|\d{1,9}[.)])\s/u.test(line) ? line : `- ${line}`))
+    .join("\n");
+}
+
 function WorkItemDetails({
   item,
   deliverySummary,
@@ -451,6 +458,22 @@ function WorkItemDetails({
   const active = item.executions.some(workItemExecutionIsActive);
   const project = useProjects().find(
     (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
+  );
+  const renderMarkdown = (
+    text: string,
+    options?: { cwd?: string | null | undefined; muted?: boolean },
+  ) => (
+    <div data-privacy="message">
+      <ChatMarkdown
+        text={text}
+        cwd={options?.cwd ?? project?.workspaceRoot}
+        environmentId={environmentId}
+        pullRequestPanelRef={panelRef}
+        lineBreaks
+        parseRawHtml={false}
+        className={options?.muted ? "text-muted-foreground" : ""}
+      />
+    </div>
   );
   return (
     <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4">
@@ -566,27 +589,17 @@ function WorkItemDetails({
       >
         <summary className="cursor-pointer text-xs font-medium">{t("Goal")}</summary>
         <div className="mt-3 space-y-4">
-          <p data-privacy="message" className="whitespace-pre-wrap text-sm wrap-anywhere">
-            {item.description}
-          </p>
+          {item.description ? renderMarkdown(item.description) : null}
           {item.constraints.length ? (
             <div>
               <h3 className="mb-2 text-sm font-medium">{t("Constraints")}</h3>
-              <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-                {[...new Set(item.constraints)].map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
+              {renderMarkdown(markdownList(item.constraints), { muted: true })}
             </div>
           ) : null}
           {item.acceptanceCriteria.length ? (
             <div>
               <h3 className="mb-2 text-sm font-medium">{t("Acceptance criteria")}</h3>
-              <ul className="list-disc space-y-1 pl-5 text-sm">
-                {[...new Set(item.acceptanceCriteria)].map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
+              {renderMarkdown(markdownList(item.acceptanceCriteria))}
             </div>
           ) : null}
         </div>
@@ -594,7 +607,7 @@ function WorkItemDetails({
       {item.reviewFeedback ? (
         <section className="space-y-2 border-t border-border/60 pt-4">
           <h3 className="text-sm font-medium">{t("Review notes")}</h3>
-          <p className="whitespace-pre-wrap text-sm">{item.reviewFeedback}</p>
+          {renderMarkdown(item.reviewFeedback)}
         </section>
       ) : null}
       {item.sources.length ? (
@@ -655,17 +668,18 @@ function WorkItemDetails({
                 </>
               ) : null}
             </dl>
-            <p className="whitespace-pre-wrap text-sm">{execution.assignment}</p>
+            {renderMarkdown(execution.assignment, { cwd: execution.resolvedWorkspacePath })}
             {execution.specRevision !== item.specRevision ? (
               <p className="text-xs text-warning-foreground">
                 {t("This result belongs to an older specification.")}
               </p>
             ) : null}
-            {execution.summary ? (
-              <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                {execution.summary}
-              </p>
-            ) : null}
+            {execution.summary
+              ? renderMarkdown(execution.summary, {
+                  cwd: execution.resolvedWorkspacePath,
+                  muted: true,
+                })
+              : null}
             {execution.error ? (
               <p role="alert" className="text-sm text-destructive">
                 {execution.error}
@@ -799,7 +813,7 @@ function WorkItemDetails({
       {item.submission ? (
         <section className="space-y-3 rounded-lg border border-border p-3">
           <h3 className="text-sm font-medium">{t("Delivery")}</h3>
-          <p className="whitespace-pre-wrap text-sm">{item.submission.summary}</p>
+          {renderMarkdown(item.submission.summary)}
           {item.submission.executionEvidence?.length ? (
             <div className="space-y-3">
               <h4 className="text-xs font-medium">{t("Selected execution evidence")}</h4>
