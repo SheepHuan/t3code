@@ -861,6 +861,7 @@ export type WatchdogThreadShell = Pick<
   | "snoozedUntil"
   | "lineage"
   | "workflowRun"
+  | "verificationRun"
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
   | "blockedOnThreadWait"
@@ -15231,6 +15232,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ...(state.thread.workflowRun === undefined
                   ? {}
                   : { workflowRun: state.thread.workflowRun }),
+                ...(state.thread.verificationRun === undefined
+                  ? {}
+                  : { verificationRun: state.thread.verificationRun }),
                 pendingRuntimeRequest: state.pendingRuntimeRequest,
                 pendingBackgroundTasks: state.pendingBackgroundTasks,
                 blockedOnThreadWait: state.blockedOnThreadWait,

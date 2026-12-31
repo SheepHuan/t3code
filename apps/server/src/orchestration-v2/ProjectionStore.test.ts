@@ -32,6 +32,8 @@ import {
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
   WorkspaceRevisionId,
   isLiveSubagentShell,
   isListedThreadLineage,
@@ -5403,6 +5405,10 @@ it.effect(
         workflow: "review",
         step: "inspect",
       };
+      const verificationRun = {
+        workItemId: WorkItemId.make("item:watchdog-snapshot"),
+        runId: VerificationRunId.make("verification:watchdog-snapshot"),
+      };
 
       yield* store.apply(
         threadCreatedEvent(
@@ -5484,7 +5490,7 @@ it.effect(
       yield* store.apply(
         threadCreatedEvent(
           "event:watchdog-snapshot:create:running",
-          makeThread(runningId, now, { projectId, title: "Running thread" }),
+          makeThread(runningId, now, { projectId, title: "Running thread", verificationRun }),
         ),
       );
       yield* store.apply(
@@ -5704,6 +5710,7 @@ it.effect(
         snoozedUntil: thread.snoozedUntil ?? null,
         lineage: thread.lineage,
         workflowRun: thread.workflowRun ?? null,
+        verificationRun: thread.verificationRun ?? null,
         pendingRuntimeRequest: thread.pendingRuntimeRequest,
         pendingBackgroundTasks: thread.pendingBackgroundTasks ?? [],
         blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
@@ -5729,6 +5736,7 @@ it.effect(
       assert.deepEqual(failed.workflowRun, workflowRun);
 
       const running = byId.get(runningId)!;
+      assert.deepEqual(running.verificationRun, verificationRun);
       assert.equal(running.status, "running");
       assert.equal(running.activeRunId, runningRunId);
       assert.equal(running.activityRunStatus, "running");
