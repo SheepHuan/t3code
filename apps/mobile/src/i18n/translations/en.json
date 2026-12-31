@@ -3506,6 +3506,7 @@
     ]
   ],
   "432b9348e3be0d06": "The server could not prepare triage.",
+  "4fbeaee0617e74c6": "This environment has no projects yet.",
   "43411429dcf45859": "Take control",
   "434454a0d31e8eab": "Failed to start",
   "4349281c5fbbf97e": "Couldn't save the reaction",
@@ -6099,6 +6100,8 @@
       "v": "v"
     }
   ],
+  "eb9a57c97a973d8c": "Without this project",
+  "d29c5e9fbac21b8a": "Projects only",
   "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
   "744985ab3a0d1e4e": "Cancel",
   "744a9a7c84032115": "Cancel a queued run",
