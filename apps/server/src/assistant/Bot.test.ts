@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   CommandId,
+  VerificationRunId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
@@ -1568,6 +1569,13 @@ describe("BotWatchReactor", () => {
           yield* hub.publish(runSettled(workerThreadId, "completed", true));
           yield* hub.publish(runSettled(subagentThreadId, "completed"));
           yield* hub.publish(runSettled(excludedThreadId, "completed"));
+
+          yield* hub.publish({
+            ...runSettled(workerThreadId, "failed"),
+            verificationRunId: "verification",
+          });
+          yield* advanceCoalesce;
+          assert.equal(yield* Queue.size(wakes), 0);
 
           // Two supervised events within the 2-second coalesce window.
           yield* hub.publish(runSettled(workerThreadId, "completed"));
@@ -7743,7 +7751,19 @@ describe("BotWatchdogService", () => {
             botGlobalSupervision: true,
             botAutoRemediate: true,
           },
-          shells: [botShell, failingShell, snoozedShell],
+          shells: [
+            botShell,
+            failingShell,
+            snoozedShell,
+            {
+              ...failingShell,
+              id: ThreadId.make("verification"),
+              verificationRun: {
+                runId: VerificationRunId.make("verification"),
+                workItemId: WorkItemId.make("item"),
+              },
+            },
+          ],
           recordsByThread: new Map([
             [failingId, makeWatchdogRecords(failingShell)],
             [snoozedId, makeWatchdogRecords(snoozedShell)],
@@ -7770,6 +7790,7 @@ describe("BotWatchdogService", () => {
             yield* TestClock.adjust("45 seconds");
           }
           let snapshot = yield* watchdog.getSnapshot();
+          assert.isFalse(snapshot.targets.some((entry) => entry.threadId === "verification"));
           let target = snapshot.targets.find((entry) => entry.threadId === failingId);
           assert.equal(target?.circuitState, "closed");
           assert.equal(target?.recoveryCount, 0);

@@ -1,3 +1,4 @@
+import { makeVerificationGuard, VerificationDispatchRun } from "./managedExecutionThread.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -2221,6 +2222,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
+  const verificationActive = yield* makeVerificationGuard;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
@@ -5457,6 +5459,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { launchedFrom: command.launchedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(command.verificationRun === undefined
+        ? {}
+        : { verificationRun: command.verificationRun }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -20878,6 +20883,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    if (
+      command.type === "message.dispatch" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "thread.workspace.move" ||
+      command.type === "thread.workspace.bind" ||
+      (command.type === "thread.metadata.update" &&
+        (command.worktreePath !== undefined || command.branch !== undefined))
+    ) {
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(mapDispatchError(command));
+      if (
+        thread.verificationRun &&
+        thread.verificationRun.runId !== (yield* VerificationDispatchRun) &&
+        (yield* verificationActive(thread))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The active verification run owns this thread.",
+        });
+      }
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

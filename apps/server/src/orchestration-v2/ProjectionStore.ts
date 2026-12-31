@@ -272,6 +272,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
+  | "verificationRun"
   | "snoozedUntil"
 >;
 
@@ -284,6 +285,7 @@ export type ProjectionThreadPullRequests = Pick<
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "verificationRun"
   | "id"
   | "projectId"
   | "branch"
@@ -2144,6 +2146,7 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  verificationRun: fields.verificationRun,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -7910,6 +7913,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
+            ...(thread.verificationRun === undefined
+              ? {}
+              : { verificationRun: thread.verificationRun }),
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
           });

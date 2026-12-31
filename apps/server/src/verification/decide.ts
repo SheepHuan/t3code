@@ -35,6 +35,8 @@ export function decideVerificationAttempt(input: {
     reasonCode === "check_timed_out" ||
     reasonCode === "output_guard_failed" ||
     reasonCode === "no_changes";
+  if (reasonCode !== null && !codeFailure)
+    return { decision: "pause", reasonCode, consecutiveCodeFailures };
   if (codeFailure) consecutiveCodeFailures++;
   if (
     nowMs >= deadlineMs ||
@@ -48,7 +50,6 @@ export function decideVerificationAttempt(input: {
   }
   if (mode === "verify_only") return { decision: "stop", reasonCode, consecutiveCodeFailures };
   const pause =
-    !codeFailure ||
     consecutiveCodeFailures >= budget.maxConsecutiveFailures ||
     (reasonCode === "no_changes" && input.previousReasonCode === "no_changes");
   return { decision: pause ? "pause" : "rework", reasonCode, consecutiveCodeFailures };

@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   BotWatchdogError,
   type BotWatchdogActionInput,
@@ -254,7 +255,14 @@ function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): b
 function isSupervisedThread(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "settledAt" | "settledOverride" | "workflowRun"
+    | "id"
+    | "deletedAt"
+    | "archivedAt"
+    | "lineage"
+    | "settledAt"
+    | "settledOverride"
+    | "workflowRun"
+    | "verificationRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -267,7 +275,7 @@ function isSupervisedThread(
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
   // Workflow runs own their own supervision; the watchdog must not interfere with their threads.
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }
@@ -2260,8 +2268,8 @@ const make = Effect.gen(function* () {
   const handleThreadMilestone: BotWatchdogService["Service"]["handleThreadMilestone"] = Effect.fn(
     "BotWatchdogService.handleThreadMilestone",
   )(function* (event) {
+    if (event.verificationRunId !== undefined || event.threadId === null) return;
     yield* loadState();
-    if (event.threadId === null) return;
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings === null || !settings.botEnabled) return;
     const threadId = event.threadId;

@@ -145,7 +145,15 @@ describe("verification approval and evidence", () => {
 describe("verification scope", () => {
   const added = { repoKey: "api", status: "added", isSymlink: false } as const;
   it("allows new tests and catches replacements, mode changes and the deleted side of renames", () => {
-    const paths = ["src/a.test.ts", "a.spec.js", "pkg/a_test.go", "test_api.py", "pkg/api_test.py"];
+    const paths = [
+      "foo.test.ts",
+      "foo_test.go",
+      "src/a.test.ts",
+      "a.spec.js",
+      "pkg/a_test.go",
+      "test_api.py",
+      "pkg/api_test.py",
+    ];
     const additions = paths.map((path) => ({ ...added, path }));
     const diffs = [
       ...additions,
@@ -221,9 +229,18 @@ describe("verification decisions", () => {
         reasonCode,
         consecutiveCodeFailures: expected === "rework" ? 2 : 1,
       });
+      if (expected === "pause") {
+        expect(
+          decideVerificationAttempt({
+            ...state,
+            reasonCode,
+            attemptCount: state.budget.maxAttempts,
+          }),
+        ).toMatchObject({ decision: "pause", reasonCode });
+      }
       expect(
         decideVerificationAttempt({ ...state, mode: "verify_only", reasonCode }).decision,
-      ).toBe("stop");
+      ).toBe(expected === "pause" ? "pause" : "stop");
     }
     expect(
       decideVerificationAttempt({ ...state, mode: "verify_only", reasonCode: null }).decision,

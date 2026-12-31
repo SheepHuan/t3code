@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   CommandId,
   MessageId,
@@ -167,7 +168,7 @@ function isSupervisedTopLevelThread(
   if (settings.botThreadId === null) return false;
   // Supervision lanes are monitored by the watchdog as their own target kind.
   if (isBotLaneThreadId(shell.id)) return false;
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (!isTopLevelActiveThread(shell, settings.botThreadId)) return false;
   if (isSettledThreadShell(shell)) return false;
   if (settings.botExcludedThreadIds.includes(shell.id)) return false;

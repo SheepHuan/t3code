@@ -1,3 +1,4 @@
+import { VerificationDispatchRun } from "./managedExecutionThread.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -18,6 +19,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
+  type VerificationThreadOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
@@ -174,6 +176,7 @@ export interface ThreadLaunchInput {
   /** The thread whose agent asked for this launch. */
   readonly launchedFrom?: OrchestrationV2ThreadReference;
   /** The workflow run this thread is an agent step of. */
+  readonly verificationRun?: VerificationThreadOrigin;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
 }
 
@@ -2248,6 +2251,9 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
+                ...(input.verificationRun === undefined
+                  ? {}
+                  : { verificationRun: input.verificationRun }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
@@ -2514,6 +2520,10 @@ const make = Effect.gen(function* () {
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.
     Effect.uninterruptible,
+    (effect, input) =>
+      input.verificationRun === undefined
+        ? effect
+        : Effect.provideService(effect, VerificationDispatchRun, input.verificationRun.runId),
   );
 
   const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(

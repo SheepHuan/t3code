@@ -260,6 +260,7 @@ export type WorkItemVerificationEvidence = typeof WorkItemVerificationEvidence.T
 export class VerificationError extends Schema.TaggedError<VerificationError>()(
   "VerificationError",
   {
+    reasonCode: Schema.optional(VerificationReasonCode),
     code: Schema.Literals([
       "invalid_request",
       "invalid_state",
