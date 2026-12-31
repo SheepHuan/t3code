@@ -3189,6 +3189,26 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     assert.notInclude(plan, `SCAN orchestration_v2_projection_${table}`);
     assert.notInclude(plan, "subagents_settled_idx (thread_id=?)");
   }
+  const fullProviderTrace = traceSqlStatements();
+  const fullProviderRecords = yield* store
+    .getThreadRecords(threadId, ["providerThreads"])
+    .pipe(Effect.withTracer(fullProviderTrace.tracer));
+  assert.lengthOf(fullProviderRecords.providerThreads, subagents.length);
+  const fullProviderQuery = fullProviderTrace.statements.find((statement) =>
+    statement.includes("FROM orchestration_v2_projection_provider_threads"),
+  );
+  assert.isDefined(fullProviderQuery);
+  const fullProviderPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+    `EXPLAIN QUERY PLAN ${fullProviderQuery}`,
+  ))
+    .map((row) => row.detail)
+    .join("\n");
+  assert.include(
+    fullProviderPlan,
+    "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
+  );
+  assert.include(fullProviderPlan, "orchestration_v2_projection_provider_threads_owner_idx");
+  assert.notInclude(fullProviderPlan, "SCAN orchestration_v2_projection_provider_threads");
   const subagentNames = (records: {
     readonly subagents: ReadonlyArray<{ readonly title: string | null }>;
   }) => records.subagents.map((subagent) => subagent.title ?? "").toSorted();
