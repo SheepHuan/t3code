@@ -7443,7 +7443,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
-    if (isConditionalPullRequestWatchStop(command) && updatedThread === thread) return;
+    if (
+      command.type === "thread.pull-request.watch" &&
+      !command.watching &&
+      updatedThread === thread
+    )
+      return;
     if (
       command.type === "thread.pull-request-link.sync" ||
       command.type === "thread.pull-request-watch.sync"
@@ -21107,8 +21112,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
-          // A conditional stop whose watch an external client already ended is a valid no-op.
-          isConditionalPullRequestWatchStop(command) ||
+          // A client may already have ended the watch.
+          (command.type === "thread.pull-request.watch" && !command.watching) ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||

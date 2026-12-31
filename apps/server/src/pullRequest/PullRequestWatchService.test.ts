@@ -175,6 +175,7 @@ interface HarnessOptions {
       }
     | undefined;
   readonly beforeDispatch?: ((command: OrchestrationCommand) => Effect.Effect<void>) | undefined;
+  readonly onDispatchResult?: (result: Orchestrator.OrchestratorV2DispatchResult) => void;
   readonly threadShellGate?:
     | {
         readonly match: (threadId: ThreadId, shell: OrchestrationV2ThreadShell | null) => boolean;
@@ -235,6 +236,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
         }
         yield* Ref.update(commands, (recorded) => [...recorded, command]);
         const result = yield* engine.dispatch(command);
+        options.onDispatchResult?.(result);
         if (gate?.afterCommit) yield* pause;
         return result;
       }),
@@ -2644,6 +2646,84 @@ describe("PullRequestWatchService", () => {
           const persisted = yield* watchOf();
           expect(persisted?.watch).toBeUndefined();
           expect(persisted?.endedWatch?.startedAt).toBe(t2);
+        }),
+      ),
+  );
+
+  it.effect.each(["plain", "auto-merge cancel", "still pending"] as const)(
+    "a committed renewal respects an external stop with a delayed %s stop",
+    (stopKind) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const stopPaused = yield* Deferred.make<void>();
+          const stopRelease = yield* Deferred.make<void>();
+          const renewPaused = yield* Deferred.make<void>();
+          const renewRelease = yield* Deferred.make<void>();
+          yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+          const eventCounts: number[] = [];
+          const target = { repository: "t3tools/t3code", number: 7 };
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            beforeDispatch: (command) =>
+              command.type === "thread.pull-request.watch" && !command.watching
+                ? Deferred.succeed(stopPaused, undefined).pipe(
+                    Effect.andThen(Deferred.await(stopRelease)),
+                  )
+                : Effect.void,
+            dispatchGate: {
+              match: (command) => command.type === "thread.pull-request.watch" && command.watching,
+              afterCommit: true,
+              started: renewPaused,
+              release: renewRelease,
+            },
+            onDispatchResult: (result) => eventCounts.push(result.storedEvents.length),
+          });
+          const clientWatch = (id: string, watching: boolean) =>
+            harness.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(id),
+              threadId: THREAD_ID,
+              host: "github.com",
+              ...target,
+              watching,
+            });
+          yield* clientWatch("seed-w1", true);
+          expect((yield* harness.getThread())?.pullRequests?.[0]?.watch?.startedAt).toBe(
+            DateTime.formatIso(NOW),
+          );
+          const stop = yield* Effect.forkChild(
+            stopKind === "auto-merge cancel"
+              ? harness.setAutoMergeSettle({ enabled: false, ...target }).pipe(Effect.asVoid)
+              : harness.setWatching(false, target).pipe(Effect.asVoid),
+          );
+          yield* Deferred.await(stopPaused);
+          if (stopKind !== "still pending") {
+            yield* clientWatch("end-w1", false);
+            yield* TestClock.adjust("1 second");
+            yield* clientWatch("seed-w2", true);
+          }
+          const startedAt = DateTime.formatIso(yield* DateTime.now);
+          const renewal = yield* Effect.forkChild(
+            harness.setWatching(true, target, { until: "merged" }),
+          );
+          yield* Deferred.await(renewPaused);
+          expect((yield* harness.getThread())?.pullRequests?.[0]?.watch).toMatchObject({
+            startedAt,
+            until: "merged",
+          });
+          yield* clientWatch("external-stop", false);
+
+          const finishStop = Deferred.succeed(stopRelease, undefined).pipe(
+            Effect.andThen(Fiber.join(stop)),
+          );
+          if (stopKind !== "still pending") yield* finishStop;
+          yield* Deferred.succeed(renewRelease, undefined);
+          expect(yield* Fiber.join(renewal)).toMatchObject({ watching: false, wasWatching: true });
+          if (stopKind === "still pending") yield* finishStop;
+          expect(eventCounts).toEqual([1, 0]);
+          const persisted = (yield* harness.getThread())?.pullRequests?.[0];
+          expect(persisted?.watch).toBeUndefined();
+          expect(persisted?.endedWatch?.startedAt).toBe(startedAt);
         }),
       ),
   );

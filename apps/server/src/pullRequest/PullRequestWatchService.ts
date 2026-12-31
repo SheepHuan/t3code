@@ -12,6 +12,7 @@ import {
   type PullRequestUnavailableError,
   type PullRequestWatchUntil,
   type ThreadPullRequestKey,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { findArmedAutoMergePullRequest } from "@t3tools/shared/threadPullRequests";
@@ -128,7 +129,7 @@ export class PullRequestWatchService extends Context.Service<
   }
 >()("t3/pullRequest/PullRequestWatchService") {}
 
-function endedWatchStartedAt(
+function dispatchedLink(
   result: Orchestrator.OrchestratorV2DispatchResult,
   key: ThreadPullRequestKey,
 ) {
@@ -136,8 +137,7 @@ function endedWatchStartedAt(
     .flatMap(({ event }) =>
       event.type === "thread.pull-request-synced" ? threadPullRequestsOf(event.payload) : [],
     )
-    .find((link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key))
-    ?.endedWatch?.startedAt;
+    .find((link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key));
 }
 
 const make = Effect.gen(function* () {
@@ -170,16 +170,31 @@ const make = Effect.gen(function* () {
 
   const beginStop = (callKey: string, call: number, startedAt: IsoDateTime | undefined) => {
     stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
-    lastStop.set(callKey, {
-      call,
-      through: Infinity,
-      ...(startedAt === undefined ? {} : { stoppedWatchStartedAt: startedAt }),
-    });
+    if ((lastStop.get(callKey)?.call ?? 0) <= call) {
+      lastStop.set(callKey, {
+        call,
+        through: Infinity,
+        ...(startedAt === undefined ? {} : { stoppedWatchStartedAt: startedAt }),
+      });
+    }
   };
 
-  const updateStop = (callKey: string, call: number, startedAt: IsoDateTime | undefined) => {
+  const updateStop = (
+    callKey: string,
+    call: number,
+    before: ThreadPullRequestLink | undefined,
+    result: Orchestrator.OrchestratorV2DispatchResult,
+    key: ThreadPullRequestKey,
+  ) => {
     const current = lastStop.get(callKey);
-    if (current?.call === call && startedAt !== undefined) {
+    if (current?.call !== call) return;
+    const startedAt = dispatchedLink(result, key)?.endedWatch?.startedAt;
+    if (
+      result.storedEvents.length === 0 ||
+      (before?.watch === undefined && startedAt === before?.endedWatch?.startedAt)
+    ) {
+      lastStop.delete(callKey);
+    } else if (startedAt !== undefined) {
       lastStop.set(callKey, { ...current, stoppedWatchStartedAt: startedAt });
     }
   };
@@ -490,14 +505,15 @@ const make = Effect.gen(function* () {
     if (
       isConditionalStop &&
       before?.watch !== undefined &&
-      dispatchResult.storedEvents.length > 0
+      dispatchResult.storedEvents.length > 0 &&
+      (lastStop.get(callKey)?.call ?? 0) <= call
     ) {
       const stoppedWatchStartedAt =
-        endedWatchStartedAt(dispatchResult, key) ?? before.watch.startedAt;
+        dispatchedLink(dispatchResult, key)?.endedWatch?.startedAt ?? before.watch.startedAt;
       stopping = callKey;
       lastStop.set(callKey, { call, through: lastCall, stoppedWatchStartedAt });
     } else if (!watching && !isConditionalStop) {
-      updateStop(callKey, call, endedWatchStartedAt(dispatchResult, key));
+      updateStop(callKey, call, before, dispatchResult, key);
     }
     let after = yield* requireThread(thread.id);
     if (
@@ -505,7 +521,8 @@ const make = Effect.gen(function* () {
       input.skipIfPreviouslyWatched !== true &&
       before?.watch !== undefined &&
       watchedLink(after)?.watch === undefined &&
-      watchedLink(after)?.endedWatch?.startedAt === before.watch.startedAt
+      watchedLink(after)?.endedWatch?.startedAt === before.watch.startedAt &&
+      dispatchedLink(dispatchResult, key)?.watch === undefined
     ) {
       // A client can stop a watch even after renewal commits. Retry only if an earlier stop
       // from this service ended the same watch.
@@ -767,7 +784,7 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
-        updateStop(callKey, call, endedWatchStartedAt(dispatchResult, key));
+        updateStop(callKey, call, before, dispatchResult, key);
       }
       return {
         status: "cancelled" as const,
