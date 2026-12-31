@@ -329,6 +329,7 @@ function VerificationForm({
   const canStart = useAtomValue(rpc.verificationStart.permissionAtom(environmentId));
   const { checks, budget } = draft;
   const spec = buildVerificationSpec(repository, draft);
+  const activeSpec = approval?.spec ?? spec;
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
   const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
     setBusy(true);
@@ -509,7 +510,7 @@ function VerificationForm({
       </div>
       {!model ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
       <p className="rounded-md bg-warning/10 p-2 text-warning-foreground">{gt`Commands run as the host user. Only approve commands for repositories you trust.`}</p>
-      {!spec && checks.every((check) => check.command.trim()) ? (
+      {!activeSpec && checks.every((check) => check.command.trim()) ? (
         <p role="alert">{gt`Check the names, relative directories, output limits and budget ranges.`}</p>
       ) : null}
       {error ? (
@@ -521,14 +522,14 @@ function VerificationForm({
         <Button
           size="sm"
           variant="outline"
-          disabled={busy || !spec || !(approval ? canRevoke : canApprove)}
+          disabled={busy || (approval ? !canRevoke : !spec || !canApprove)}
           onClick={() => void authorize()}
         >
           {approval ? gt`Revoke approval` : gt`Approve specification`}
         </Button>
         <Button
           size="sm"
-          disabled={busy || !canStart || !model || !approval || !spec}
+          disabled={busy || !canStart || !model || !approval}
           onClick={() => void launch()}
         >{gt`Start verified run`}</Button>
       </div>

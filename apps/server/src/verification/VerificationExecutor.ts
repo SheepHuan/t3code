@@ -293,6 +293,18 @@ export const make = Effect.gen(function* () {
         .verify(binding.identity)
         .pipe(Effect.mapError(() => failure("executor_interfered")));
       const ownedPrefix = `verification:${run.id}:`;
+      const ownedRunIds = new Set(
+        projection.runs
+          .filter(
+            (r) =>
+              r.userMessageId === run.initialMessageId || r.userMessageId.startsWith(ownedPrefix),
+          )
+          .map((r) => r.id),
+      );
+      const isOwnedRuntimeReply = (m: (typeof projection.messages)[number]) =>
+        (m.id.startsWith("async-answer:") || m.id.startsWith("approval-feedback:")) &&
+        m.runId !== null &&
+        ownedRunIds.has(m.runId);
       const isAttemptMessage = (id: string) =>
         id === baseMessageId || id.startsWith(baseMessageId + ":r");
       if (
@@ -304,7 +316,8 @@ export const make = Effect.gen(function* () {
             !m.notification &&
             !m.delegatedCompletion &&
             m.id !== run.initialMessageId &&
-            !m.id.startsWith(ownedPrefix),
+            !m.id.startsWith(ownedPrefix) &&
+            !isOwnedRuntimeReply(m),
         ) ||
         projection.runs.some(
           (r) => !isAttemptMessage(r.userMessageId) && ACTIVE_THREAD_RUN_STATUSES.has(r.status),
@@ -313,7 +326,16 @@ export const make = Effect.gen(function* () {
         return yield* failure("executor_interfered");
       const attemptRuns = projection.runs.filter((r) => isAttemptMessage(r.userMessageId));
       const latestRun = attemptRuns.at(-1);
-      if (latestRun && !RETRYABLE_THREAD_RUN_STATUSES.has(latestRun.status)) return latestRun.id;
+      const hasFailedCheckpoint =
+        latestRun?.status === "completed" &&
+        projection.checkpoints.some(
+          (c) =>
+            c.runId === latestRun.id &&
+            (c.id === latestRun.checkpointId || c.nodeId === latestRun.rootNodeId) &&
+            (c.status !== "ready" || c.conversationOnly),
+        );
+      if (latestRun && !RETRYABLE_THREAD_RUN_STATUSES.has(latestRun.status) && !hasFailedCheckpoint)
+        return latestRun.id;
       const messageId = latestRun
         ? MessageId.make(`${baseMessageId}:r${attemptRuns.length}`)
         : baseMessageId;
