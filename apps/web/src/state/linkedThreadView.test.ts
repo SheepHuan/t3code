@@ -254,4 +254,42 @@ describe("useConnectLinkedEnvironment", () => {
       }
     },
   );
+
+  it("does not report connected when the linked tab closes before the socket connects", async () => {
+    const surface = linkedThreadSurface({
+      viaEnvironmentId: ref.environmentId,
+      environmentId: remoteRef.environmentId,
+      threadId: remoteRef.threadId,
+      label: "Remote",
+      title: null,
+    });
+    useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+    appAtomRegistry.set(
+      pairing.presentationsAtom,
+      new Map([
+        [ref.environmentId, { connection: { phase: "connected" } }],
+        [remoteRef.environmentId, { connection: { phase: "connecting" } }],
+      ]),
+    );
+    const store = useRightPanelStore.getState();
+    store.open(ref, "diff");
+    store.openLinkedThread(ref, surface);
+    const requested = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<{ _tag: "Success" }>();
+    pairing.navigate.mockClear();
+    pairing.setState.mockClear();
+    pairing.finish.mockImplementationOnce(() => {
+      requested.resolve();
+      return response.promise;
+    });
+
+    const result = useConnectLinkedEnvironment(ref, surface).connect();
+    await requested.promise;
+    store.removeSurface(ref, surface.id);
+    response.resolve({ _tag: "Success" });
+
+    expect(await result).toEqual({ type: "unreachable", label: "Remote" });
+    expect(pairing.setState).toHaveBeenLastCalledWith({ phase: "idle" });
+    expect(pairing.navigate).not.toHaveBeenCalled();
+  });
 });

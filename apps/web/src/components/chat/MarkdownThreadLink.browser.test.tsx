@@ -9,6 +9,7 @@ import { act, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { readLocalApi } from "../../localApi";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { ThreadContextChip } from "../ThreadContextChip";
@@ -555,16 +556,33 @@ it("opens a peer-linked cross-environment ThreadContextChip as a read-only panel
   );
 });
 
-it("handles uncached cross-environment ThreadContextChip middle-click and drops stale async opens after navigation", async () => {
+it("handles uncached cross-environment ThreadContextChip middle-click, supersedes stale opens, and rechecks connection in context menu", async () => {
   const { registry } = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   const linkedEnv = EnvironmentId.make("linked-vm");
   const linkedThreadId = ThreadId.make("worker-uncached");
+  const localChildId = ThreadId.make("local-child");
+  const localWire = {
+    environmentId: HERE.environmentId,
+    id: localChildId,
+    title: "Local worker",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: HERE.threadId,
+      parentThreadId: HERE.threadId,
+      relationshipToParent: "subagent",
+    },
+  };
+  state.local = { ...localWire, source: localWire };
+  let linkedConnected = false;
   appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
   const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
   using _spy = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
     if (atom === environmentPresentations.presentationsAtom) {
-      return new Map([[HERE.environmentId, { connection: { phase: "connected" } }]]) as never;
+      return new Map([
+        [HERE.environmentId, { connection: { phase: "connected" } }],
+        ...(linkedConnected ? [[linkedEnv, { connection: { phase: "connected" } }] as const] : []),
+      ]) as never;
     }
     return originalGet(atom);
   });
@@ -576,6 +594,14 @@ it("handles uncached cross-environment ThreadContextChip middle-click and drops 
           environmentId: linkedEnv,
           threadId: linkedThreadId,
           title: "Uncached worker",
+        }}
+        panelRef={HERE}
+      />
+      <ThreadContextChip
+        record={{
+          environmentId: HERE.environmentId,
+          threadId: localChildId,
+          title: "Local worker",
         }}
         panelRef={HERE}
       />
@@ -597,7 +623,43 @@ it("handles uncached cross-environment ThreadContextChip middle-click and drops 
     ),
   );
 
+  // Clicking a local subagent chip on the same route invalidates an in-flight uncached cross-env open.
+  appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
+  linkEl.dispatchEvent(new MouseEvent("click", { button: 0, bubbles: true, cancelable: true }));
+  await screen.getByRole("link", { name: "Thread, Local worker" }).click();
+  appAtomRegistry.set(
+    state.peerLinkNamesAtom,
+    AsyncResult.success({ links: [{ environmentId: linkedEnv, label: "fs-17" }] }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: `thread:${localChildId}`,
+  });
+
+  // Right-clicking a cross-env chip whose machine connects while the menu is open re-checks live state.
+  state.subagents = [{ remoteChild: { environmentId: linkedEnv, threadId: linkedThreadId } }];
+  const menuChoice = Promise.withResolvers<string | null>();
+  const menuShown = Promise.withResolvers<void>();
+  using _apiSpy = vi.spyOn(readLocalApi()!.contextMenu, "show").mockImplementation((() => {
+    menuShown.resolve();
+    return menuChoice.promise;
+  }) as never);
+  linkEl.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  await menuShown.promise;
+  linkedConnected = true;
+  menuChoice.resolve("panel");
+  await vi.waitFor(() =>
+    expect(panel()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: `thread:${linkedEnv}:${linkedThreadId}`,
+    }),
+  );
+
   // Navigate elsewhere before an async uncached click settles: the stale click must neither open the panel nor navigate.
+  linkedConnected = false;
+  useRightPanelStore.setState({ byThreadKey: {} });
   appAtomRegistry.set(state.peerLinkNamesAtom, AsyncResult.initial());
   await screen.router?.navigate({
     to: "/$environmentId/$threadId",

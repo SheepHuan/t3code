@@ -129,6 +129,7 @@ export function ThreadContextChip(props: {
   const canOpenSideThreads = use(SideThreadsOpenContext);
   const trigger = useSideThreadTrigger();
   const openSubagentChip = (intent: SideThreadOpenIntent) => {
+    nextLinkedChipOpenGeneration();
     if (!props.panelRef) return;
     openSideThread({
       threadRef,
@@ -141,29 +142,64 @@ export function ThreadContextChip(props: {
         }),
     });
   };
-  const openLinkedChip = (intent: SideThreadOpenIntent) => {
-    const panelRef = props.panelRef;
-    if (!panelRef) return;
-    const openViaLink = (label: string) => {
+  const openLiveOrLinked = (
+    panelRef: ScopedThreadRef,
+    intent: SideThreadOpenIntent,
+    linkedLabel: string | null,
+  ) => {
+    // Re-check live connection state first so a freshly connected machine opens interactively.
+    if (!isUnconnectedCrossEnvTarget(threadRef, panelRef)) {
+      if (isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))) {
+        openSideThread({
+          threadRef,
+          panelRef,
+          intent,
+          navigate: (ref) =>
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(ref),
+            }),
+        });
+        return;
+      }
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(threadRef),
+      });
+      return;
+    }
+    if (linkedLabel !== null) {
       openLinkedThreadRead({
         panelRef: canOpenLinkedReadInPanel(threadRef, panelRef) ? panelRef : null,
         target: {
           viaEnvironmentId: panelRef.environmentId,
           ...threadRef,
-          label,
+          label: linkedLabel,
           title,
         },
         intent,
         navigate,
       });
-    };
-    const cachedLabel = readPeerLinkLabel(panelRef.environmentId, environmentId);
-    if (cachedLabel !== null) {
-      nextLinkedChipOpenGeneration();
-      openViaLink(cachedLabel);
       return;
     }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  };
+  const openLinkedChip = (intent: SideThreadOpenIntent) => {
+    const panelRef = props.panelRef;
+    if (!panelRef) return;
     const generation = nextLinkedChipOpenGeneration();
+    if (!isUnconnectedCrossEnvTarget(threadRef, panelRef)) {
+      openLiveOrLinked(panelRef, intent, null);
+      return;
+    }
+    const cachedLabel = readPeerLinkLabel(panelRef.environmentId, environmentId);
+    if (cachedLabel !== null) {
+      openLiveOrLinked(panelRef, intent, cachedLabel);
+      return;
+    }
     const startedLocation = router.latestLocation;
     void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) => {
       if (
@@ -172,36 +208,13 @@ export function ThreadContextChip(props: {
       ) {
         return;
       }
-      if (!isUnconnectedCrossEnvTarget(threadRef, panelRef)) {
-        if (isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))) {
-          openSideThread({
-            threadRef,
-            panelRef,
-            intent,
-            navigate: (ref) =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(ref),
-              }),
-          });
-          return;
-        }
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(threadRef),
-        });
-        return;
-      }
-      if (open === "linked") {
-        openViaLink(
-          readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ?? environmentId,
-        );
-        return;
-      }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
-      });
+      openLiveOrLinked(
+        panelRef,
+        intent,
+        open === "linked"
+          ? (readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ?? environmentId)
+          : null,
+      );
     });
   };
   const subagentTrigger = trigger(openSubagentChip);
@@ -227,6 +240,7 @@ export function ThreadContextChip(props: {
             ) {
               return;
             }
+            nextLinkedChipOpenGeneration();
             // A side chat opens as a tab beside its parent, not as its own page.
             event.preventDefault();
             void navigate({
@@ -245,6 +259,7 @@ export function ThreadContextChip(props: {
             linkedTrigger.onClick?.(event);
             return;
           }
+          nextLinkedChipOpenGeneration();
           if (!isSubagentSidePanelTarget(threadRef, props.panelRef, shell)) {
             return;
           }
@@ -288,10 +303,6 @@ export function ThreadContextChip(props: {
           if (!canOpenSideThreads) return;
           if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
             const panelRef = props.panelRef;
-            if (readPeerLinkLabel(panelRef.environmentId, environmentId) !== null) {
-              linkedTrigger.onContextMenu?.(event);
-              return;
-            }
             const api = readLocalApi();
             if (!api) return;
             event.preventDefault();
@@ -300,19 +311,19 @@ export function ThreadContextChip(props: {
             const source = contextMenuSourceOf(event);
             const generation = nextLinkedChipOpenGeneration();
             const startedLocation = router.latestLocation;
-            void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) => {
+            const showCrossEnvMenu = (linkedLabel: string | null) => {
               if (
                 !isCurrentLinkedChipOpenGeneration(generation) ||
                 router.latestLocation !== startedLocation
               ) {
                 return;
               }
+              const connectedNow = !isUnconnectedCrossEnvTarget(threadRef, panelRef);
               const panelOption =
                 view === window &&
-                (open === "linked"
-                  ? canOpenLinkedReadInPanel(threadRef, panelRef)
-                  : !isUnconnectedCrossEnvTarget(threadRef, panelRef) &&
-                    isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef)));
+                (connectedNow
+                  ? isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))
+                  : linkedLabel !== null && canOpenLinkedReadInPanel(threadRef, panelRef));
               const items = [
                 ...(panelOption ? ([{ id: "panel", label: gt`Open in side panel` }] as const) : []),
                 { id: "main", label: gt`Open in main view` },
@@ -326,49 +337,30 @@ export function ThreadContextChip(props: {
                     return;
                   }
                   if (clicked !== "panel" && clicked !== "main") return;
-                  if (open === "linked") {
-                    openLinkedThreadRead({
-                      panelRef: canOpenLinkedReadInPanel(threadRef, panelRef) ? panelRef : null,
-                      target: {
-                        viaEnvironmentId: panelRef.environmentId,
-                        ...threadRef,
-                        label:
-                          readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ??
-                          environmentId,
-                        title,
-                      },
-                      intent: clicked,
-                      navigate,
-                    });
-                  } else if (
-                    !isUnconnectedCrossEnvTarget(threadRef, panelRef) &&
-                    isSubagentSidePanelTarget(threadRef, panelRef, readThreadShell(threadRef))
-                  ) {
-                    openSideThread({
-                      threadRef,
-                      panelRef,
-                      intent: clicked,
-                      navigate: (ref) =>
-                        void navigate({
-                          to: "/$environmentId/$threadId",
-                          params: buildThreadRouteParams(ref),
-                        }),
-                    });
-                  } else {
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: buildThreadRouteParams(threadRef),
-                    });
-                  }
+                  openLiveOrLinked(panelRef, clicked, linkedLabel);
                 },
                 () => undefined,
               );
-            });
+            };
+            const cachedLabel = readPeerLinkLabel(panelRef.environmentId, environmentId);
+            if (cachedLabel !== null) {
+              showCrossEnvMenu(cachedLabel);
+              return;
+            }
+            void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) =>
+              showCrossEnvMenu(
+                open === "linked"
+                  ? (readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ??
+                      environmentId)
+                  : null,
+              ),
+            );
             return;
           }
           if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
             return;
           }
+          nextLinkedChipOpenGeneration();
           subagentTrigger.onContextMenu?.(event);
         }}
         draggable={false}

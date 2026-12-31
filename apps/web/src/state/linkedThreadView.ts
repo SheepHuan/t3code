@@ -409,13 +409,13 @@ export function useConnectLinkedEnvironment(
     }
     if (outcome.type === "connected") {
       if (panelRef !== null) {
+        if (!isEnvironmentConnectedForPanel(surface.environmentId)) {
+          setState(tabClosed ? { phase: "idle" } : { phase: "unreachable", label: surface.label });
+          return { type: "unreachable", label: surface.label };
+        }
         if (tabClosed) {
           setState({ phase: "idle" });
           return outcome;
-        }
-        if (!isEnvironmentConnectedForPanel(surface.environmentId)) {
-          setState({ phase: "unreachable", label: surface.label });
-          return { type: "unreachable", label: surface.label };
         }
       }
       setState({ phase: "idle" });
