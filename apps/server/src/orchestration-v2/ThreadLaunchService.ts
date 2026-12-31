@@ -135,6 +135,7 @@ export interface ThreadLaunchInitialMessage {
 }
 
 export interface ThreadLaunchInput {
+  readonly fanoutBatchId?: string;
   readonly commandId: CommandId;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
@@ -2260,6 +2261,7 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 title: input.title,
                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
+                ...(input.fanoutBatchId ? { fanoutBatchId: input.fanoutBatchId } : {}),
                 modelSelection: input.modelSelection,
                 runtimeMode: input.runtimeMode,
                 interactionMode: input.interactionMode,

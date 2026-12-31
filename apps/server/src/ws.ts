@@ -394,6 +394,7 @@ import * as SourceControlToolMaintenance from "./sourceControl/SourceControlTool
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as ParallelEdits from "./vcs/ParallelEdits.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
@@ -3985,6 +3986,7 @@ const layerWsRpc = (
         const review = yield* ReviewService.ReviewService;
         const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
         const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        const parallelEdits = yield* ParallelEdits.ParallelEdits;
         const previewManager = yield* PreviewManager.PreviewManager;
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -4393,6 +4395,7 @@ const layerWsRpc = (
                         ...(input.forkFrom === undefined ? {} : { forkFrom: input.forkFrom }),
                         projectId: input.projectId,
                         title: input.title,
+                        ...(input.fanoutBatchId ? { fanoutBatchId: input.fanoutBatchId } : {}),
                         ...(input.generateTitle === undefined
                           ? {}
                           : { generateTitle: input.generateTitle }),
@@ -5336,6 +5339,9 @@ const layerWsRpc = (
             agentSessionImporter.importRecentAgentThreads(input),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>
             persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
+          [WS_METHODS.subscribeParallelEdits]: (input) => parallelEdits.watch(input, currentSession),
+          [WS_METHODS.setParallelEditIgnored]: (input) => parallelEdits.ignore(input, currentSession),
+          [WS_METHODS.resolveParallelEdit]: (input) => parallelEdits.resolve(input),
           [WS_METHODS.subscribeVcsBranch]: (input) =>
             vcsStatusBroadcaster.streamBranchStatus(input),
           [WS_METHODS.vcsRefreshBranch]: (input) =>
@@ -5947,7 +5953,9 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sshEnvironments = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
     const sql = yield* SqlClient.SqlClient;
+    const parallelEdits = yield* ParallelEdits.ParallelEdits;
     const sharedRpcDependencies = Layer.mergeAll(
+      Layer.succeed(ParallelEdits.ParallelEdits, parallelEdits),
       Layer.succeed(ThreadPrediction.ThreadPrediction, threadPrediction),
       // Handler-context reporters see only request defects, not server-wide defects.
       DefectReporter.layer,
@@ -6097,5 +6105,6 @@ export const layer = Layer.unwrap(
   }),
 ).pipe(
   Layer.provide(NpmRelease.layer),
+  Layer.provide(ParallelEdits.layer),
   Layer.provide(SpotlightExclusion.layer.pipe(Layer.provide(ProcessRunner.layer))),
 );
