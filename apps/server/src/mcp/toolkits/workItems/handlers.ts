@@ -137,10 +137,15 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
   ),
   work_item_verification_status: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const { caller } = yield* readCaller();
+      const context = yield* readCaller();
       const service = yield* WorkItems.WorkItemService;
       const item = yield* service.get(input.id).pipe(Effect.mapError(unavailable));
-      if (caller && caller.projectId !== item.projectId)
+      if (
+        context.caller &&
+        !isBotCaller(context.scope) &&
+        context.caller.projectId !== item.projectId &&
+        !item.sources.some((source) => source.threadId === context.scope.thread?.threadId)
+      )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The task does not belong to this project.",

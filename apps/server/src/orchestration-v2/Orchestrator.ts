@@ -20890,13 +20890,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "queued-message.promote-to-steer" ||
       command.type === "checkpoint.rollback" ||
       command.type === "thread.delete" ||
+      command.type === "thread.archive" ||
+      command.type === "thread.handoff.update" ||
+      command.type === "thread.project.adopt-folder" ||
+      command.type === "thread.merge_back" ||
       command.type === "thread.workspace.move" ||
       command.type === "thread.workspace.bind" ||
       (command.type === "thread.metadata.update" &&
         (command.worktreePath !== undefined || command.branch !== undefined))
     ) {
+      const targetThreadId = commandThreadId(command);
       const thread = yield* projectionStore
-        .getThread(command.threadId)
+        .getThread(targetThreadId)
         .pipe(mapDispatchError(command));
       if (
         thread.verificationRun &&

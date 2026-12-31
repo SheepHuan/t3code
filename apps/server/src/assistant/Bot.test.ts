@@ -21909,6 +21909,8 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         botThreadId,
         botLaunchedThreadsRef,
       });
+      const rollbackCalls: string[] = [];
+      let rejectAttachOnce = false;
       const workItems = Layer.mock(WorkItems.WorkItemService)({
         mutate: (input) =>
           Effect.sync(() => {
@@ -21938,7 +21940,14 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               .slice(0, input.limit ?? 100),
           ),
         attachTodoThread: (input) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            if (rejectAttachOnce) {
+              rejectAttachOnce = false;
+              return yield* new WorkItemError({
+                code: "invalid_state",
+                message: "Cannot start Todo while verification is active.",
+              });
+            }
             const current = store.get(input.id)!;
             const next = {
               ...current,
@@ -21968,6 +21977,25 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               Effect.succeed(
                 id === botThreadId ? botShell : id === codingThreadId ? codingShell : null,
               ),
+            interruptThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("interrupt");
+                return { type: "no_active_run" as const };
+              }),
+            stopDelegatedTasks: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("stopDelegated");
+              }),
+            forceStopThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("forceStop");
+                return { status: "idle" } as never;
+              }),
+            closeThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("archive");
+                return { sequence: 1 };
+              }),
           }),
         ),
         Layer.provide(
@@ -22143,6 +22171,23 @@ describe("Bot delivery blockers and zero-form Todos", () => {
 
       const archived = yield* call({ action: "archive", id: createdItem.id });
       assert.notEqual(archived.result.isError, true, archived.text);
+
+      const racedCreated = yield* call({ action: "create", title: "Raced todo" });
+      const racedItem = (JSON.parse(racedCreated.text) as { item: WorkItem }).item;
+      const watchedBefore = updateSettingsCalls.length;
+      const supervisedBefore = (yield* Ref.get(botLaunchedThreadsRef)).length;
+      rejectAttachOnce = true;
+      const raced = yield* call({
+        action: "start",
+        id: racedItem.id,
+        projectId: codeProjectId,
+        prompt: "Race test",
+      });
+      assert.isTrue(raced.result.isError);
+      assert.deepEqual(rollbackCalls, ["interrupt", "stopDelegated", "forceStop", "archive"]);
+      assert.equal(updateSettingsCalls.length, watchedBefore);
+      assert.equal((yield* Ref.get(botLaunchedThreadsRef)).length, supervisedBefore);
+      yield* call({ action: "archive", id: racedItem.id });
       assert.equal((JSON.parse(archived.text) as { item: WorkItem }).item.archived, true);
       const empty = yield* call({ action: "list" });
       assert.equal((JSON.parse(empty.text) as { items: ReadonlyArray<WorkItem> }).items.length, 0);

@@ -4,12 +4,14 @@ import {
   type EnvironmentId,
   type WorkItem,
   type WorkItemParticipant,
+  type VerificationApprovedSpec,
   type VerificationRepoTarget,
   type VerificationRevokeSpecInput,
   type VerificationInspectProjectResult,
 } from "@t3tools/contracts";
 import {
   verificationDefaults,
+  verificationDraftFromSpec,
   newVerificationCheck,
   buildVerificationSpec,
   type VerificationDraft,
@@ -32,10 +34,14 @@ export function ConfigureVerification({ environmentId, item }: Target) {
   const gt = useGT();
   const inspect = useAtomCommand(rpc.verificationInspectProject);
   const allowed = useAtomValue(rpc.verificationInspectProject.permissionAtom(environmentId));
+  const revoke = useAtomCommand(rpc.verificationRevokeSpec);
+  const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
   const [inspection, setInspection] = useState<VerificationInspectProjectResult>();
   const [pending, setPending] = useState(false);
+  const [revokeError, setRevokeError] = useState("");
   const open = async () => {
     setPending(true);
+    setRevokeError("");
     const response = await inspect({ environmentId, input: { projectId: item.projectId } });
     setPending(false);
     setInspection(
@@ -43,6 +49,33 @@ export function ConfigureVerification({ environmentId, item }: Target) {
         ? response.value
         : { eligible: false, repository: null, reason: String(squashAtomCommandFailure(response)) },
     );
+  };
+  const removeApproved = (specHash: string) =>
+    setInspection((current) =>
+      current
+        ? {
+            ...current,
+            approvedSpecs: (current.approvedSpecs ?? []).filter(
+              (entry) => entry.specHash !== specHash,
+            ),
+          }
+        : current,
+    );
+  const revokeSaved = async (entry: VerificationApprovedSpec) => {
+    setPending(true);
+    setRevokeError("");
+    const result = await revoke({
+      environmentId,
+      input: {
+        projectId: entry.projectId,
+        repoIdentitiesHash: entry.repoIdentitiesHash,
+        digestVersion: entry.digestVersion,
+        specHash: entry.specHash,
+      },
+    });
+    setPending(false);
+    if (result._tag === "Success") removeApproved(entry.specHash);
+    else setRevokeError(String(squashAtomCommandFailure(result)));
   };
   return (
     <div className="space-y-3">
@@ -63,12 +96,78 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           item={item}
           environmentId={environmentId}
           repository={inspection.repository}
+          approvedSpecs={inspection.approvedSpecs ?? []}
+          onRevoked={removeApproved}
         />
-      ) : inspection?.reason ? (
-        <p role="status" data-privacy="message">
-          {inspection.reason}
-        </p>
-      ) : null}
+      ) : (
+        <>
+          {inspection?.reason ? (
+            <p role="status" data-privacy="message">
+              {inspection.reason}
+            </p>
+          ) : null}
+          {revokeError ? (
+            <p role="alert" data-privacy="message" className="break-words text-destructive">
+              {revokeError}
+            </p>
+          ) : null}
+          {(inspection?.approvedSpecs?.length ?? 0) > 0 ? (
+            <ApprovedSpecsList
+              approvedSpecs={inspection!.approvedSpecs!}
+              busy={pending}
+              canRevoke={canRevoke}
+              onRevoke={(entry) => void revokeSaved(entry)}
+            />
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ApprovedSpecsList({
+  approvedSpecs,
+  busy,
+  canRevoke,
+  onSelect,
+  onRevoke,
+}: {
+  approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
+  busy: boolean;
+  canRevoke: boolean;
+  onSelect?: (entry: VerificationApprovedSpec) => void;
+  onRevoke: (entry: VerificationApprovedSpec) => void;
+}) {
+  const gt = useGT();
+  if (!approvedSpecs.length) return null;
+  return (
+    <div className="space-y-2 border-l-2 border-border pl-3">
+      <p className="font-medium">{gt`Approved specifications`}</p>
+      {approvedSpecs.map((entry) => (
+        <div key={entry.specHash} className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <p data-privacy="message" className="truncate font-mono">
+              {entry.spec.checks.map((c) => c.command).join(" && ")}
+            </p>
+            <p className="text-muted-foreground">
+              <code>{entry.specHash.slice(0, 12)}</code> ·{" "}
+              {new Date(entry.approvedAt).toLocaleString()}
+            </p>
+          </div>
+          <div className="flex shrink-0 gap-1">
+            {onSelect ? (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => onSelect(entry)}>
+                {gt`Use`}
+              </Button>
+            ) : null}
+            {canRevoke ? (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => onRevoke(entry)}>
+                {gt`Revoke approval`}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -185,7 +284,13 @@ function VerificationForm({
   environmentId,
   item,
   repository,
-}: Target & { repository: VerificationRepoTarget }) {
+  approvedSpecs,
+  onRevoked,
+}: Target & {
+  repository: VerificationRepoTarget;
+  approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
+  onRevoked: (specHash: string) => void;
+}) {
   const gt = useGT();
   const defaultName = gt`Tests`;
   const [draft, setDraft] = useState(() => verificationDefaults(defaultName));
@@ -206,21 +311,29 @@ function VerificationForm({
   const { checks, budget } = draft;
   const spec = buildVerificationSpec(repository, draft);
   const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
-  const authorize = async () => {
-    if (!spec) return;
+  const revokeEntry = async (entry: VerificationRevokeSpecInput) => {
     setBusy(true);
     setError("");
+    const result = await revoke({ environmentId, input: entry });
+    if (result._tag === "Success") {
+      if (approval?.specHash === entry.specHash) setApproval(undefined);
+      onRevoked(entry.specHash);
+    } else setError(String(squashAtomCommandFailure(result)));
+    setBusy(false);
+  };
+  const authorize = async () => {
+    if (!spec) return;
     if (approval) {
-      const result = await revoke({ environmentId, input: approval });
-      if (result._tag === "Success") setApproval(undefined);
-      else setError(String(squashAtomCommandFailure(result)));
-    } else {
-      const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
-      if (result._tag === "Success") {
-        const { projectId, repoIdentitiesHash, digestVersion, specHash } = result.value;
-        setApproval({ projectId, repoIdentitiesHash, digestVersion, specHash });
-      } else setError(String(squashAtomCommandFailure(result)));
+      await revokeEntry(approval);
+      return;
     }
+    setBusy(true);
+    setError("");
+    const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
+    if (result._tag === "Success") {
+      const { projectId, repoIdentitiesHash, digestVersion, specHash } = result.value;
+      setApproval({ projectId, repoIdentitiesHash, digestVersion, specHash });
+    } else setError(String(squashAtomCommandFailure(result)));
     setBusy(false);
   };
   const launch = async () => {
@@ -248,6 +361,28 @@ function VerificationForm({
   };
   return (
     <div className="space-y-3 text-xs">
+      <ApprovedSpecsList
+        approvedSpecs={approvedSpecs}
+        busy={busy}
+        canRevoke={canRevoke}
+        onSelect={(entry) => {
+          setDraft(verificationDraftFromSpec(entry.spec));
+          setApproval({
+            projectId: entry.projectId,
+            repoIdentitiesHash: entry.repoIdentitiesHash,
+            digestVersion: entry.digestVersion,
+            specHash: entry.specHash,
+          });
+        }}
+        onRevoke={(entry) =>
+          void revokeEntry({
+            projectId: entry.projectId,
+            repoIdentitiesHash: entry.repoIdentitiesHash,
+            digestVersion: entry.digestVersion,
+            specHash: entry.specHash,
+          })
+        }
+      />
       <fieldset disabled={busy || !!approval || !canApprove} className="min-w-0 space-y-3">
         {checks.map((check) => (
           <CheckEditor

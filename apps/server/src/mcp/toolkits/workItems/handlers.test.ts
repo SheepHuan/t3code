@@ -311,6 +311,13 @@ it.effect("lets the Bot read tasks across projects while a coding thread stays c
         { ...baseScope, botThreadId: null },
       );
       expect(denied.isError).toBe(true);
+      const botVerification = yield* call(
+        "work_item_verification_status",
+        { id: "verified" },
+        botScope,
+      );
+      expect(botVerification.isError).not.toBe(true);
+      expect(JSON.stringify(botVerification.content)).toContain("environment_blocked");
       const external = yield* call(
         "work_item_verification_status",
         { id: "verified" },

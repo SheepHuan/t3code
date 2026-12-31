@@ -1,4 +1,10 @@
-import { type VerificationApproveSpecInput, VerificationError } from "@t3tools/contracts";
+import {
+  type ProjectId,
+  VerificationApprovedSpec,
+  type VerificationApproveSpecInput,
+  VerificationError,
+  VerificationSpec,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,6 +13,24 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { computeRepoIdentitiesHash, computeSpecHash, normalizeVerificationSpec } from "./hash.ts";
 
 export const isVerificationError = Schema.is(VerificationError);
+const ApprovedRow = Schema.Struct({
+  projectId: VerificationApprovedSpec.fields.projectId,
+  repoIdentitiesHash: VerificationApprovedSpec.fields.repoIdentitiesHash,
+  digestVersion: VerificationApprovedSpec.fields.digestVersion,
+  specHash: VerificationApprovedSpec.fields.specHash,
+  spec: Schema.fromJsonString(VerificationSpec),
+  approvedAt: VerificationApprovedSpec.fields.approvedAt,
+}).pipe(
+  Schema.encodeKeys({
+    projectId: "project_id",
+    repoIdentitiesHash: "repo_identities_hash",
+    digestVersion: "digest_version",
+    specHash: "spec_hash",
+    spec: "spec_json",
+    approvedAt: "approved_at",
+  }),
+);
+const decodeApprovedRow = Schema.decodeUnknownEffect(ApprovedRow);
 export const approvalIdentity = Effect.fn("VerificationCommandApprovals.identity")(
   ({ projectId, spec }: VerificationApproveSpecInput) =>
     Effect.try({
@@ -44,6 +68,9 @@ export class VerificationCommandApprovals extends Context.Service<
     readonly isApproved: (
       input: VerificationApproveSpecInput,
     ) => Effect.Effect<boolean, VerificationError>;
+    readonly listApprovedForProject: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<VerificationApprovedSpec>, VerificationError>;
   }
 >()("t3/verification/VerificationCommandApprovals") {}
 
@@ -60,6 +87,19 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(approvalFailure));
       return rows.length > 0;
     }),
+    listApprovedForProject: Effect.fn("VerificationCommandApprovals.listApprovedForProject")(
+      function* (projectId) {
+        const rows = yield* sql`
+          SELECT project_id, repo_identities_hash, digest_version, spec_hash, spec_json, approved_at
+          FROM verification_command_approvals
+          WHERE project_id = ${projectId} AND revoked_at IS NULL
+          ORDER BY approved_at DESC
+          LIMIT 20
+        `;
+        return yield* Effect.forEach(rows, (row) => decodeApprovedRow(row));
+      },
+      Effect.mapError(approvalFailure),
+    ),
   });
 });
 export const layer = Layer.effect(VerificationCommandApprovals, make);

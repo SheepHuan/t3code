@@ -6,6 +6,8 @@ import {
   requirementTrackerLabel,
   shortCommitSha,
   verificationBadge,
+  workItemBlockedByVerification,
+  workItemVerificationActive,
 } from "@t3tools/client-runtime/work-item";
 import {
   parseBranchIssueUrl,
@@ -229,18 +231,11 @@ function TodoComposer({
   );
 }
 
-function hasActiveVerification(item: WorkItemSummary) {
-  const status = item.verification?.status;
-  return (
-    status !== undefined && status !== "passed" && status !== "failed" && status !== "cancelled"
-  );
-}
-
 function canFinish(p: Props, item: WorkItemSummary) {
   return (
     p.canComplete &&
     item.executionCount === 0 &&
-    !hasActiveVerification(item) &&
+    !workItemVerificationActive(item) &&
     item.status !== "in_review" &&
     !item.archived &&
     item.status !== "done" &&
@@ -392,7 +387,8 @@ function TaskRow({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const verifying = hasActiveVerification(item);
+  const verifying = workItemVerificationActive(item);
+  const blockedByVerification = workItemBlockedByVerification(item);
   const vBadge = item.verification ? verificationBadge(item.verification) : null;
 
   const description =
@@ -533,11 +529,7 @@ function TaskRow({
             <Button
               size="xs"
               variant="ghost"
-              disabled={
-                p.busyId !== null ||
-                verifying ||
-                (item.status === "in_review" && item.verification?.status === "passed")
-              }
+              disabled={p.busyId !== null || blockedByVerification}
               title={hand}
               aria-label={hand}
               onClick={() => p.onHandOff(item)}

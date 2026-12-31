@@ -103,11 +103,14 @@ function RunDetails({
   const attempts = useEnvironmentQuery(run ? rpc.verificationAttempts(target) : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [revoked, setRevoked] = useState(false);
   const pause = useAtomCommand(rpc.verificationPause);
   const resume = useAtomCommand(rpc.verificationResume);
   const stop = useAtomCommand(rpc.verificationCancel);
   const reverify = useAtomCommand(rpc.verificationReverify);
+  const revoke = useAtomCommand(rpc.verificationRevokeSpec);
   const allowed = useAtomValue(rpc.verificationPermissions(environmentId));
+  const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
   const perform = async (request: ReturnType<typeof pause>) => {
     setBusy(true);
     const response = await request;
@@ -183,7 +186,31 @@ function RunDetails({
             }
           >{gt`Open execution chat`}</Button>
         ) : null}
+        {run && canRevoke && !revoked ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              const response = await revoke({
+                environmentId,
+                input: {
+                  projectId: run.projectId,
+                  repoIdentitiesHash: run.repoIdentitiesHash,
+                  digestVersion: run.digestVersion,
+                  specHash: run.specHash,
+                },
+              });
+              setBusy(false);
+              if (response._tag === "Success") setRevoked(true);
+              else setError(String(squashAtomCommandFailure(response)));
+            }}
+          >{gt`Revoke approval`}</Button>
+        ) : null}
       </div>
+      {revoked ? <p className="text-muted-foreground">{gt`Command approval revoked.`}</p> : null}
       {attempts.data?.attempts.map((attempt) => (
         <div key={attempt.id} className="space-y-1 border-l-2 border-border pl-3">
           <p className="font-medium">

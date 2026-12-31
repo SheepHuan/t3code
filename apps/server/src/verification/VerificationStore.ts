@@ -158,6 +158,7 @@ export class VerificationStore extends Context.Service<
     readonly getRunByRequestKey: (key: string) => Query<StoredRun | undefined>;
     readonly getActiveRunForWorkItem: (id: WorkItemId) => Query<StoredRun | undefined>;
     readonly getLatestRunForWorkItem: (id: WorkItemId) => Query<StoredRun | undefined>;
+    readonly listTerminalRunsForWorkItem: (id: WorkItemId) => Query<ReadonlyArray<StoredRun>>;
     readonly getLatestSummariesByWorkItemIds: (
       ids: ReadonlyArray<WorkItemId>,
     ) => Query<ReadonlyMap<WorkItemId, WorkItemVerificationSummary>>;
@@ -226,6 +227,14 @@ const make = Effect.gen(function* () {
         yield* sql`SELECT * FROM verification_runs WHERE work_item_id = ${id} ORDER BY updated_at DESC, rowid DESC LIMIT 1`;
       return row && (yield* decodeRun(row));
     }, Effect.mapError(failed)),
+    listTerminalRunsForWorkItem: Effect.fn("VerificationStore.listTerminalRunsForWorkItem")(
+      function* (id) {
+        const rows =
+          yield* sql`SELECT * FROM verification_runs WHERE work_item_id = ${id} AND status IN ('passed','failed','cancelled') ORDER BY updated_at DESC, rowid DESC`;
+        return yield* Effect.forEach(rows, (row) => decodeRun(row));
+      },
+      Effect.mapError(failed),
+    ),
     getLatestSummariesByWorkItemIds: Effect.fn("VerificationStore.getLatestSummariesByWorkItemIds")(
       function* (ids) {
         const summaries = new Map<WorkItemId, WorkItemVerificationSummary>();

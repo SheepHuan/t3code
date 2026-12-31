@@ -602,7 +602,7 @@ export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: bo
   return capabilities?.verifiedRuns === true;
 }
 
-export const verificationStatus = {
+const verificationStatus = {
   queued: msg("Queued"),
   preparing: msg("Preparing worktree"),
   agent_running: msg("Agent running"),
@@ -661,6 +661,23 @@ export function verificationBadge(summary: WorkItemVerificationSummary) {
 function verificationActive(status: VerificationRunStatus | undefined) {
   return (
     status !== undefined && status !== "passed" && status !== "failed" && status !== "cancelled"
+  );
+}
+
+export function workItemVerificationActive(item: {
+  readonly verification?: WorkItemVerificationSummary | undefined;
+}) {
+  return verificationActive(item.verification?.status);
+}
+
+export function workItemBlockedByVerification(item: {
+  readonly status: WorkItem["status"];
+  readonly verification?: WorkItemVerificationSummary | undefined;
+}) {
+  return (
+    verificationActive(item.verification?.status) ||
+    (item.status === "in_review" &&
+      (item.verification?.status === "passed" || item.verification?.mode === "verify_only"))
   );
 }
 
@@ -761,6 +778,24 @@ export function verificationDefaults(name: string) {
     protectBaselineTests: true,
     requireChanges: true,
     budget: { ...DEFAULT_VERIFICATION_BUDGET } as VerificationBudget,
+  };
+}
+
+export function verificationDraftFromSpec(spec: VerificationSpec): VerificationDraft {
+  return {
+    checks: spec.checks.map((check) => ({
+      id: check.id,
+      name: check.name,
+      command: check.command,
+      cwd: check.cwd ?? "",
+      timeoutSeconds: check.timeoutSeconds,
+      mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
+      mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
+    })),
+    protectedPaths: spec.protectedPaths.map((entry) => entry.pattern).join("\n"),
+    protectBaselineTests: spec.protectBaselineTests,
+    requireChanges: spec.requireChanges,
+    budget: { ...spec.budget },
   };
 }
 export type VerificationDraft = ReturnType<typeof verificationDefaults>;

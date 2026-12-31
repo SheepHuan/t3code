@@ -31,6 +31,9 @@ type Cleanup = {
   target_path: string | null;
   ref_name: string | null;
 };
+export type VerificationResourceCleanupEntry =
+  | { readonly kind: "git_ref"; readonly targetPath: string; readonly refName: string }
+  | { readonly kind: "log_dir"; readonly targetPath?: string };
 export class VerificationWorkspaceMaterializer extends Context.Service<
   VerificationWorkspaceMaterializer,
   {
@@ -47,6 +50,10 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
       repoDirsByKey: RepoDirs,
       check: Pick<VerificationCheckSpec, "repoKey" | "cwd">,
     ) => Effect.Effect<string, VerificationError>;
+    readonly registerRunCleanups: (
+      runId: VerificationRunId,
+      entries: ReadonlyArray<VerificationResourceCleanupEntry>,
+    ) => Effect.Effect<void, VerificationError>;
     readonly reclaimPendingCleanups: (
       runId?: VerificationRunId,
     ) => Effect.Effect<void, VerificationError>;
@@ -132,12 +139,16 @@ const make = Effect.gen(function* () {
           .deleteVerificationRefs({ cwd: target, refs: [row.ref_name] })
           .pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
     } else {
-      const managed = row.kind === "temp_check_dir" ? parent : row.kind === "log_dir" ? logs : null;
-      if (
-        !managed ||
-        path.dirname(path.resolve(target)) !== managed ||
-        path.resolve(target) !== target
-      )
+      const managedBase =
+        row.kind === "temp_check_dir" ? parent : row.kind === "log_dir" ? logs : null;
+      if (!managedBase) return yield* invalid;
+      const resolvedTarget = path.resolve(target);
+      const managedResolved = path.resolve(managedBase);
+      const managedReal = yield* fs
+        .realPath(managedBase)
+        .pipe(Effect.orElseSucceed(() => managedResolved));
+      const parentDir = path.dirname(resolvedTarget);
+      if (resolvedTarget !== target || (parentDir !== managedResolved && parentDir !== managedReal))
         return yield* invalid;
       if (row.kind === "temp_check_dir" && row.ref_name && (yield* fs.exists(row.ref_name))) {
         const registered = yield* git(row.ref_name, ["worktree", "list", "--porcelain", "-z"]);
@@ -151,6 +162,37 @@ const make = Effect.gen(function* () {
       Effect.mapError(persistence),
     );
   }, Effect.mapError(failure));
+
+  const registerRunCleanups: VerificationWorkspaceMaterializer["Service"]["registerRunCleanups"] =
+    Effect.fn("VerificationWorkspaceMaterializer.registerRunCleanups")(function* (runId, entries) {
+      if (!entries.length) return;
+      const baseReal = yield* fs
+        .realPath(config.baseDir)
+        .pipe(Effect.orElseSucceed(() => path.resolve(config.baseDir)));
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const entry of entries) {
+        const targetPath =
+          entry.kind === "log_dir"
+            ? (entry.targetPath ?? path.join(baseReal, "verification-logs", runId))
+            : entry.targetPath;
+        const refName = entry.kind === "git_ref" ? entry.refName : null;
+        if (
+          entry.kind === "git_ref" &&
+          !entry.refName.startsWith("refs/t3/verification/" + runId + "/")
+        )
+          continue;
+        const existing = yield* (
+          refName !== null
+            ? sql`SELECT 1 FROM verification_resource_cleanups WHERE run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name = ${refName} LIMIT 1`
+            : sql`SELECT 1 FROM verification_resource_cleanups WHERE run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name IS NULL LIMIT 1`
+        ).pipe(Effect.mapError(persistence));
+        if (existing.length > 0) continue;
+        const id = yield* random.uuidV4();
+        yield* sql`INSERT INTO verification_resource_cleanups (id,run_id,kind,target_path,ref_name,created_at) VALUES (${id},${runId},${entry.kind},${targetPath},${refName},${now})`.pipe(
+          Effect.mapError(persistence),
+        );
+      }
+    });
 
   const reclaimPendingCleanups = Effect.fn(
     "VerificationWorkspaceMaterializer.reclaimPendingCleanups",
@@ -241,6 +283,7 @@ const make = Effect.gen(function* () {
   return VerificationWorkspaceMaterializer.of({
     prepareCheckWorkspace,
     resolveCheckCwd,
+    registerRunCleanups,
     reclaimPendingCleanups,
   });
 });

@@ -1579,6 +1579,7 @@ const make = Effect.gen(function* () {
     const blocked = verificationBlock(item, "review");
     if (blocked) return yield* blocked;
     const run = yield* verificationStore.getRun(evidence.runId);
+    const latest = yield* verificationStore.getLatestRunForWorkItem(item.id);
     if (
       !run ||
       run.status !== "passed" ||
@@ -1589,6 +1590,14 @@ const make = Effect.gen(function* () {
       run.verifiedBundleSha !== evidence.manifest.candidateBundleSha
     )
       return yield* verificationConflict();
+    if (latest && latest.id !== evidence.runId) {
+      if (!run.staleReason)
+        yield* markVerificationWorkspaceDrifted({ workItemId: item.id, runId: run.id });
+      return yield* new WorkItemError({
+        code: "invalid_state",
+        message: "Verification is outdated. Run verification only before accepting.",
+      });
+    }
     const unchanged =
       !run.staleReason &&
       run.hostBindings &&

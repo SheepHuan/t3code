@@ -13,7 +13,7 @@ import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
-import { verificationGit } from "./git.ts";
+import { hasVerificationGitlink, verificationGit } from "./git.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 
 import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
@@ -125,10 +125,27 @@ it.live(
           .split("\n"),
       ).toEqual([baseline.repoSnapshots[0]!.checkpointRef, snapshot.checkpointRef]);
       yield* verificationGit(cwd, ["init", "embedded"]);
+      const embeddedDir = path.join(cwd, "embedded");
+      yield* fs.writeFileString(path.join(embeddedDir, "inner.txt"), "nested");
+      yield* verificationGit(embeddedDir, ["add", "."]);
+      yield* verificationGit(embeddedDir, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "nested",
+      ]);
       const rejected = yield* Effect.flip(
         checkpoints.captureVerificationManifest({ ...capture, sequence: 3 }),
       );
       expect(rejected.reasonCode).toBe("candidate_incomplete");
+      expect(yield* hasVerificationGitlink(cwd, ["ls-files", "--stage", "-z"])).toBe(false);
+      yield* verificationGit(cwd, ["add", "embedded"]);
+      expect(yield* hasVerificationGitlink(cwd, ["ls-files", "--stage", "-z"])).toBe(true);
+      yield* verificationGit(cwd, ["rm", "--cached", "-f", "embedded"]);
+      yield* fs.remove(embeddedDir, { recursive: true, force: true });
       expect(yield* checkpoints.verifyVerificationManifest({ repositories: [], manifest })).toEqual(
         { unchanged: false, driftedRepoKeys: ["repo"] },
       );

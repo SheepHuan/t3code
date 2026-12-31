@@ -58,7 +58,12 @@ export default Effect.gen(function* () {
   `;
   yield* sql`
     CREATE INDEX idx_verification_runs_active_status ON verification_runs (status)
-    WHERE status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','stopping')
+    WHERE status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+  `;
+  yield* sql`
+    CREATE INDEX idx_verification_runs_active_thread ON verification_runs (executor_thread_id)
+    WHERE executor_thread_id IS NOT NULL
+      AND status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
   `;
   yield* sql`
     CREATE UNIQUE INDEX uq_verification_runs_active_per_work_item ON verification_runs (work_item_id)

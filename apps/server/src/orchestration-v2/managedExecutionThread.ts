@@ -19,15 +19,16 @@ export const VerificationDispatchRun = Context.Reference<VerificationRunId | und
 export const makeVerificationGuard = Effect.gen(function* () {
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   return Effect.fn("VerificationGuard.isActive")(function* (
-    thread: Pick<Origin, "verificationRun">,
+    thread: Pick<OrchestrationV2ThreadShell, "id" | "verificationRun">,
   ) {
     if (!thread.verificationRun) return false;
     if (Option.isNone(sql)) return true;
     const rows = yield* sql.value<{
-      status: string;
-    }>`SELECT status FROM verification_runs WHERE id = ${thread.verificationRun.runId}`.pipe(
-      Effect.orElseSucceed(() => []),
-    );
-    return !["passed", "failed", "cancelled"].includes(rows[0]?.status ?? "");
+      readonly found: number;
+    }>`SELECT 1 AS found FROM verification_runs
+      WHERE (id = ${thread.verificationRun.runId} OR executor_thread_id = ${thread.id})
+        AND status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')
+      LIMIT 1`.pipe(Effect.orElseSucceed(() => []));
+    return rows.length > 0;
   });
 });

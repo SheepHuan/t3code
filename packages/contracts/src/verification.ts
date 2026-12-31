@@ -197,7 +197,7 @@ export const VerificationAttempt = Schema.Struct({
   passed: Schema.NullOr(Schema.Boolean),
   reasonCode: Schema.NullOr(VerificationReasonCode),
   decision: Schema.NullOr(VerificationDecision),
-  decisionMessage: Schema.NullOr(Schema.String),
+  decisionMessage: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1000))),
   startedAt: IsoDateTime,
   finishedAt: Schema.NullOr(IsoDateTime),
 });
@@ -232,7 +232,7 @@ export const VerificationRun = Schema.Struct({
   executorRunId: Schema.NullOr(RunId),
   baselineBundleSha: Schema.NullOr(Digest),
   consecutiveCodeFailures: NonNegativeInt,
-  pauseMessage: Schema.NullOr(Schema.String),
+  pauseMessage: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1000))),
   deadlineAt: IsoDateTime,
   stopRequestedAt: Schema.NullOr(IsoDateTime),
   startedAt: IsoDateTime,
@@ -316,12 +316,19 @@ export const VerificationRunActionInput = Schema.Struct({
 export type VerificationRunActionInput = typeof VerificationRunActionInput.Type;
 export const VerificationRunActionResult = VerificationStartResult;
 export type VerificationRunActionResult = typeof VerificationRunActionResult.Type;
+export const VerificationApprovedSpec = Schema.Struct({
+  ...SpecIdentity,
+  spec: VerificationSpec,
+  approvedAt: IsoDateTime,
+});
+export type VerificationApprovedSpec = typeof VerificationApprovedSpec.Type;
 export const VerificationInspectProjectInput = Schema.Struct({ projectId: ProjectId });
 export type VerificationInspectProjectInput = typeof VerificationInspectProjectInput.Type;
 export const VerificationInspectProjectResult = Schema.Struct({
   eligible: Schema.Boolean,
   reason: Schema.NullOr(Schema.String),
   repository: Schema.NullOr(VerificationRepoTarget),
+  approvedSpecs: Schema.optionalKey(Schema.Array(VerificationApprovedSpec)),
 });
 export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;
 export const VerificationGetRunInput = Schema.Struct({ runId: VerificationRunId });

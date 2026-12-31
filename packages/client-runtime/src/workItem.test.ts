@@ -13,8 +13,11 @@ import { expect, it } from "vite-plus/test";
 import {
   buildVerificationSpec,
   verificationDefaults,
+  verificationDraftFromSpec,
   verificationProgress,
   verificationReview,
+  workItemBlockedByVerification,
+  workItemVerificationActive,
   buildWorkItemContinuePrompt,
   canManageMeituanRelease,
   defaultMeituanDevEndDate,
@@ -360,6 +363,54 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
       canAccept: false,
       reverifyParent: undefined,
     });
+  expect(workItemVerificationActive({ verification: { ...verification, status: "paused" } })).toBe(
+    true,
+  );
+  expect(workItemVerificationActive({ verification: { ...verification, status: "passed" } })).toBe(
+    false,
+  );
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification: { ...retry, status: "cancelled" },
+    }),
+  ).toBe(true);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification: { ...retry, status: "failed" },
+    }),
+  ).toBe(true);
+  expect(
+    workItemBlockedByVerification({
+      status: "todo",
+      verification: { ...verification, status: "failed" },
+    }),
+  ).toBe(false);
+  const spec = buildVerificationSpec(
+    { repoKey: ".", repoIdentity: { kind: "local", canonicalId: "/repo/.git" } },
+    {
+      ...verificationDefaults("Tests"),
+      checks: [
+        {
+          id: "check-1",
+          name: "Tests",
+          command: "npm test",
+          cwd: "pkg",
+          timeoutSeconds: 60,
+          mustContain: "PASS",
+          mustNotContain: "SKIP",
+        },
+      ],
+    },
+  );
+  expect(spec).not.toBeNull();
+  expect(
+    buildVerificationSpec(
+      { repoKey: ".", repoIdentity: { kind: "local", canonicalId: "/repo/.git" } },
+      verificationDraftFromSpec(spec!),
+    ),
+  ).toEqual(spec);
 });
 
 it("submits only selected successful results for the current specification", () => {

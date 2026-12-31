@@ -53,8 +53,12 @@ it.effect("approves only the normalized command and repository mapping until rev
     expect(yield* approved()).toBe(true);
     yield* writes.revoke(identity);
     expect(yield* approved()).toBe(false);
+    expect(yield* reads.listApprovedForProject(projectId)).toEqual([]);
     yield* writes.approve({ projectId, spec });
     expect(yield* approved()).toBe(true);
+    expect((yield* reads.listApprovedForProject(projectId)).map((row) => row.specHash)).toEqual([
+      identity.specHash,
+    ]);
   }).pipe(
     Effect.provide(
       Layer.merge(Reads.layer, Writes.layer).pipe(

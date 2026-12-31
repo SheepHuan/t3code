@@ -7,8 +7,9 @@ import {
 } from "@t3tools/contracts";
 import { canonicalRepositoryCloneKey } from "@t3tools/shared/git";
 import type * as VcsProcess from "../vcs/VcsProcess.ts";
-import { verificationGit } from "../verification/git.ts";
+import { hasVerificationGitlink, verificationGit } from "../verification/git.ts";
 import { computeRepoKeyHash, computeCandidateBundleSha } from "../verification/hash.ts";
+import { residualNestedRepositories } from "../workspace/residualDirectories.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { withWorkspaceLeases } from "../workspace/workspaceLease.ts";
 import {
@@ -1901,6 +1902,16 @@ export const layer: Layer.Layer<
         );
       const result = snapshot[0];
       if (!result || result.captureIncomplete) return yield* incomplete();
+      const nested = yield* residualNestedRepositories(cwd).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(unavailable),
+      );
+      if (
+        nested.length > 0 ||
+        (yield* hasVerificationGitlink(cwd, ["ls-tree", "-r", "-z", result.tree]))
+      )
+        return yield* incomplete();
       if (
         !(yield* identityMatches(repo)) ||
         (yield* verificationGit(cwd, ["rev-parse", "--verify", "HEAD"])).trim() !== head

@@ -8,11 +8,11 @@ import {
   type VerificationCheckResult,
 } from "@t3tools/contracts";
 import {
+  verificationBadge,
   verificationProgress,
   verificationActions,
   verificationActionLabels,
   verificationReason,
-  verificationStatus,
   verificationCheckStatus,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -25,6 +25,20 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
+
+const BADGE_SURFACE = {
+  success: "bg-adaptive-emerald-500-a12-a16",
+  warning: "bg-warning",
+  error: "bg-danger",
+  info: "bg-subtle",
+} as const;
+
+const BADGE_TEXT = {
+  success: "text-adaptive-emerald-700-300",
+  warning: "text-warning-foreground",
+  error: "text-danger-foreground",
+  info: "text-foreground-muted",
+} as const;
 
 export function VerifiedRun({
   environmentId,
@@ -58,16 +72,34 @@ export function VerifiedRun({
     if (response._tag === "Failure") live.refresh();
   };
   const { status, attemptCount, threadId, reason, stale } = verificationProgress(summary, run);
+  const badge = verificationBadge({ ...summary, status, stale: Boolean(stale) });
   return (
-    <View className="gap-2">
-      <Text className="font-t3-semibold">
-        {m(verificationStatus[status])} · {attemptCount} / {summary.maxAttempts}
-      </Text>
-      {reason ? <Text>{m(verificationReason[reason])}</Text> : null}
-      {run?.pauseMessage ? <Text>{run.pauseMessage}</Text> : null}
-      {stale ? <Text className="text-destructive">{m(verificationReason[stale])}</Text> : null}
+    <View className="gap-3">
+      <View className="flex-row flex-wrap items-center gap-2">
+        <View className={`rounded-md px-2 py-0.5 ${BADGE_SURFACE[badge.variant]}`}>
+          <Text className={`text-xs font-t3-semibold ${BADGE_TEXT[badge.variant]}`}>
+            {m(badge.label)}
+          </Text>
+        </View>
+        <Text className="text-sm font-t3-medium text-foreground tabular-nums">
+          {attemptCount} / {summary.maxAttempts}
+        </Text>
+        {reason ? (
+          <Text className="text-xs text-foreground-muted">{m(verificationReason[reason])}</Text>
+        ) : null}
+      </View>
+      {run?.pauseMessage ? (
+        <Text className="text-xs text-foreground-muted">{run.pauseMessage}</Text>
+      ) : null}
+      {stale ? (
+        <Text className="text-xs font-t3-medium text-danger-foreground">
+          {m(verificationReason[stale])}
+        </Text>
+      ) : null}
       {error || live.error || attempts.error ? (
-        <Text className="text-destructive">{error || live.error || attempts.error}</Text>
+        <Text className="text-xs font-t3-medium text-danger-foreground">
+          {error || live.error || attempts.error}
+        </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-3">
         {run
@@ -102,16 +134,27 @@ export function VerifiedRun({
         ) : null}
       </View>
       {attempts.data?.attempts.map((attempt) => (
-        <View key={attempt.id} className="gap-1">
-          <Text className="font-t3-semibold">
-            {gt`Attempt ${{ number: attempt.sequence }}`}{" "}
-            {attempt.reasonCode ? m(verificationReason[attempt.reasonCode]) : null}
+        <View key={attempt.id} className="gap-2 border-l-2 border-border-subtle pl-3">
+          <Text className="text-sm font-t3-semibold text-foreground">
+            {gt`Attempt ${{ number: attempt.sequence }}`}
+            {attempt.reasonCode ? ` · ${m(verificationReason[attempt.reasonCode])}` : ""}
           </Text>
           {attempt.checks.map((check) => (
-            <View key={check.checkId}>
-              <Text>
+            <View key={check.checkId} className="gap-2">
+              <Text className="text-xs text-foreground-muted">
                 {run?.frozenSpec.checks.find((c) => c.id === check.checkId)?.name ?? check.checkId}{" "}
-                · {m(verificationCheckStatus(check))}
+                ·{" "}
+                <Text
+                  className={
+                    check.passed
+                      ? "text-xs font-t3-medium text-adaptive-emerald-700-300"
+                      : check.skipped
+                        ? "text-xs text-foreground-muted"
+                        : "text-xs font-t3-medium text-danger-foreground"
+                  }
+                >
+                  {m(verificationCheckStatus(check))}
+                </Text>
               </Text>
               {!check.skipped ? (
                 <LogTail environmentId={environmentId} attemptId={attempt.id} check={check} />
@@ -119,7 +162,7 @@ export function VerifiedRun({
             </View>
           ))}
           {attempt.violatedPaths.length ? (
-            <Text selectable className="text-destructive">
+            <Text selectable className="text-xs font-t3-medium text-danger-foreground">
               {gt`Protected paths changed`} ·{" "}
               {attempt.violatedPaths.map((entry) => entry.path).join(", ")}
             </Text>
@@ -150,12 +193,16 @@ function LogTail({
       : null,
   );
   return (
-    <View className="gap-1">
-      <Button label={open ? gt`Hide log` : gt`Show log tail`} onPress={() => setOpen(!open)} />
+    <View className="gap-2">
+      <View className="self-start">
+        <Button label={open ? gt`Hide log` : gt`Show log tail`} onPress={() => setOpen(!open)} />
+      </View>
       {open ? (
-        <Text selectable className="text-xs">
-          {check.logTail || log.data?.text || log.error}
-        </Text>
+        <View className="rounded-xl bg-subtle p-3">
+          <Text selectable className="font-mono text-xs text-foreground">
+            {check.logTail || log.data?.text || log.error}
+          </Text>
+        </View>
       ) : null}
     </View>
   );
