@@ -29,8 +29,22 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  closeGenerationStep,
+  commitGenerationStep,
+  createStepGenerationTracker,
+  extendGenerationStep,
+  readLiveTurnGenerationMetrics,
+  readTurnGenerationMetrics,
+  recordGenerationOutput,
+  reopenGenerationBurst,
+  resetGenerationStep,
+  tokenCount,
+  type StepGenerationTracker,
+} from "@t3tools/provider-core/server/usage";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -203,6 +217,15 @@ type RuntimeInput =
 
 type SentMessage = "prompt" | ProviderAdapter.ProviderAdapterTurnMessage["messageId"];
 
+interface CopilotStepUsage {
+  readonly inputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningOutputTokens: number;
+  readonly maxTokens: number | undefined;
+  readonly updatedAt: DateTime.Utc;
+}
+
 interface ActiveTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   /** The id Copilot echoes on this turn's prompt, or the event that woke the agent. */
@@ -230,6 +253,8 @@ interface ActiveTurn {
         readonly reasoningTokens: number;
       }
     | undefined;
+  lastStepUsage: CopilotStepUsage | undefined;
+  readonly generation: StepGenerationTracker;
   todoRevision: number;
   todoPlanId: Extract<OrchestrationV2TurnItem, { readonly type: "todo_list" }>["planId"] | null;
   compaction: { readonly id: string; readonly startedAt: DateTime.Utc } | undefined;
@@ -628,6 +653,81 @@ export interface CopilotAdapterOptions {
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
 }
 
+const positiveInteger = (value: number | undefined): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.trunc(value) : undefined;
+
+const isProvisionalFusion = (event: CopilotEvent): boolean =>
+  event.ephemeral === true &&
+  "fusion" in event.data &&
+  event.data.fusion !== undefined &&
+  event.data.fusion.commitId == null &&
+  !event.type.startsWith("tool.");
+
+function copilotSdkGenerationDurationMs(
+  data: CopilotEventOf<"assistant.usage">["data"],
+): number | undefined {
+  const { duration, outputTtftMs } = data;
+  if (
+    typeof duration !== "number" ||
+    !Number.isFinite(duration) ||
+    typeof outputTtftMs !== "number" ||
+    !Number.isFinite(outputTtftMs) ||
+    outputTtftMs < 0
+  ) {
+    return undefined;
+  }
+  const activeMs = Math.round(duration - outputTtftMs);
+  return activeMs > 0 ? activeMs : undefined;
+}
+
+function liveTokenUsage(
+  state: ThreadState,
+  turn: ActiveTurn,
+  models: ReadonlyArray<CopilotModel>,
+): OrchestrationV2ProviderTurn["tokenUsage"] {
+  if (turn.compacting) return state.context;
+  const liveGeneration = readLiveTurnGenerationMetrics(turn.generation);
+  const turnOutputTokens = turn.usage?.outputTokens ?? 0;
+  if (turnOutputTokens === 0 && liveGeneration === undefined) return state.context;
+  const step = turn.lastStepUsage;
+  const stepFields =
+    step === undefined
+      ? {}
+      : {
+          inputTokens: step.inputTokens,
+          cachedInputTokens: Math.min(step.inputTokens, step.cachedInputTokens),
+          outputTokens: step.outputTokens,
+          reasoningOutputTokens: Math.min(step.outputTokens, step.reasoningOutputTokens),
+        };
+  const stepUpdatedAt = step === undefined ? undefined : DateTime.formatIso(step.updatedAt);
+  if (state.context !== undefined) {
+    const updatedAt =
+      stepUpdatedAt !== undefined &&
+      Date.parse(stepUpdatedAt) >= Date.parse(state.context.updatedAt)
+        ? stepUpdatedAt
+        : state.context.updatedAt;
+    return {
+      ...state.context,
+      ...stepFields,
+      ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
+      ...(liveGeneration === undefined ? {} : liveGeneration),
+      updatedAt,
+    };
+  }
+  if (step === undefined || stepUpdatedAt === undefined) return undefined;
+  return {
+    usedTokens: step.inputTokens + step.outputTokens,
+    maxTokens:
+      step.maxTokens ??
+      positiveInteger(copilotContextWindow(turn.input.modelSelection, models)) ??
+      null,
+    ...stepFields,
+    ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
+    ...(liveGeneration === undefined ? {} : liveGeneration),
+    updatedAt: stepUpdatedAt,
+  };
+}
+
 /**
  * Copilot signs in, and bills, with any `GH_TOKEN` it is given. The login chosen for a repository
  * must not replace the account Copilot itself uses, so only an instance with its own token gets it.
@@ -767,6 +867,14 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         const now = yield* DateTime.now;
         const { usage } = turn;
         const settled = status !== "running";
+        const tokenUsage = liveTokenUsage(state, turn, options.getModels?.() ?? []);
+        const generation = settled ? readTurnGenerationMetrics(turn.generation) : undefined;
+        const cachedInputTokens =
+          usage === undefined ? 0 : Math.min(usage.inputTokens, usage.cacheReadTokens);
+        const cacheCreationTokens =
+          usage === undefined
+            ? 0
+            : Math.min(Math.max(0, usage.inputTokens - cachedInputTokens), usage.cacheWriteTokens);
         yield* emit({
           type: "provider_turn.updated",
           driver: COPILOT_PROVIDER,
@@ -781,7 +889,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             status,
             startedAt: turn.startedAt,
             completedAt: settled ? now : null,
-            ...(state.context === undefined ? {} : { tokenUsage: state.context }),
+            ...(tokenUsage === undefined ? {} : { tokenUsage }),
             ...(!settled || usage === undefined
               ? {}
               : {
@@ -791,12 +899,13 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                       status === "completed" ? ("complete" as const) : ("partial" as const),
                     // Copilot's inputTokens already include cache reads and writes.
                     inputTokens: usage.inputTokens,
-                    cachedInputTokens: usage.cacheReadTokens,
-                    cacheCreationTokens: usage.cacheWriteTokens,
+                    cachedInputTokens,
+                    cacheCreationTokens,
                     outputTokens: usage.outputTokens,
-                    reasoningTokens: usage.reasoningTokens,
+                    reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
                     hasSubagents: turn.hasSubagents,
                     ...(turn.models.size === 0 ? {} : { models: [...turn.models] }),
+                    ...(generation === undefined ? {} : generation),
                   },
                 }),
           },
@@ -1192,13 +1301,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       /** Output every agent produces the same way, the root one and its subagents. */
       const handleOutput = Effect.fnUntraced(function* (lane: CopilotLane, event: CopilotEvent) {
         // Fusion can still discard a draft; the one it picks arrives whole. Its tools ran either way.
-        if (
-          event.ephemeral === true &&
-          "fusion" in event.data &&
-          event.data.fusion !== undefined &&
-          event.data.fusion.commitId == null &&
-          !event.type.startsWith("tool.")
-        ) {
+        if (isProvisionalFusion(event)) {
           return;
         }
         switch (event.type) {
@@ -1483,6 +1586,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         }
         const retryReason = copilotRetryReason(event);
         if (retryReason !== undefined) {
+          resetGenerationStep(turn.generation);
           turn.retry = {
             startedAt: turn.retry?.startedAt ?? (yield* DateTime.now),
             failure: makeProviderFailure({
@@ -1546,6 +1650,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             }
             return yield* settleTurn(state, turn);
           case "session.error": {
+            resetGenerationStep(turn.generation);
             const failure = turnFailure(event.data, yield* DateTime.now);
             turn.failure = failure;
             turn.rateLimited = event.data.errorType === "rate_limit";
@@ -1556,6 +1661,28 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               () => turn.failure === failure,
             );
           }
+          case "assistant.turn_start":
+            resetGenerationStep(turn.generation);
+            return;
+          case "assistant.message_delta":
+          case "assistant.reasoning_delta":
+            if (!isProvisionalFusion(event) && event.data.deltaContent.length > 0) {
+              if (turn.generation.stepClosed) reopenGenerationBurst(turn.generation);
+              recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
+            }
+            break;
+          case "assistant.streaming_delta":
+            if (!isProvisionalFusion(event) && event.data.totalResponseSizeBytes > 0) {
+              if (turn.generation.stepClosed) reopenGenerationBurst(turn.generation);
+              recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
+            }
+            return;
+          case "assistant.message":
+          case "assistant.reasoning":
+            if (!isProvisionalFusion(event)) {
+              extendGenerationStep(turn.generation, yield* Clock.currentTimeMillis);
+            }
+            break;
           case "session.model_change":
             return yield* handleModelChange(state, turn, event);
           case "session.usage_info":
@@ -1572,13 +1699,54 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               yield* projection.emitNotice(turn.lane, event.id, cutOff);
             }
             if (data.model) turn.models.add(data.model);
+            const inputTokens = tokenCount(data.inputTokens);
+            const outputTokens = tokenCount(data.outputTokens);
+            const cacheReadTokens = tokenCount(data.cacheReadTokens);
+            const cacheWriteTokens = tokenCount(data.cacheWriteTokens);
+            const reasoningTokens = tokenCount(data.reasoningTokens);
             turn.usage = {
-              inputTokens: (turn.usage?.inputTokens ?? 0) + (data.inputTokens ?? 0),
-              outputTokens: (turn.usage?.outputTokens ?? 0) + (data.outputTokens ?? 0),
-              cacheReadTokens: (turn.usage?.cacheReadTokens ?? 0) + (data.cacheReadTokens ?? 0),
-              cacheWriteTokens: (turn.usage?.cacheWriteTokens ?? 0) + (data.cacheWriteTokens ?? 0),
-              reasoningTokens: (turn.usage?.reasoningTokens ?? 0) + (data.reasoningTokens ?? 0),
+              inputTokens: (turn.usage?.inputTokens ?? 0) + inputTokens,
+              outputTokens: (turn.usage?.outputTokens ?? 0) + outputTokens,
+              cacheReadTokens: (turn.usage?.cacheReadTokens ?? 0) + cacheReadTokens,
+              cacheWriteTokens: (turn.usage?.cacheWriteTokens ?? 0) + cacheWriteTokens,
+              reasoningTokens: (turn.usage?.reasoningTokens ?? 0) + reasoningTokens,
             };
+            const isCompactionCall =
+              turn.compacting ||
+              turn.compaction !== undefined ||
+              data.interactionType === "conversation-compaction";
+            const isProvisionalFusionUsage =
+              data.fusion !== undefined && data.fusion.commitId == null;
+            if (isCompactionCall || isProvisionalFusionUsage) {
+              resetGenerationStep(turn.generation);
+            } else {
+              turn.lastStepUsage = {
+                inputTokens,
+                cachedInputTokens: cacheReadTokens,
+                outputTokens,
+                reasoningOutputTokens: reasoningTokens,
+                maxTokens: positiveInteger(data.maxPromptTokens),
+                updatedAt: yield* DateTime.now,
+              };
+              const measuredMs = closeGenerationStep(
+                turn.generation,
+                turn.generation.stepEndMs ?? Number.NaN,
+              );
+              const sdkGenerationMs =
+                measuredMs === 0 ? copilotSdkGenerationDurationMs(data) : undefined;
+              if (sdkGenerationMs !== undefined) {
+                turn.generation.pendingDurationMs = sdkGenerationMs;
+              }
+              commitGenerationStep(turn.generation, outputTokens);
+            }
+            if (
+              !isCompactionCall &&
+              !isProvisionalFusionUsage &&
+              (turn.usage.outputTokens > 0 ||
+                readLiveTurnGenerationMetrics(turn.generation) !== undefined)
+            ) {
+              yield* publishTurn(state, turn, "running");
+            }
             return;
           }
           case "session.todos_changed":
@@ -1609,6 +1777,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             );
           }
           case "tool.execution_start":
+            closeGenerationStep(turn.generation, yield* Clock.currentTimeMillis);
             // Shown as the subagent it starts.
             if (event.data.toolName === "task") {
               turn.taskCalls.set(event.data.toolCallId, event.data);
@@ -2714,6 +2883,8 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           models: new Set(),
           taskCalls: new Map(),
           usage: undefined,
+          lastStepUsage: undefined,
+          generation: createStepGenerationTracker(),
           todoRevision: 0,
           todoPlanId: null,
           compaction: undefined,

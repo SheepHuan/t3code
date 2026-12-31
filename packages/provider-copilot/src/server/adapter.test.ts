@@ -980,6 +980,218 @@ describe("CopilotAdapter", () => {
       ),
     );
 
+    it.effect(
+      "reports live and completed generation speed excluding TTFT, tool time, and retries",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            let promptMessage: CopilotMessageOptions | undefined;
+            const { copilot, harness, thread } = yield* open({
+              onSend: (_session, message) => {
+                promptMessage = message;
+              },
+            });
+            const turn = yield* thread.startTurn("Inspect and summarize");
+            assert.isDefined(promptMessage);
+            copilot.session.readPrompt(promptMessage);
+
+            // 1s TTFT before first streamed token
+            yield* TestClock.adjust("1 second");
+            copilot.session.emit("assistant.message_delta", {
+              messageId: "m-1",
+              deltaContent: "Checking",
+            });
+            yield* harness.awaitEventOf(
+              "message.updated",
+              (event) => event.message.role === "assistant" && event.message.text === "Checking",
+            );
+
+            // 2s total active generation (t=1s -> t=3s) before completion and tool execution
+            yield* TestClock.adjust("2 seconds");
+            copilot.session.emit("assistant.message", {
+              messageId: "m-1",
+              content: "Checking files",
+            });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) => event.turnItem.type === "assistant_message" && !event.turnItem.streaming,
+            );
+            copilot.session.emit("tool.execution_start", {
+              toolCallId: "tc-1",
+              toolName: "view",
+              arguments: { path: "README.md" },
+            });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) =>
+                event.turnItem.type === "dynamic_tool" && event.turnItem.status === "running",
+            );
+
+            // 5s tool execution must not be counted in generationDurationMs
+            yield* TestClock.adjust("5 seconds");
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 1_000,
+              outputTokens: 200,
+            });
+            const step1 = yield* harness.awaitEventOf(
+              "provider_turn.updated",
+              (event) =>
+                event.providerTurn.status === "running" &&
+                event.providerTurn.tokenUsage?.turnOutputTokens === 200,
+            );
+            assert.equal(step1.providerTurn.tokenUsage?.usedTokens, 1_200);
+            assert.equal(step1.providerTurn.tokenUsage?.turnOutputTokens, 200);
+            assert.equal(step1.providerTurn.tokenUsage?.turnGenerationOutputTokens, 200);
+            assert.equal(step1.providerTurn.tokenUsage?.turnGenerationDurationMs, 2_000);
+
+            copilot.session.emit("tool.execution_complete", {
+              toolCallId: "tc-1",
+              success: true,
+              result: { content: "ok" },
+            });
+            copilot.session.emit("assistant.turn_start", { turnId: "2" });
+
+            // Failed attempt streams for 3s then hits rate limit; its duration must be discarded.
+            copilot.session.emit("assistant.message_delta", {
+              messageId: "m-retry",
+              deltaContent: "Partial",
+            });
+            yield* harness.awaitEventOf(
+              "message.updated",
+              (event) => event.message.role === "assistant" && event.message.text === "Partial",
+            );
+            yield* TestClock.adjust("3 seconds");
+            copilot.session.emit("assistant.turn_retry" as never, { reason: "rate_limit" });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) => event.turnItem.type === "error" && event.turnItem.status === "running",
+            );
+            yield* TestClock.adjust("4 seconds");
+
+            // Recovered step streams for 1s and emits 100 output tokens.
+            copilot.session.emit("assistant.message_delta", {
+              messageId: "m-2",
+              deltaContent: "Done",
+            });
+            yield* harness.awaitEventOf(
+              "message.updated",
+              (event) => event.message.role === "assistant" && event.message.text === "Done",
+            );
+            yield* TestClock.adjust("1 second");
+            copilot.session.emit("assistant.message", {
+              messageId: "m-2",
+              content: "Done.",
+            });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) =>
+                event.turnItem.type === "assistant_message" &&
+                !event.turnItem.streaming &&
+                event.turnItem.text === "Done.",
+            );
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 1_500,
+              outputTokens: 100,
+            });
+            const step2 = yield* harness.awaitEventOf(
+              "provider_turn.updated",
+              (event) =>
+                event.providerTurn.status === "running" &&
+                event.providerTurn.tokenUsage?.turnOutputTokens === 300,
+            );
+            assert.equal(step2.providerTurn.tokenUsage?.turnGenerationOutputTokens, 300);
+            assert.equal(step2.providerTurn.tokenUsage?.turnGenerationDurationMs, 3_000);
+
+            copilot.session.idle();
+            assert.equal((yield* turn.awaitTerminal()).status, "completed");
+            const turnId = yield* turn.providerTurnId;
+            const completed = harness
+              .providerTurns()
+              .findLast((entry) => entry.id === turnId && entry.status === "completed");
+            assert.isDefined(completed);
+            assert.deepInclude(completed.turnTokenUsage, {
+              usageStatus: "complete",
+              outputTokens: 300,
+              generationOutputTokens: 300,
+              generationDurationMs: 3_000,
+            });
+
+            // A follow-up turn must not inherit turn-scoped speed counters from the finished turn.
+            const nextTurn = yield* thread.startTurn("Next question");
+            const nextTurnId = yield* nextTurn.providerTurnId;
+            const initialNext = harness
+              .providerTurns()
+              .findLast((entry) => entry.id === nextTurnId);
+            assert.isUndefined(initialNext?.tokenUsage?.turnOutputTokens);
+            assert.isUndefined(initialNext?.tokenUsage?.turnGenerationDurationMs);
+            assert.isDefined(promptMessage);
+            copilot.session.readPrompt(promptMessage);
+            copilot.session.say("Next reply");
+            copilot.session.idle();
+            assert.equal((yield* nextTurn.awaitTerminal()).status, "completed");
+          }),
+        ),
+    );
+
+    it.effect(
+      "falls back to SDK duration minus TTFT only when both are reported and keeps unmeasured steps unpaired",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const { harness, thread } = yield* open({
+              onSend: (session, message) => {
+                session.readPrompt(message);
+                session.emit("assistant.message", {
+                  messageId: "m-1",
+                  content: "First",
+                });
+                session.emit("assistant.usage", {
+                  model: "gpt-5.4",
+                  inputTokens: 800,
+                  outputTokens: 120,
+                  duration: 2_500,
+                  outputTtftMs: 500,
+                  maxPromptTokens: 200_000,
+                });
+                session.emit("assistant.usage", {
+                  model: "gpt-5.4",
+                  inputTokens: 900,
+                  outputTokens: 60,
+                  duration: 1_500,
+                });
+                session.idle();
+              },
+            });
+            const { turn, terminal } = yield* thread.turn("Non-streaming usage");
+            assert.equal(terminal.status, "completed");
+            const turnId = yield* turn.providerTurnId;
+            const updates = harness
+              .events()
+              .flatMap((event) =>
+                event.type === "provider_turn.updated" && event.providerTurn.id === turnId
+                  ? [event.providerTurn]
+                  : [],
+              );
+            const firstLive = updates.find(
+              (entry) => entry.status === "running" && entry.tokenUsage?.turnOutputTokens === 120,
+            );
+            assert.equal(firstLive?.tokenUsage?.maxTokens, 200_000);
+            assert.equal(firstLive?.tokenUsage?.turnGenerationOutputTokens, 120);
+            assert.equal(firstLive?.tokenUsage?.turnGenerationDurationMs, 2_000);
+
+            const completed = updates.findLast((entry) => entry.status === "completed");
+            assert.deepInclude(completed?.turnTokenUsage, {
+              usageStatus: "complete",
+              outputTokens: 180,
+              generationOutputTokens: 120,
+              generationDurationMs: 2_000,
+            });
+          }),
+        ),
+    );
+
     it.effect("reopens a thread after /init suppress without sending a model prompt", () =>
       Effect.scoped(
         Effect.gen(function* () {
