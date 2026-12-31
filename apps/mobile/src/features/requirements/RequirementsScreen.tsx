@@ -629,6 +629,7 @@ function UnifiedRequirementBoard({
       setBusy(false);
     });
     if (response._tag === "Failure") {
+      if (input.type === "review" && input.decision === "accept") detail.refresh();
       if (!isAtomCommandInterrupted(response)) {
         Dialog.alert(
           gt`Could not update task`,

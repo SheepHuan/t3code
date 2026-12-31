@@ -74,6 +74,7 @@ describe("RPC authorization scopes", () => {
     for (const method of [WS_METHODS.verificationPause, WS_METHODS.verificationCancel])
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     for (const method of [
+      WS_METHODS.verificationInspectProject,
       WS_METHODS.verificationGetRun,
       WS_METHODS.verificationGetAttemptLog,
       WS_METHODS.verificationListAttempts,

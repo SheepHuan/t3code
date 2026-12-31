@@ -170,6 +170,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.verificationPause]: "verification",
   [WS_METHODS.verificationResume]: "verification",
   [WS_METHODS.verificationCancel]: "verification",
+  [WS_METHODS.verificationInspectProject]: "verification",
   [WS_METHODS.verificationGetRun]: "verification",
   [WS_METHODS.verificationListAttempts]: "verification",
   [WS_METHODS.verificationGetAttemptLog]: "verification",

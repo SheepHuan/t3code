@@ -257,6 +257,7 @@ export interface FakeThread {
   readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
+  readonly verificationRun?: OrchestrationV2ThreadShell["verificationRun"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
   readonly workspace?: OrchestrationV2ThreadShell["workspace"];
   readonly worktreePath?: string | null;
@@ -316,6 +317,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       ? {}
       : { pendingBackgroundTasks: thread.pendingBackgroundTasks }),
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+    ...(thread.verificationRun === undefined ? {} : { verificationRun: thread.verificationRun }),
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
@@ -374,6 +376,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       lineage: shell.lineage,
       forkedFrom: null,
       ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
+      ...(shell.verificationRun === undefined ? {} : { verificationRun: shell.verificationRun }),
       ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,

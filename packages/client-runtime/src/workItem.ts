@@ -1,3 +1,20 @@
+import {
+  DEFAULT_BASELINE_TEST_PRESET_VERSION,
+  DEFAULT_VERIFICATION_BUDGET,
+  DEFAULT_VERIFICATION_PROTECTED_PATHS,
+  VerificationSpec,
+  type VerificationRepoTarget,
+  type VerificationRun,
+  type VerificationRunStatus,
+  type VerificationReasonCode,
+  type VerificationCheckResult,
+  type VerificationBudget,
+  type WorkItemVerificationSummary,
+  type VerificationRunActionInput,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { msg } from "gt-i18n";
+
 import type {
   CommandId,
   WorkItem,
@@ -579,4 +596,206 @@ export function prepareWorkItemCommandRetry(
   const commandId = retryCommands.get(key) ?? proposedId;
   retryCommands.set(key, commandId);
   return { key, input: { ...input, commandId } };
+}
+
+export function supportsVerifiedRuns(capabilities?: { readonly verifiedRuns?: boolean }) {
+  return capabilities?.verifiedRuns === true;
+}
+
+export const verificationStatus = {
+  queued: msg("Queued"),
+  preparing: msg("Preparing worktree"),
+  agent_running: msg("Agent running"),
+  checkpoint_wait: msg("Waiting for checkpoint"),
+  checking: msg("Verifying"),
+  finalizing: msg("Finalizing"),
+  paused: msg("Paused"),
+  stopping: msg("Stopping"),
+  passed: msg("Passed"),
+  failed: msg("Failed"),
+  cancelled: msg("Stopped"),
+} satisfies Record<VerificationRunStatus, string>;
+
+export const verificationReason = {
+  check_failed: msg("Check failed"),
+  check_timed_out: msg("Check timed out"),
+  output_guard_failed: msg("Output guard failed"),
+  no_changes: msg("No changes"),
+  protected_path_changed: msg("Protected path changed"),
+  workspace_changed: msg("The workspace changed. Rerun verification before accepting."),
+  candidate_incomplete: msg("Incomplete candidate"),
+  environment_blocked: msg("Execution environment blocked"),
+  checkpoint_unavailable: msg("Checkpoint unavailable"),
+  executor_interfered: msg("Execution session changed"),
+  crash_during_check: msg("Verification interrupted by a crash"),
+  infrastructure_error: msg("Infrastructure error"),
+  approval_revoked: msg("Approval revoked"),
+  spec_changed: msg("The task changed. Start a new verified run."),
+  budget_exhausted: msg("Run budget exhausted"),
+  cancelled: msg("Stopped"),
+} satisfies Record<VerificationReasonCode, string>;
+
+export function verificationCheckStatus(check: VerificationCheckResult) {
+  if (check.skipped) return msg("Skipped");
+  if (check.timedOut) return msg("Timed out");
+  if (check.outputGuardFailed) return verificationReason.output_guard_failed;
+  return check.passed ? verificationStatus.passed : verificationStatus.failed;
+}
+
+export function verificationBadge(summary: WorkItemVerificationSummary) {
+  if (summary.stale) return { variant: "warning", label: msg("Outdated") } as const;
+  const { status } = summary;
+  return {
+    variant:
+      status === "passed"
+        ? "success"
+        : status === "failed"
+          ? "error"
+          : status === "paused"
+            ? "warning"
+            : "info",
+    label: verificationStatus[status],
+  } as const;
+}
+
+function verificationActive(status: VerificationRunStatus | undefined) {
+  return (
+    status !== undefined && status !== "passed" && status !== "failed" && status !== "cancelled"
+  );
+}
+
+export function verificationReview(item: WorkItem) {
+  const summary = item.verification;
+  const evidence = item.submission?.verificationEvidence;
+  const active = verificationActive(summary?.status);
+  const available = !item.archived && !active && !item.executions.some(workItemExecutionIsActive);
+  const review =
+    available && item.status === "in_review" && item.submission?.specRevision === item.specRevision;
+  const current = summary?.specRevision === item.specRevision;
+  return {
+    active,
+    canStart:
+      available &&
+      !item.delivery &&
+      item.status !== "done" &&
+      !(item.status === "in_review" && evidence),
+    canAccept:
+      review &&
+      (!evidence ||
+        (current &&
+          summary.status === "passed" &&
+          !summary.stale &&
+          !summary.staleReason &&
+          summary.runId === evidence.runId)),
+    reverifyParent:
+      review && current && !item.delivery && summary.staleReason === "workspace_changed"
+        ? evidence?.runId
+        : undefined,
+  };
+}
+
+export function verificationProgress(
+  summary: WorkItemVerificationSummary,
+  run: VerificationRun | undefined,
+) {
+  const current = run ?? summary;
+  const attemptCount = Math.min(
+    summary.maxAttempts,
+    current.attemptCount +
+      (verificationActive(current.status) &&
+      current.status !== "queued" &&
+      current.status !== "stopping"
+        ? 1
+        : 0),
+  );
+  return {
+    status: current.status,
+    attemptCount,
+    threadId: current.threadId,
+    reason: current.latestReasonCode,
+    stale: summary.staleReason ?? run?.staleReason,
+  };
+}
+
+export const verificationActionLabels = {
+  pause: msg("Pause"),
+  resume: msg("Resume"),
+  stop: msg("Stop"),
+};
+export function verificationActions(run: VerificationRun): VerificationRunActionInput[] {
+  if (!verificationActive(run.status) || run.status === "stopping") return [];
+  const target = { runId: run.id, expectedVersion: run.version };
+  const actions: VerificationRunActionInput[] = [];
+  if (run.status !== "paused") actions.push({ ...target, action: "pause" });
+  else if (!run.staleReason) actions.push({ ...target, action: "resume" });
+  actions.push({ ...target, action: "stop" });
+  return actions;
+}
+
+export function newVerificationCheck(existing: readonly { id: string }[], name: string) {
+  let index = 1;
+  while (existing.some((check) => check.id === "check-" + index)) index++;
+
+  return {
+    id: "check-" + index,
+    name,
+    command: "",
+    cwd: "",
+    timeoutSeconds: 300,
+    mustContain: "",
+    mustNotContain: "",
+  };
+}
+export function verificationDefaults(name: string) {
+  return {
+    checks: [newVerificationCheck([], name)],
+    protectedPaths: DEFAULT_VERIFICATION_PROTECTED_PATHS.join("\n"),
+    protectBaselineTests: true,
+    requireChanges: true,
+    budget: { ...DEFAULT_VERIFICATION_BUDGET } as VerificationBudget,
+  };
+}
+export type VerificationDraft = ReturnType<typeof verificationDefaults>;
+const literalLines = (text: string) => text.split(/\r?\n/).filter(Boolean);
+const validSpec = Schema.is(VerificationSpec);
+
+export function buildVerificationSpec(
+  repository: VerificationRepoTarget,
+  draft: VerificationDraft,
+): VerificationSpec | null {
+  const { repoKey } = repository;
+  const checks = draft.checks.map(
+    ({ id, name, command, cwd, timeoutSeconds, mustContain, mustNotContain }) => ({
+      id,
+      name: name.trim(),
+      command,
+      repoKey,
+      timeoutSeconds,
+      ...(cwd ? { cwd } : {}),
+      outputGuards: {
+        mustContain: literalLines(mustContain),
+        mustNotContain: literalLines(mustNotContain),
+      },
+    }),
+  );
+  if (
+    new Set(checks.map((check) => check.id)).size !== checks.length ||
+    checks.some(
+      ({ id, cwd }) =>
+        !/^check-\d+$/.test(id) ||
+        (cwd && (/^(?:\/|[a-z]:)|[\\\0]/i.test(cwd) || cwd.split("/").includes(".."))),
+    )
+  )
+    return null;
+  const spec = {
+    digestVersion: 1,
+    baselineTestPresetVersion: DEFAULT_BASELINE_TEST_PRESET_VERSION,
+    repositories: [repository],
+    checks,
+    protectedPaths: literalLines(draft.protectedPaths).map((pattern) => ({ repoKey, pattern })),
+    protectBaselineTests: draft.protectBaselineTests,
+    requireChanges: draft.requireChanges,
+    budget: draft.budget,
+  };
+  return validSpec(spec) ? spec : null;
 }

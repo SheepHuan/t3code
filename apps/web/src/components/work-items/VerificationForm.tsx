@@ -1,0 +1,363 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  CommandId,
+  type EnvironmentId,
+  type WorkItem,
+  type WorkItemParticipant,
+  type VerificationRepoTarget,
+  type VerificationRevokeSpecInput,
+  type VerificationInspectProjectResult,
+} from "@t3tools/contracts";
+import {
+  verificationDefaults,
+  newVerificationCheck,
+  buildVerificationSpec,
+  type VerificationDraft,
+} from "@t3tools/client-runtime/work-item";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { useGT } from "gt-react";
+import { useState } from "react";
+import { randomUUID } from "../../lib/utils";
+import { serverEnvironment as rpc } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
+import { AgentPermissions, WorkItemSelect, useWorkItemModels } from "./WorkItemAgent";
+
+type Target = { environmentId: EnvironmentId; item: WorkItem };
+
+export function ConfigureVerification({ environmentId, item }: Target) {
+  const gt = useGT();
+  const inspect = useAtomCommand(rpc.verificationInspectProject);
+  const allowed = useAtomValue(rpc.verificationInspectProject.permissionAtom(environmentId));
+  const [inspection, setInspection] = useState<VerificationInspectProjectResult>();
+  const [pending, setPending] = useState(false);
+  const open = async () => {
+    setPending(true);
+    const response = await inspect({ environmentId, input: { projectId: item.projectId } });
+    setPending(false);
+    setInspection(
+      response._tag === "Success"
+        ? response.value
+        : { eligible: false, repository: null, reason: String(squashAtomCommandFailure(response)) },
+    );
+  };
+  return (
+    <div className="space-y-3">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!allowed || pending}
+        onClick={() => (inspection?.eligible ? setInspection(undefined) : void open())}
+      >
+        {inspection?.eligible
+          ? gt`Close configuration`
+          : pending
+            ? gt`Checking project…`
+            : gt`Configure verified run`}
+      </Button>
+      {inspection?.eligible && inspection.repository ? (
+        <VerificationForm
+          item={item}
+          environmentId={environmentId}
+          repository={inspection.repository}
+        />
+      ) : inspection?.reason ? (
+        <p role="status" data-privacy="message">
+          {inspection.reason}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function NumericField({
+  label,
+  value,
+  min,
+  max,
+  change,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  change: (n: number) => void;
+}) {
+  return (
+    <label className="grid gap-1">
+      {label}
+      <Input
+        size="sm"
+        type="number"
+        min={min}
+        max={max}
+        value={value || ""}
+        onChange={(event) => change(Number(event.target.value))}
+      />
+    </label>
+  );
+}
+
+function CheckEditor({
+  check,
+  update,
+  remove,
+}: {
+  check: VerificationDraft["checks"][number];
+  update: (patch: Partial<typeof check>) => void;
+  remove: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <div className="space-y-2 border-l-2 border-border pl-3">
+      <div className="flex items-end gap-2">
+        <label className="grid min-w-0 flex-1 gap-1">
+          {gt`Check name`}
+          <Input
+            size="sm"
+            data-privacy="message"
+            value={check.name}
+            maxLength={200}
+            onChange={(event) => update({ name: event.target.value })}
+          />
+        </label>
+        {remove ? (
+          <Button size="sm" variant="ghost" onClick={remove}>{gt`Remove check`}</Button>
+        ) : null}
+      </div>
+      <label className="grid gap-1">
+        {gt`Command`}
+        <Textarea
+          size="compact"
+          data-privacy="message"
+          value={check.command}
+          maxLength={4096}
+          onChange={(event) => update({ command: event.target.value })}
+        />
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="grid gap-1">
+          {gt`Relative directory (optional)`}
+          <Input
+            size="sm"
+            data-privacy="message"
+            value={check.cwd}
+            maxLength={512}
+            onChange={(event) => update({ cwd: event.target.value })}
+          />
+        </label>
+        <NumericField
+          label={gt`Timeout (seconds)`}
+          min={5}
+          max={1800}
+          value={check.timeoutSeconds}
+          change={(timeoutSeconds) => update({ timeoutSeconds })}
+        />
+      </div>
+      <details className="space-y-2">
+        <summary className="cursor-pointer">{gt`Output guards`}</summary>
+        <p className="text-muted-foreground">{gt`One literal per line, up to four per field.`}</p>
+        <label className="grid gap-1">
+          {gt`Must contain`}
+          <Textarea
+            data-privacy="message"
+            value={check.mustContain}
+            onChange={(event) => update({ mustContain: event.target.value })}
+          />
+        </label>
+        <label className="grid gap-1">
+          {gt`Must not contain`}
+          <Textarea
+            data-privacy="message"
+            value={check.mustNotContain}
+            onChange={(event) => update({ mustNotContain: event.target.value })}
+          />
+        </label>
+      </details>
+    </div>
+  );
+}
+
+function VerificationForm({
+  environmentId,
+  item,
+  repository,
+}: Target & { repository: VerificationRepoTarget }) {
+  const gt = useGT();
+  const defaultName = gt`Tests`;
+  const [draft, setDraft] = useState(() => verificationDefaults(defaultName));
+  const [approval, setApproval] = useState<VerificationRevokeSpecInput>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const models = useWorkItemModels(environmentId);
+  const [selection, setSelection] = useState("");
+  const model = models.find((entry) => entry.value === (selection || models[0]?.value));
+  const [runtimeMode, setRuntimeMode] =
+    useState<WorkItemParticipant["runtimeMode"]>("approval-required");
+  const approve = useAtomCommand(rpc.verificationApproveSpec);
+  const revoke = useAtomCommand(rpc.verificationRevokeSpec);
+  const start = useAtomCommand(rpc.verificationStart);
+  const canApprove = useAtomValue(rpc.verificationApproveSpec.permissionAtom(environmentId));
+  const canRevoke = useAtomValue(rpc.verificationRevokeSpec.permissionAtom(environmentId));
+  const canStart = useAtomValue(rpc.verificationStart.permissionAtom(environmentId));
+  const { checks, budget } = draft;
+  const spec = buildVerificationSpec(repository, draft);
+  const change = (patch: Partial<VerificationDraft>) => setDraft({ ...draft, ...patch });
+  const authorize = async () => {
+    if (!spec) return;
+    setBusy(true);
+    setError("");
+    if (approval) {
+      const result = await revoke({ environmentId, input: approval });
+      if (result._tag === "Success") setApproval(undefined);
+      else setError(String(squashAtomCommandFailure(result)));
+    } else {
+      const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
+      if (result._tag === "Success") {
+        const { projectId, repoIdentitiesHash, digestVersion, specHash } = result.value;
+        setApproval({ projectId, repoIdentitiesHash, digestVersion, specHash });
+      } else setError(String(squashAtomCommandFailure(result)));
+    }
+    setBusy(false);
+  };
+  const launch = async () => {
+    if (!spec || !model || !approval) return;
+    setBusy(true);
+    setError("");
+    const result = await start({
+      environmentId,
+      input: {
+        workItemId: item.id,
+        commandId: CommandId.make(randomUUID()),
+        specRevision: item.specRevision,
+        spec,
+        participant: {
+          assignment: "",
+          interactionMode: "default",
+          modelSelection: model.selection,
+          runtimeMode,
+          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+        },
+      },
+    });
+    if (result._tag === "Failure") setError(String(squashAtomCommandFailure(result)));
+    setBusy(false);
+  };
+  return (
+    <div className="space-y-3 text-xs">
+      <fieldset disabled={busy || !!approval || !canApprove} className="min-w-0 space-y-3">
+        {checks.map((check) => (
+          <CheckEditor
+            key={check.id}
+            check={check}
+            update={(patch) =>
+              change({
+                checks: checks.map((row) => (row.id === check.id ? { ...row, ...patch } : row)),
+              })
+            }
+            remove={
+              checks.length > 1
+                ? () => change({ checks: checks.filter((row) => row.id !== check.id) })
+                : undefined
+            }
+          />
+        ))}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={checks.length >= 8 || busy || !!approval || !canApprove}
+          onClick={() =>
+            change({
+              checks: [...checks, newVerificationCheck(checks, defaultName)],
+            })
+          }
+        >{gt`Add check`}</Button>
+        <details className="space-y-2">
+          <summary className="cursor-pointer font-medium">{gt`Protection and budget`}</summary>
+          <label className="grid gap-1">
+            {gt`Protected path patterns, one per line`}
+            <Textarea
+              data-privacy="message"
+              rows={5}
+              value={draft.protectedPaths}
+              onChange={(event) => change({ protectedPaths: event.target.value })}
+            />
+          </label>
+          <label className="flex items-center gap-2">
+            <Checkbox
+              disabled={busy || !!approval || !canApprove}
+              checked={draft.protectBaselineTests}
+              onCheckedChange={(protectBaselineTests) => change({ protectBaselineTests })}
+            />
+            {gt`Protect baseline tests`}
+          </label>
+          <label className="flex items-center gap-2">
+            <Checkbox
+              disabled={busy || !!approval || !canApprove}
+              checked={draft.requireChanges}
+              onCheckedChange={(requireChanges) => change({ requireChanges })}
+            />
+            {gt`Require changes`}
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["maxAttempts", gt`Max attempts`, 1, 20],
+                ["attemptTimeoutMinutes", gt`Minutes per attempt`, 2, 60],
+                ["maxWallMinutes", gt`Total minutes`, 5, 480],
+                ["maxConsecutiveFailures", gt`Consecutive failures`, 1, 10],
+              ] as const
+            ).map(([field, label, min, max]) => (
+              <NumericField
+                key={field}
+                label={label}
+                min={min}
+                max={max}
+                value={budget[field]}
+                change={(value) => change({ budget: { ...budget, [field]: value } })}
+              />
+            ))}
+          </div>
+        </details>
+      </fieldset>
+      <p className="font-medium">{gt`Execution agent · independent worktree`}</p>
+      <div className="flex flex-wrap gap-2">
+        <WorkItemSelect
+          label={gt`Agent model`}
+          value={model?.value ?? ""}
+          options={models}
+          onChange={setSelection}
+        />
+        <AgentPermissions runtimeMode={runtimeMode} setRuntimeMode={setRuntimeMode} />
+      </div>
+      {!model ? <p>{gt`Configure an available provider before assigning agents.`}</p> : null}
+      <p className="rounded-md bg-warning/10 p-2 text-warning-foreground">{gt`Commands run as the host user. Only approve commands for repositories you trust.`}</p>
+      {!spec && checks.every((check) => check.command.trim()) ? (
+        <p role="alert">{gt`Check the names, relative directories, output limits and budget ranges.`}</p>
+      ) : null}
+      {error ? (
+        <p role="alert" data-privacy="message" className="break-words text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !spec || !(approval ? canRevoke : canApprove)}
+          onClick={() => void authorize()}
+        >
+          {approval ? gt`Revoke approval` : gt`Approve specification`}
+        </Button>
+        <Button
+          size="sm"
+          disabled={busy || !canStart || !model || !approval || !spec}
+          onClick={() => void launch()}
+        >{gt`Start verified run`}</Button>
+      </div>
+    </div>
+  );
+}

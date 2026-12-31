@@ -68,51 +68,74 @@ export const make = Effect.gen(function* () {
   const vcs = yield* VcsProcess.VcsProcess;
   const withGit = Effect.provideService(VcsProcess.VcsProcess, vcs);
 
-  const admit = Effect.fn("VerificationExecutor.admit")(
-    function* (projectId: ProjectId, spec: VerificationSpec) {
-      const target = spec.repositories[0];
-      if (
-        !target ||
-        spec.repositories.length !== 1 ||
-        spec.checks.some((c) => !/^[-\w.]+$/.test(c.id))
-      )
-        return yield* unsupported;
+  const unavailable = (message: string) => new VerificationError({ code: "unsupported", message });
+  const inspectProject = Effect.fn("VerificationExecutor.inspectProject")(
+    function* (projectId: ProjectId) {
       const project = Option.getOrNull(yield* projects.get(projectId));
-      if (!project || project.deletedAt !== null) return yield* unsupported;
+      if (!project || project.deletedAt !== null) return yield* unavailable("Project not found.");
       const cwd = yield* fs.realPath(project.workspaceRoot);
       if (yield* ManagedFolders.isScratchWorkspaceRoot(cwd, configRoot, path, fs))
-        return yield* unsupported;
+        return yield* unavailable("Scratch projects cannot run verification.");
       const config = Option.getOrNull(yield* files.load(cwd));
-      if (config?.worktreeLayout) return yield* unsupported;
-      const identity = yield* workspace.inspect(cwd);
-      if (identity.checkoutRoot !== cwd) return yield* unsupported;
+      if (config?.worktreeLayout)
+        return yield* unavailable("Custom worktree layouts are not supported.");
+      const identity = yield* workspace.inspectIfRepository(cwd);
+      if (!identity || identity.checkoutRoot !== cwd)
+        return yield* unavailable("Open the root of a Git repository to run verification.");
       for (const folder of [
         ...project.trackedFolders.map((f) => f.path),
         ...(project.workspaceConfig?.roots.map((r) => r.sourcePath) ?? []),
       ]) {
         const other = yield* workspace.inspectIfRepository(folder);
-        if (other && other.checkoutRoot !== cwd) return yield* unsupported;
+        if (other && other.checkoutRoot !== cwd)
+          return yield* unavailable("Verification requires a single repository.");
       }
       const resolved = yield* resolver.resolve(cwd, { refresh: true });
       const remote = resolved?.origin?.remoteUrl ?? resolved?.locator.remoteUrl;
       const key = remote && !resolved?.hasLocalOrigin ? canonicalRepositoryCloneKey(remote) : null;
-      if (
-        target.repoIdentity.kind !== (key ? "remote" : "local") ||
-        target.repoIdentity.canonicalId !== (key ?? identity.commonDir)
-      )
-        return yield* unsupported;
-      const head = (yield* verificationGit(cwd, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+      const repository = {
+        repoKey: ".",
+        repoIdentity: { kind: key ? "remote" : "local", canonicalId: key ?? identity.commonDir },
+      } as const;
+      const head = (yield* verificationGit(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]).pipe(
+        Effect.mapError(() =>
+          unavailable("Create an initial Git commit before running verification."),
+        ),
+      )).trim();
       const entries = yield* verificationGit(cwd, ["ls-files", "--stage", "-z"]);
       const nested = yield* residualNestedRepositories(cwd).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
       );
-      if (!head || /(?:^|\0)160000 /.test(entries) || nested.length > 0) return yield* unsupported;
-      return { head, identity };
+      if (!head) return yield* unsupported;
+      if (/(?:^|\0)160000 /.test(entries) || nested.length > 0)
+        return yield* unavailable("Nested repositories and submodules are not supported.");
+      return { head, identity, repository };
     },
     withGit,
-    Effect.mapError(() => unsupported),
+    Effect.mapError((error) => (isVerificationError(error) ? error : unsupported)),
   );
+
+  const admit = Effect.fn("VerificationExecutor.admit")(function* (
+    projectId: ProjectId,
+    spec: VerificationSpec,
+  ) {
+    const target = spec.repositories[0];
+    if (
+      !target ||
+      spec.repositories.length !== 1 ||
+      spec.checks.some((c) => !/^[-\w.]+$/.test(c.id))
+    )
+      return yield* unsupported;
+    const result = yield* inspectProject(projectId);
+    const { repoIdentity } = result.repository;
+    if (
+      target.repoIdentity.kind !== repoIdentity.kind ||
+      target.repoIdentity.canonicalId !== repoIdentity.canonicalId
+    )
+      return yield* unsupported;
+    return result;
+  });
 
   // A crash between publishing the ref and committing the manifest leaves an unrecorded ref.
   const clearUnrecordedRef = Effect.fn("VerificationExecutor.clearUnrecordedRef")(function* (
@@ -363,5 +386,5 @@ export const make = Effect.gen(function* () {
     });
     return result.unchanged;
   }, withGit);
-  return { admit, prepare, dispatch, wait, interrupt, capture, verify };
+  return { inspectProject, admit, prepare, dispatch, wait, interrupt, capture, verify };
 });

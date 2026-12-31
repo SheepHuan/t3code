@@ -5360,10 +5360,21 @@ it.live(
       const running = yield* Deferred.make<void>();
       const runner = yield* ProcessRunner.make();
       const setupTracker = yield* SetupTracker.WorktreeSetupTracker;
+      const scratch = (yield* ServerConfig.ServerConfig).baseDir + "/scratch";
+      yield* fs.makeDirectory(scratch, { recursive: true });
+      const multi = ProjectId.make("multi");
+      const plain = ProjectId.make("plain");
+      const scratchId = ProjectId.make("scratch");
       const dependencies = Layer.mergeAll(
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,
-          get: () => Effect.succeedSome({ ...project, workspaceRoot: cwd }),
+          get: (id) =>
+            Effect.succeedSome({
+              ...project,
+              projectId: id,
+              workspaceRoot: id === scratchId ? scratch : id === plain ? root : cwd,
+              trackedFolders: id === multi ? [{ path: agent, name: "second" }] : [],
+            }),
         }),
         Layer.succeed(Approvals.VerificationCommandApprovals, {
           isApproved: () => Effect.succeed(true),
@@ -5483,6 +5494,21 @@ it.live(
       );
       yield* Effect.gen(function* () {
         const verification = yield* Verification.VerificationService;
+        assert.deepEqual(yield* verification.inspectProject({ projectId }), {
+          eligible: true,
+          reason: null,
+          repository: { repoKey: ".", repoIdentity: { kind: "local", canonicalId: cwd + "/.git" } },
+        });
+        for (const [id, reason] of [
+          [multi, "single repository"],
+          [scratchId, "Scratch"],
+          [plain, "root of a Git repository"],
+        ] as const) {
+          const result = yield* verification.inspectProject({ projectId: id });
+          assert.isFalse(result.eligible);
+          assert.isNull(result.repository);
+          assert.include(result.reason, reason);
+        }
         const settled = Effect.fn("test.settled")(function* (runId: VerificationRunId) {
           return (yield* verification.subscribeRun({ runId }).pipe(
             Stream.filter(({ run }) =>

@@ -316,6 +316,14 @@ export const VerificationRunActionInput = Schema.Struct({
 export type VerificationRunActionInput = typeof VerificationRunActionInput.Type;
 export const VerificationRunActionResult = VerificationStartResult;
 export type VerificationRunActionResult = typeof VerificationRunActionResult.Type;
+export const VerificationInspectProjectInput = Schema.Struct({ projectId: ProjectId });
+export type VerificationInspectProjectInput = typeof VerificationInspectProjectInput.Type;
+export const VerificationInspectProjectResult = Schema.Struct({
+  eligible: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  repository: Schema.NullOr(VerificationRepoTarget),
+});
+export type VerificationInspectProjectResult = typeof VerificationInspectProjectResult.Type;
 export const VerificationGetRunInput = Schema.Struct({ runId: VerificationRunId });
 export type VerificationGetRunInput = typeof VerificationGetRunInput.Type;
 export const VerificationGetRunResult = VerificationStartResult;

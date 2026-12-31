@@ -7,6 +7,8 @@ import {
   VerificationError,
   VerificationRunId,
   type VerificationAttempt,
+  type VerificationInspectProjectInput,
+  type VerificationInspectProjectResult,
   type VerificationGetAttemptLogInput,
   type VerificationGetAttemptLogResult,
   type VerificationGetRunInput,
@@ -46,6 +48,9 @@ export class VerificationService extends Context.Service<
     readonly resume: Action;
     readonly pause: Action;
     readonly cancel: Action;
+    readonly inspectProject: (
+      input: VerificationInspectProjectInput,
+    ) => Query<VerificationInspectProjectResult>;
     readonly getRun: (input: VerificationGetRunInput) => Query;
     readonly listAttempts: (
       input: VerificationGetRunInput,
@@ -490,6 +495,14 @@ const make = Effect.gen(function* () {
       yield* FiberMap.remove(fibers, run.id);
       return { run: yield* finishStop(yield* read(run.id)) };
     }, Effect.uninterruptible),
+    inspectProject: Effect.fn("VerificationService.inspectProject")(({ projectId }) =>
+      executor.inspectProject(projectId).pipe(
+        Effect.match({
+          onSuccess: ({ repository }) => ({ eligible: true, reason: null, repository }),
+          onFailure: ({ message }) => ({ eligible: false, reason: message, repository: null }),
+        }),
+      ),
+    ),
     getRun,
     listAttempts: Effect.fn("VerificationService.listAttempts")(function* (input) {
       yield* read(input.runId);
