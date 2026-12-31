@@ -1140,6 +1140,103 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
       records.contextTransfers.map((transfer) => transfer.id),
       ["transfer:idle-compaction:pending"],
     );
+    // Turns without a provider thread row (synthetic fixtures) fall back to the thread read.
+    const fallbackTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      fallbackTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const other = ProviderThreadId.make("provider-thread:idle-other");
+    for (const providerThreadId of [selected, other]) {
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          `event:provider-thread:${providerThreadId}`,
+          makeProviderThread(threadId, providerThreadId, now),
+        ),
+      );
+    }
+    const explainProviderTurnQuery = Effect.fnUntraced(function* (query: string) {
+      return (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+        .map((row) => row.detail)
+        .join("\n");
+    });
+    const selectedUsage = traceSqlStatements();
+    const selectedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], {
+        providerTurnThreadIds: [selected],
+        latestProviderTurnUsageOnly: true,
+      })
+      .pipe(Effect.withTracer(selectedUsage.tracer));
+    assert.deepEqual(
+      selectedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-newest"],
+    );
+    const selectedUsageQuery = selectedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(selectedUsageQuery);
+    const selectedUsagePlan = yield* explainProviderTurnQuery(selectedUsageQuery);
+    assert.include(
+      selectedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(selectedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const indexedUsage = traceSqlStatements();
+    const indexedUsageTurns = yield* store
+      .getThreadRecords(threadId, ["providerTurns"], { latestProviderTurnUsageOnly: true })
+      .pipe(Effect.withTracer(indexedUsage.tracer));
+    assert.deepEqual(
+      indexedUsageTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-other-thread"],
+    );
+    const indexedUsageQuery = indexedUsage.statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_provider_turns"),
+    );
+    assert.isDefined(indexedUsageQuery);
+    const indexedUsagePlan = yield* explainProviderTurnQuery(indexedUsageQuery);
+    assert.include(
+      indexedUsagePlan,
+      "USING INDEX orchestration_v2_projection_provider_turns_usage_idx",
+    );
+    assert.notInclude(indexedUsagePlan, "orchestration_v2_projection_provider_turns_thread_idx");
+
+    const tieAt = minutes(12);
+    for (const [id, providerThreadId, ordinal] of [
+      ["turn:idle-tie-selected", selected, 6],
+      ["turn:idle-tie-other", other, 2],
+      ["turn:idle-tie-other-later", other, 5],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:${id}`),
+        type: "provider-turn.updated",
+        threadId,
+        nodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(id),
+          providerThreadId,
+          nodeId,
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          tokenUsage: { usedTokens: 200_000, updatedAt: DateTime.formatIso(tieAt) },
+        },
+      });
+    }
+    const tieTurns = yield* store.getThreadRecords(threadId, ["providerTurns"], {
+      latestProviderTurnUsageOnly: true,
+    });
+    assert.deepEqual(
+      tieTurns.providerTurns.map((turn) => turn.id),
+      ["turn:idle-tie-other"],
+    );
     const empty = yield* store.getThreadRecords(threadId, ["runs", "providerTurns"], {
       runStatuses: [],
       providerTurnThreadIds: [],
