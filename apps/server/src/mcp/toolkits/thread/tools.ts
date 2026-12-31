@@ -38,6 +38,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2ShellThreadStatus,
   ThreadId,
+  RunAttemptId,
   RunId,
   NonNegativeInt,
   PositiveInt,
@@ -120,7 +121,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage queued messages (default: this thread). `reorder` before `beforeRunId` (null=end); writes fail once unqueued.",
+    "Manage queued messages (default: this thread). `reorder` before `beforeRunId` (null=end); writes fail once unqueued. `promote_to_steer`: only with explicit user approval to stop the current turn for the first queued skill, pass list's targetRunId and activeAttemptId as restartForSkillAttemptId.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -135,11 +136,17 @@ const QueueTool = Tool.make("t3_queue", {
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
     beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),
+    restartForSkillAttemptId: Schema.optional(RunAttemptId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Union([
-    Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
+    Schema.Struct({
+      items: Schema.Array(queueEntry),
+      nextCursor: Schema.NullOr(NonNegativeInt),
+      targetRunId: Schema.optional(RunId),
+      activeAttemptId: Schema.optional(RunAttemptId),
+    }),
     queueEntry,
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ delivery: Schema.Literal("steered") }),

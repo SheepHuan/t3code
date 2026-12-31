@@ -17,6 +17,7 @@ import {
   ProviderDriverKind,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type RunAttemptId,
   type RunId,
   type ScheduledTaskId,
   type RuntimeMode,
@@ -350,7 +351,10 @@ export const Thread = {
   promoteQueued: (
     threadId: ThreadId,
     indexOrRunId: number | RunId = 0,
-    options: { readonly unattended?: boolean } = {},
+    options: {
+      readonly unattended?: boolean;
+      readonly restartForSkill?: "current" | RunAttemptId;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queued-message.promote-to-steer (${String(indexOrRunId)})`,
@@ -365,12 +369,20 @@ export const Thread = {
         queuedRunId(projection, indexOrRunId),
         `Thread.promoteQueued: no queued run ${String(indexOrRunId)} on ${tid}`,
       );
+      const restartForSkillAttemptId =
+        options.restartForSkill === "current"
+          ? yield* orFail(
+              projection.runs.find((run) => run.id === targetRunId)?.activeAttemptId ?? undefined,
+              `Thread.promoteQueued: ${tid} has no active attempt`,
+            )
+          : options.restartForSkill;
       return {
         type: "queued-message.promote-to-steer" as const,
         commandId: ctx.nextCommandId("promote-queued"),
         threadId: tid,
         queuedRunId: queued,
         targetRunId,
+        ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
       };
     }),

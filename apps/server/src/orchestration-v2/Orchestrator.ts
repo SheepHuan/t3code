@@ -105,6 +105,7 @@ import {
   type ProviderSessionId,
   type ProviderThreadId,
   type ProviderDriverKind,
+  type RunAttemptId,
   RunId,
   RUN_STOPPED_BY_USER_REASON,
   RuntimeMode,
@@ -136,7 +137,11 @@ import {
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
-import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import {
+  BACKGROUND_WORK_REFUSALS,
+  SKILL_REQUIRES_NEW_TURN,
+  userFacingDispatchErrorMessage,
+} from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -15389,6 +15394,74 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetMessage = projection.messages.find(
       (message) => message.id === target?.userMessageId,
     );
+    const restartAttempt = command.restartForSkillAttemptId;
+    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    const needsOwnTurn =
+      !isCommand && target !== undefined && isLiveRun(target)
+        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
+            Effect.flatMap(
+              (adapter) =>
+                (target.providerThreadId === null
+                  ? undefined
+                  : adapter.needsOwnTurn?.({
+                      text: projectComposerContextForProvider({
+                        text: queuedMessage.text,
+                        records: queuedMessage.context?.records ?? [],
+                      }),
+                      providerThreadId: target.providerThreadId,
+                    })) ?? Effect.succeed(false),
+            ),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
+    // A confirmation must never fall through to steering, releasing a hold or skipping compaction.
+    if (needsOwnTurn || restartAttempt !== undefined) {
+      if (command.unattended === true) return yield* unattendedRefusal;
+      const stale = () =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The turn or queue changed. Check the queue and try again.",
+        });
+      if (
+        !needsOwnTurn ||
+        target?.status !== "running" ||
+        followUpOwnerRun(projection.runs)?.id !== target.id ||
+        target.activeAttemptId === null ||
+        (restartAttempt !== undefined && target.activeAttemptId !== restartAttempt) ||
+        queuedRun.queueHeld === true ||
+        queuedRun.freshContext === true ||
+        queuedRun.outputSchema !== undefined ||
+        queuedRunsInDeliveryOrder(projection)[0]?.id !== queuedRun.id ||
+        (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) ||
+        providerTurnCapabilities(projection, target)?.supportsInterrupt !== true ||
+        latestProviderTurnForAttempt(projection.providerTurns, target.activeAttemptId)?.status !==
+          "running" ||
+        (yield* stopReachedRun(command, command.threadId, target.id))
+      ) {
+        return yield* (restartAttempt === undefined ? unattendedRefusal : stale());
+      }
+      yield* ensureQueueProviderAvailable(command, projection, modelSelection.instanceId, now);
+      if (restartAttempt === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: SKILL_REQUIRES_NEW_TURN,
+        });
+      }
+      // A plain interrupt drains the queue after settlement; thread Stop would hold it.
+      return yield* dispatchRunInterrupt(
+        {
+          type: "run.interrupt",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          runId: target.id,
+        },
+        events,
+        effects,
+        { attemptId: restartAttempt, stale },
+      );
+    }
     const releaseHold = Effect.gen(function* () {
       if (queuedRun.queueHeld !== true) return queuedRun;
       // Released first in line, a message that cannot start would keep the rest of the queue waiting.
@@ -15450,27 +15523,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
-    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
-    // The agent would decline this steer and queue it again, so it runs next like a command.
-    const needsOwnTurn =
-      !isCommand && target !== undefined && isLiveRun(target)
-        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
-            Effect.flatMap(
-              (adapter) =>
-                (target.providerThreadId === null
-                  ? undefined
-                  : adapter.needsOwnTurn?.({
-                      text: projectComposerContextForProvider({
-                        text: queuedMessage.text,
-                        records: queuedMessage.context?.records ?? [],
-                      }),
-                      providerThreadId: target.providerThreadId,
-                    })) ?? Effect.succeed(false),
-            ),
-            Effect.orElseSucceed(() => false),
-          )
-        : false;
-    if (isCommand || needsOwnTurn) {
+    if (isCommand) {
       if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
@@ -15493,9 +15546,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: isCommand
-            ? "Commands can't be sent into a running turn; it will run next."
-            : "Skills can't join a running turn; this message will run when the turn ends.",
+          cause: "Commands can't be sent into a running turn; it will run next.",
         });
       }
       return yield* stopRunForQueuedCommand({
@@ -17552,6 +17603,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    skillRestart?: {
+      readonly attemptId: RunAttemptId;
+      readonly stale: () => OrchestratorDispatchError;
+    },
   ) {
     const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
       turnItemTypes: [
@@ -17602,6 +17657,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ],
     });
     const hasBackgroundWork =
+      skillRestart === undefined &&
       run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
       derivePendingBackgroundWork({
         latestRun: run,
@@ -17623,6 +17679,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           candidate.runAttemptId === run.activeAttemptId &&
           (run.status === "running" || candidate.status === "running" || hasBackgroundWork),
       ) ?? (hasBackgroundWork ? yield* latestProviderTurn(providerThread.id) : undefined);
+    if (
+      skillRestart !== undefined &&
+      (run.status !== "running" ||
+        run.activeAttemptId !== skillRestart.attemptId ||
+        providerTurn?.status !== "running" ||
+        providerTurn.providerThreadId !== providerThread.id ||
+        providerThread.providerInstanceId !== run.providerInstanceId)
+    ) {
+      return yield* skillRestart.stale();
+    }
     const now = yield* DateTime.now;
     const {
       messages: [completionMessage],
@@ -17954,6 +18020,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
     if (Option.isNone(sessionOption)) {
+      if (skillRestart !== undefined) return yield* skillRestart.stale();
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
