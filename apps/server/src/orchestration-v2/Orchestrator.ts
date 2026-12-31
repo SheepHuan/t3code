@@ -625,6 +625,8 @@ function withQueuedContextLinks(
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+  /** Only a newly committed stop of an active watch can authorize a concurrent renewal. */
+  readonly stoppedWatchStartedAt?: IsoDateTime;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
 }
@@ -6720,6 +6722,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         });
     }
+    let stoppedWatchStartedAt: IsoDateTime | undefined;
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -7344,6 +7347,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
             return thread;
           }
+          if (
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            watch === undefined
+          ) {
+            stoppedWatchStartedAt = existing.watch?.startedAt;
+          }
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
               ? command.endedWatch
@@ -7889,7 +7899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
-    return abandonedEffects;
+    return { abandonedEffects, stoppedWatchStartedAt };
   });
 
   const dispatchProviderSessionDetach = Effect.fn("orchestrationV2.dispatch.providerSessionDetach")(
@@ -20258,6 +20268,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
       readonly drainAfterWorkspaceRelease?: true;
       readonly startsQueuedRun?: boolean;
+      readonly stoppedWatchStartedAt?: IsoDateTime;
     },
     OrchestratorV2Error
   > {
@@ -20277,6 +20288,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let stoppedWatchStartedAt: IsoDateTime | undefined;
     let drainAfterWorkspaceRelease: true | undefined;
     const recordDrainAfterWorkspaceRelease = () => {
       drainAfterWorkspaceRelease = true;
@@ -20558,7 +20570,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // The effects of the turns this archive stopped, which each thread's interrupt named.
         const abandoned = new Map<ThreadId, ReadonlyArray<OrchestrationEffectRequestV2["type"]>>();
         const own = yield* dispatchThreadMutation(command, events, effects);
-        if (own !== undefined) abandoned.set(command.threadId, own.effectTypes);
+        if (own?.abandonedEffects !== undefined)
+          abandoned.set(command.threadId, own.abandonedEffects.effectTypes);
         // Unarchive restores the side chats this parent's archive took, not ones archived before it.
         for (const threadId of cascadeIds) {
           const sideChatArchivedAt = (yield* findThread(threadId))?.archivedAt ?? null;
@@ -20582,7 +20595,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // A busy side chat stays active without blocking its parent's archive.
             "skip",
           );
-          if (sideChat !== undefined) abandoned.set(threadId, sideChat.effectTypes);
+          if (sideChat?.abandonedEffects !== undefined)
+            abandoned.set(threadId, sideChat.abandonedEffects.effectTypes);
         }
         if (abandoned.size > 0) {
           cancelUnsettledEffects = {
@@ -20618,9 +20632,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
       case "thread.model-selection.set":
-      case "provider.switch":
-        yield* dispatchThreadMutation(command, events, effects);
+      case "provider.switch": {
+        const mutation = yield* dispatchThreadMutation(command, events, effects);
+        stoppedWatchStartedAt = mutation?.stoppedWatchStartedAt;
         break;
+      }
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
         if (command.continuation !== undefined) {
@@ -20983,6 +20999,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
       ...(drainAfterWorkspaceRelease === undefined ? {} : { drainAfterWorkspaceRelease }),
+      ...(stoppedWatchStartedAt === undefined ? {} : { stoppedWatchStartedAt }),
       startsQueuedRun: yield* Ref.get(startsQueuedRun),
     };
   });
@@ -21522,6 +21539,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
+      ...(committed.committed && plan.stoppedWatchStartedAt !== undefined
+        ? { stoppedWatchStartedAt: plan.stoppedWatchStartedAt }
+        : {}),
       ...(committed.committed ? {} : { replayed: true as const }),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);
