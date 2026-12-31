@@ -387,6 +387,7 @@ const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 const STATUS_RESULT_CACHE_CAPACITY = 2_048;
 const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
 const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
+const PR_LOOKUP_NO_PR_CACHE_TTL = Duration.minutes(15);
 const PR_LOOKUP_FAILURE_BASE_TTL = Duration.seconds(20);
 const PR_LOOKUP_FAILURE_MAX_TTL = Duration.minutes(15);
 
@@ -2906,7 +2907,8 @@ export const make = Effect.gen(function* () {
           if (exit.value.ttlMs !== undefined) {
             return Duration.millis(Math.max(0, exit.value.ttlMs));
           }
-          return exit.value.latest?.state === "open"
+          if (exit.value.latest === null) return PR_LOOKUP_NO_PR_CACHE_TTL;
+          return exit.value.latest.state === "open"
             ? PR_LOOKUP_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
         }
@@ -4506,7 +4508,11 @@ export const make = Effect.gen(function* () {
                   } satisfies SharedHeadPrLookupResult;
                 }
                 const ttlMs = Duration.toMillis(
-                  latest?.state === "open" ? PR_LOOKUP_CACHE_TTL : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
+                  latest === null
+                    ? PR_LOOKUP_NO_PR_CACHE_TTL
+                    : latest.state === "open"
+                      ? PR_LOOKUP_CACHE_TTL
+                      : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL,
                 );
                 const expiresAtMs = completedAtMs + ttlMs;
                 storeSharedHeadPrResult(resultKey, {

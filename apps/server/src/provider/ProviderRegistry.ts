@@ -493,14 +493,48 @@ export const mergeProviderSnapshot = (
   };
 };
 
+const withoutCheckedAt = <T extends { readonly checkedAt?: unknown }>(
+  value: T,
+): Omit<T, "checkedAt"> => {
+  const { checkedAt: _checkedAt, ...rest } = value;
+  return rest;
+};
+
+const hasUnconfirmedStreamedUsage = (provider: ServerProvider): boolean => {
+  const limits = provider.usageLimits;
+  if (!limits) return false;
+  return usageProbeTime(provider) !== limits.checkedAt;
+};
+
+const withoutProbeTimestamps = (provider: ServerProvider): unknown => {
+  const { checkedAt: _checkedAt, usageLimits, versionAdvisory, ...rest } = provider;
+  return {
+    ...rest,
+    ...(usageLimits === undefined ? {} : { usageLimits: withoutCheckedAt(usageLimits) }),
+    ...(versionAdvisory === undefined
+      ? {}
+      : { versionAdvisory: withoutCheckedAt(versionAdvisory) }),
+  };
+};
+
+const hasProviderChanged = (
+  previous: ServerProvider | undefined,
+  next: ServerProvider,
+): boolean => {
+  if (previous === undefined) return true;
+  if (hasUnconfirmedStreamedUsage(previous) && !hasUnconfirmedStreamedUsage(next)) return true;
+  return !Equal.equals(withoutProbeTimestamps(previous), withoutProbeTimestamps(next));
+};
+
 const haveProvidersChanged = (
   previousProviders: ReadonlyArray<ServerProvider>,
   nextProviders: ReadonlyArray<ServerProvider>,
-): boolean =>
-  !Equal.equals(previousProviders, nextProviders) ||
-  nextProviders.some(
-    (provider, index) => usageProbeTime(provider) !== usageProbeTime(previousProviders[index]!),
+): boolean => {
+  if (previousProviders.length !== nextProviders.length) return true;
+  return nextProviders.some((provider, index) =>
+    hasProviderChanged(previousProviders[index], provider),
   );
+};
 
 const readAdapterCapabilities = (
   instance: ProviderInstance,
@@ -610,6 +644,7 @@ export const layer = Layer.effect(
       PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
       PubSub.shutdown,
     );
+    const persistedInstances = new Set<ProviderInstanceId>();
 
     const bootInstances = yield* instanceRegistry.listInstances;
     const bootSources = bootInstances.map(buildSnapshotSource);
@@ -666,6 +701,7 @@ export const layer = Layer.effect(
                   cachedDriver: cachedProvider.driver ?? null,
                 }).pipe(Effect.as(placeholder));
               }
+              persistedInstances.add(source.instanceId);
               return Effect.succeed(hydrateCachedProvider(correlation));
             }),
           );
@@ -688,9 +724,15 @@ export const layer = Layer.effect(
         manifest.compatibility,
         ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
       );
-    const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(
-      bootProviders.map((provider) => classifyCompatibility(provider, initialManifest)),
+    const initialProviders = bootProviders.map((provider) =>
+      classifyCompatibility(provider, initialManifest),
     );
+    const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(initialProviders);
+    let lastPublishedProviders: ReadonlyArray<ServerProvider> = initialProviders;
+    const publishProviders = (providers: ReadonlyArray<ServerProvider>) =>
+      Effect.sync(() => {
+        lastPublishedProviders = providers;
+      }).pipe(Effect.andThen(PubSub.publish(changesPubSub, providers)));
     const workspaceRefreshesRef = yield* Ref.make<
       ReadonlyMap<ProviderInstance, ReadonlyMap<string, Deferred.Deferred<void>>>
     >(new Map());
@@ -729,6 +771,11 @@ export const layer = Layer.effect(
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
+        Effect.tap(() =>
+          Effect.sync(() => {
+            persistedInstances.add(key);
+          }),
+        ),
         Effect.tapError(Effect.logError),
         Effect.ignore,
       );
@@ -787,29 +834,36 @@ export const layer = Layer.effect(
       options?: {
         readonly publish?: boolean;
         readonly persist?: boolean;
+        readonly publishCheckStamps?: boolean;
         readonly replace?: boolean;
         readonly source?: SnapshotSource;
       },
     ) {
       const manifest = yield* manifestService.current;
-      const { changed, providers, providersToPersist } = yield* Ref.modify(
+      const { shouldPublish, providers, providersToPersist } = yield* Ref.modify(
         providersRef,
         (previousProviders) => {
           const source = options?.source;
           if (source !== undefined) {
             if (source.seq < (committedSnapshotSeqs.get(source.instance) ?? 0)) {
-              const providersToPersist: Array<ServerProvider> = [];
               return [
-                { changed: false, providers: previousProviders, providersToPersist },
+                {
+                  shouldPublish:
+                    options?.publishCheckStamps === true &&
+                    !Equal.equals(lastPublishedProviders, previousProviders),
+                  providers: previousProviders,
+                  providersToPersist: [] as Array<ServerProvider>,
+                },
                 previousProviders,
               ];
             }
             committedSnapshotSeqs.set(source.instance, source.seq);
             nextProviders.forEach(clearResolvedUpdateState);
           }
-          const mergedProviders = new Map(
+          const previousByKey = new Map(
             previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
           );
+          const mergedProviders = new Map(previousByKey);
           const updatedKeys = new Set<ProviderInstanceId>();
 
           for (const rawProvider of nextProviders) {
@@ -830,26 +884,39 @@ export const layer = Layer.effect(
             ),
           );
           const changed = haveProvidersChanged(previousProviders, providers);
+          const checkStampChanged =
+            options?.publishCheckStamps === true &&
+            !Equal.equals(lastPublishedProviders, providers);
           const providersToPersist =
-            changed && options?.persist !== false
-              ? providers.filter((provider) => updatedKeys.has(snapshotInstanceKey(provider)))
+            options?.persist !== false
+              ? providers.filter((provider) => {
+                  const key = snapshotInstanceKey(provider);
+                  return (
+                    updatedKeys.has(key) &&
+                    (!persistedInstances.has(key) ||
+                      hasProviderChanged(previousByKey.get(key), provider))
+                  );
+                })
               : [];
           for (const provider of providersToPersist) {
             latestToPersist.set(snapshotInstanceKey(provider), provider);
           }
-          return [{ changed, providers, providersToPersist }, providers];
+          return [
+            { shouldPublish: changed || checkStampChanged, providers, providersToPersist },
+            providers,
+          ];
         },
       );
 
-      if (changed) {
+      if (providersToPersist.length > 0) {
         yield* Effect.forEach(providersToPersist, persistProvider, {
           concurrency: "unbounded",
           discard: true,
         });
-        if (options?.publish !== false) {
-          // A newer upsert may have committed and published during the cache write; never republish an older array.
-          yield* PubSub.publish(changesPubSub, yield* Ref.get(providersRef));
-        }
+      }
+      if (shouldPublish && options?.publish !== false) {
+        // A newer upsert may have committed and published during the cache write; never republish an older array.
+        yield* publishProviders(yield* Ref.get(providersRef));
       }
 
       return providers;
@@ -869,8 +936,12 @@ export const layer = Layer.effect(
     const syncProvider = Effect.fn("syncProvider", { attributes: routineSpan })(function* (
       provider: ServerProvider,
       source: SnapshotSource,
+      options?: { readonly publishCheckStamps?: boolean },
     ) {
-      const providers = yield* upsertProviders([provider], { source });
+      const providers = yield* upsertProviders([provider], {
+        source,
+        publishCheckStamps: options?.publishCheckStamps === true,
+      });
       yield* refreshCompatibility;
       return providers;
     });
@@ -905,7 +976,7 @@ export const layer = Layer.effect(
           return [[prev, next] as const, next];
         });
         if (haveProvidersChanged(previousProviders, providers)) {
-          yield* PubSub.publish(changesPubSub, yield* Ref.get(providersRef));
+          yield* publishProviders(yield* Ref.get(providersRef));
         }
         return providers;
       },
@@ -938,7 +1009,9 @@ export const layer = Layer.effect(
                 instanceId: instance.instanceId,
               }).pipe(Effect.andThen(Ref.get(providersRef)))
             : correlateSnapshotWithSource(providerSource, next.value.provider).pipe(
-                Effect.flatMap((provider) => syncProvider(provider, next.value.source)),
+                Effect.flatMap((provider) =>
+                  syncProvider(provider, next.value.source, { publishCheckStamps: true }),
+                ),
               ),
       });
     });
@@ -1438,7 +1511,7 @@ export const layer = Layer.effect(
             },
           );
           if (haveProvidersChanged(previousProviders, providers)) {
-            yield* PubSub.publish(changesPubSub, providers);
+            yield* publishProviders(providers);
           }
         }
 
@@ -1530,7 +1603,12 @@ export const layer = Layer.effect(
           },
         );
         if (haveProvidersChanged(previousProviders, providers)) {
-          yield* PubSub.publish(changesPubSub, providers);
+          yield* publishProviders(providers);
+        }
+        for (const instanceId of persistedInstances) {
+          if (!knownInstanceIds.has(instanceId)) {
+            persistedInstances.delete(instanceId);
+          }
         }
         MutableRef.update(maintenanceActionStatesRef, (previous) => {
           const next = new Map(previous);
@@ -1590,7 +1668,7 @@ export const layer = Layer.effect(
       }).pipe(
         Effect.tap(([previousProviders, nextProviders]) =>
           haveProvidersChanged(previousProviders, nextProviders)
-            ? PubSub.publish(changesPubSub, nextProviders)
+            ? publishProviders(nextProviders)
             : Effect.void,
         ),
         Effect.map(([, nextProviders]) => nextProviders),
@@ -1912,7 +1990,7 @@ export const layer = Layer.effect(
       }
       const { provider, source } = result.value;
       yield* correlateSnapshotWithSource(providerSource, provider).pipe(
-        Effect.flatMap((next) => syncProvider(next, source)),
+        Effect.flatMap((next) => syncProvider(next, source, { publishCheckStamps: true })),
       );
     });
 

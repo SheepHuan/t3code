@@ -41,6 +41,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -200,6 +201,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     readonly pullRequestService?: Partial<PullRequestService.PullRequestService["Service"]>;
     readonly resolveRepositoryIdentity?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"]["resolve"];
     readonly backgroundPolicy?: Partial<BackgroundPolicy.BackgroundPolicy["Service"]>;
+    readonly gitVcsDriver?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
     readonly fileSystem?: Parameters<typeof FileSystem.layerNoop>[0];
     readonly activation?: Effect.Effect<void>;
     readonly beforePullRequestSnapshot?: Effect.Effect<void, never, SqlClient.SqlClient>;
@@ -349,6 +351,12 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       pullRequestServiceTestLayer(options.pullRequestService),
       repositoryIdentityResolverTestLayer(options.resolveRepositoryIdentity),
       backgroundPolicyTestLayer(options.backgroundPolicy),
+      options.gitVcsDriver === undefined
+        ? Layer.empty
+        : Layer.succeed(
+            GitVcsDriver.GitVcsDriver,
+            options.gitVcsDriver as GitVcsDriver.GitVcsDriver["Service"],
+          ),
       Layer.succeed(ServerActivation.ServerActivation, options.activation ?? Effect.void),
       Layer.succeed(SecureRandom.SecureRandom, testCrypto),
       FileSystem.layerNoop(options.fileSystem ?? {}),
@@ -1994,5 +2002,372 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           expect(lookedUpBranches).toEqual(["feature/initial", "feature/switched"]);
         }).pipe(Effect.provide(dependencies));
       }),
+  );
+
+  it.effect(
+    "skips local-only branch PR lookups on unchanged head fingerprints within turn and sweep negative-cache windows",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        const thread = makeThread("no-pr-negative-cache-thread", { branch: "feature/no-pr" });
+        const project = defaultProject({ id: thread.projectId });
+        const sweeps = yield* Queue.unbounded<void>();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        let branchLookups = 0;
+        let localSha = "a".repeat(40);
+        let opportunisticSweeps = false;
+        const turnCompleted = (suffix: string) =>
+          runCompletedEvent(thread, null, { id: RunId.make(`run-${suffix}`) });
+        const refs = () => `refs/heads/feature/no-pr\0${localSha}\n`;
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          domainEvents: Stream.fromQueue(domainEvents),
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return null;
+              }),
+          },
+          gitVcsDriver: {
+            execute: (input) =>
+              Effect.succeed({
+                exitCode: 0 as never,
+                stdout: input.args[0] === "for-each-ref" ? refs() : "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.sync(() => opportunisticSweeps),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* Queue.offer(domainEvents, turnCompleted("first"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* TestClock.adjust("14 minutes");
+          yield* Queue.offer(domainEvents, turnCompleted("at-14m"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.offer(domainEvents, turnCompleted("at-15m"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+
+          yield* TestClock.adjust("30 minutes");
+          opportunisticSweeps = true;
+          yield* TestClock.adjust("1 minute");
+          opportunisticSweeps = false;
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect(
+    "refreshes a pushed branch's PR lookup after a turn even when its head fingerprint is unchanged",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        const thread = makeThread("pushed-branch-pr-thread", {
+          branch: "feature/pushed-pr",
+        });
+        const project = defaultProject({ id: thread.projectId });
+        const sweeps = yield* Queue.unbounded<void>();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        let branchLookups = 0;
+        let prAvailable = false;
+        const detected = {
+          number: 7,
+          url: "https://github.com/acme/project/pull/7",
+          title: "Opened via gh",
+          baseRef: "main",
+          headRef: "feature/pushed-pr",
+          state: "open" as const,
+          updatedAt: "2026-09-20T00:00:00.000Z",
+          closedAt: null,
+          mergedAt: null,
+          repositoryKey: "github.com/acme/project",
+        };
+        const refs = () =>
+          `refs/heads/feature/pushed-pr\0${"a".repeat(40)}\nrefs/remotes/origin/feature/pushed-pr\0${"b".repeat(40)}\n`;
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          domainEvents: Stream.fromQueue(domainEvents),
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          onDispatch: (command) => {
+            commands.push(command);
+          },
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return prAvailable ? detected : null;
+              }),
+          },
+          gitVcsDriver: {
+            execute: (input) =>
+              Effect.succeed({
+                exitCode: 0 as never,
+                stdout: input.args[0] === "for-each-ref" ? refs() : "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          prAvailable = true;
+          yield* Queue.offer(
+            domainEvents,
+            runCompletedEvent(thread, null, { id: RunId.make("run-pushed-pr") }),
+          );
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBeGreaterThan(1);
+          expect(commands).toContainEqual(
+            expect.objectContaining({
+              type: "thread.pull-request.sync",
+              threadId: thread.id,
+              branchPullRequest: expect.objectContaining({
+                number: 7,
+                url: detected.url,
+              }),
+            }),
+          );
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect(
+    "scheduled sweeps keep the 60-minute unchanged-head negative cache for pushed branches",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        const thread = makeThread("sweep-no-pr-thread", { branch: "feature/sweep-no-pr" });
+        const project = defaultProject({ id: thread.projectId });
+        const sweeps = yield* Queue.unbounded<void>();
+        let branchLookups = 0;
+        let opportunisticSweeps = false;
+        const refs = () =>
+          `refs/heads/feature/sweep-no-pr\0${"a".repeat(40)}\nrefs/remotes/origin/feature/sweep-no-pr\0${"b".repeat(40)}\n`;
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          domainEvents: Stream.never,
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return null;
+              }),
+          },
+          gitVcsDriver: {
+            execute: (input) =>
+              Effect.succeed({
+                exitCode: 0 as never,
+                stdout: input.args[0] === "for-each-ref" ? refs() : "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.sync(() => opportunisticSweeps),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* TestClock.adjust("30 minutes");
+          opportunisticSweeps = true;
+          yield* TestClock.adjust("1 minute");
+          opportunisticSweeps = false;
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* TestClock.adjust("29 minutes");
+          opportunisticSweeps = true;
+          yield* TestClock.adjust("1 minute");
+          opportunisticSweeps = false;
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect(
+    "invalidates the no-PR negative cache when the local head or remote tracking ref moves",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+        const thread = makeThread("no-pr-moving-head-thread", { branch: "feature/moving" });
+        const project = defaultProject({ id: thread.projectId });
+        const sweeps = yield* Queue.unbounded<void>();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        let branchLookups = 0;
+        let localSha = "a".repeat(40);
+        let remoteSha = "b".repeat(40);
+        const threadCreated = (suffix: string): OrchestrationV2DomainEvent => ({
+          type: "thread.created",
+          id: EventId.make(`event:${thread.id}:created:${suffix}`),
+          threadId: thread.id,
+          occurredAt: NOW,
+          payload: thread,
+        });
+        const refs = () =>
+          `refs/heads/feature/moving\0${localSha}\nrefs/remotes/origin/feature/moving\0${remoteSha}\n`;
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          domainEvents: Stream.fromQueue(domainEvents),
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return null;
+              }),
+          },
+          gitVcsDriver: {
+            execute: (input) =>
+              Effect.succeed({
+                exitCode: 0 as never,
+                stdout: input.args[0] === "for-each-ref" ? refs() : "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(false),
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          yield* Queue.offer(domainEvents, threadCreated("cached"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+
+          localSha = "c".repeat(40);
+          yield* Queue.offer(domainEvents, threadCreated("local-moved"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(2);
+
+          remoteSha = "d".repeat(40);
+          yield* Queue.offer(domainEvents, threadCreated("remote-moved"));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(3);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
+
+  it.effect("bypasses the no-PR negative cache after rollback and on thread.unsettled", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.toEpochMillis(NOW));
+      const thread = makeThread("no-pr-bypass-thread", { branch: "feature/bypass" });
+      const project = defaultProject({ id: thread.projectId });
+      const sweeps = yield* Queue.unbounded<void>();
+      const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      let branchLookups = 0;
+      const refs = () => `refs/heads/feature/bypass\0${"a".repeat(40)}\n`;
+      const unsettled = (suffix: string): OrchestrationV2DomainEvent => ({
+        id: EventId.make(`event:${thread.id}:unsettled:${suffix}`),
+        type: "thread.unsettled",
+        threadId: thread.id,
+        occurredAt: NOW,
+        payload: thread,
+      });
+      const dependencies = makeHarnessLayer({
+        projects: [project],
+        threads: [thread],
+        domainEvents: Stream.fromQueue(domainEvents),
+        onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+        gitManager: {
+          branchPullRequest: () =>
+            Effect.sync(() => {
+              branchLookups += 1;
+              return null;
+            }),
+        },
+        gitVcsDriver: {
+          execute: (input) =>
+            Effect.succeed({
+              exitCode: 0 as never,
+              stdout: input.args[0] === "for-each-ref" ? refs() : "",
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+            }),
+        },
+        resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+        backgroundPolicy: {
+          shouldRunOpportunisticWork: Effect.succeed(false),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadPullRequestService.make;
+        yield* service.start();
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+        expect(branchLookups).toBe(1);
+
+        yield* Queue.offer(domainEvents, checkpointCapturedEvent(thread.id, "stale"));
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+        expect(branchLookups).toBe(2);
+
+        yield* Queue.offer(domainEvents, unsettled("1"));
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+        expect(branchLookups).toBe(3);
+      }).pipe(Effect.provide(dependencies));
+    }),
   );
 });

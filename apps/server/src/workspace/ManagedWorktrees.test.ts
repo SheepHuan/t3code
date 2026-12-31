@@ -2314,7 +2314,9 @@ it.live(
 
         const { queries, trace } = traceSqlRouting();
 
+        const beforeMissingRestore = queries.length;
         yield* trace(service.restore({ threadId: ThreadId.make(`${memberThread.id}-missing`) }));
+        const missingRestoreQueries = queries.slice(beforeMissingRestore);
         const listed = yield* trace(service.list({}));
         assert.lengthOf(listed, 1);
         assert.equal(listed[0]!.id, group!.id);
@@ -2337,10 +2339,21 @@ it.live(
             entry.query.trimStart().startsWith("SELECT") &&
             entry.query.includes("managed_worktree_snapshots"),
         );
-        assert.lengthOf(snapshotReads, 4);
-        for (const entry of snapshotReads) {
+        const payloadReads = snapshotReads.filter((entry) => entry.query.includes("payload_json"));
+        assert.lengthOf(payloadReads, 4);
+        for (const entry of payloadReads) {
           assert.include(entry.query, "WHERE");
           assert.equal(entry.connection, "reader");
+        }
+        const presenceChecks = snapshotReads.filter((entry) =>
+          entry.query.includes("SELECT 1 AS present FROM managed_worktree_snapshots LIMIT 1"),
+        );
+        assert.lengthOf(presenceChecks, 1);
+        assert.equal(presenceChecks[0]!.connection, "reader");
+        assert.notInclude(presenceChecks[0]!.query, "payload_json");
+        for (const entry of missingRestoreQueries) {
+          if (!entry.query.includes("orchestration_v2_projection_threads")) continue;
+          assert.include(entry.query, "t.thread_id =");
         }
 
         const threadLookup = queries.find((entry) =>
@@ -2369,6 +2382,320 @@ it.live(
         assert.notMatch(scopeReads[0]!.query, /(?:SELECT|,)\s*(?:s\.)?payload_json\b/i);
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live("restore short-circuits on an empty snapshot table without scanning worktree threads", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { sql, thread } = context;
+    const padding = "x".repeat(16 * 1024);
+    yield* Effect.forEach(
+      Array.from({ length: 220 }, (_, index) => index),
+      (index) => {
+        const id = ThreadId.make(`bulk-worktree-thread-${index}`);
+        const payload = JSON.stringify({
+          id,
+          projectId: thread.projectId,
+          title: `Bulk ${index}`,
+          worktreePath: `/tmp/bulk-worktrees/${index}`,
+          padding,
+        });
+        return sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode,
+              interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${thread.projectId}, ${`Bulk ${index}`}, 'codex', 'full-access',
+              'default', 'now', 'now', ${payload}
+            )
+          `;
+      },
+      { discard: true },
+    );
+    const snapshotCounts = yield* sql<{ readonly count: number }>`
+        SELECT count(*) AS count FROM managed_worktree_snapshots
+      `;
+    assert.equal(snapshotCounts[0]!.count, 0);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const { queries, trace } = traceSqlRouting();
+      yield* trace(service.restore({ threadId: thread.id }));
+      assert.lengthOf(queries, 2);
+      for (const entry of queries) {
+        assert.equal(entry.connection, "reader");
+      }
+      assert.isDefined(
+        queries.find((entry) =>
+          entry.query.includes("FROM managed_worktree_snapshot_threads AS st"),
+        ),
+      );
+      assert.isDefined(
+        queries.find((entry) =>
+          entry.query.includes("SELECT 1 AS present FROM managed_worktree_snapshots LIMIT 1"),
+        ),
+      );
+      assert.isUndefined(
+        queries.find((entry) => entry.query.includes("orchestration_v2_projection_threads")),
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore point-looks-up the worktree thread without scanning when unrelated snapshots exist",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { sql, persist, thread } = context;
+      const padding = "x".repeat(16 * 1024);
+      yield* Effect.forEach(
+        Array.from({ length: 220 }, (_, index) => index),
+        (index) => {
+          const id = ThreadId.make(`bulk-worktree-thread-${index}`);
+          const payload = JSON.stringify({
+            id,
+            projectId: thread.projectId,
+            title: `Bulk ${index}`,
+            worktreePath: `/tmp/bulk-worktrees/${index}`,
+            padding,
+          });
+          return sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode,
+              interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${thread.projectId}, ${`Bulk ${index}`}, 'codex', 'full-access',
+              'default', 'now', 'now', ${payload}
+            )
+          `;
+        },
+        { discard: true },
+      );
+      const unrelatedRoot = "/tmp/unrelated-snapshot-checkout";
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+          id: "unrelated-snapshot",
+          threads: [],
+          resources: [
+            {
+              identity: { checkoutRoot: unrelatedRoot },
+              restoredIdentity: { checkoutRoot: unrelatedRoot },
+            },
+          ],
+        })})
+      `;
+      const target = {
+        ...thread,
+        id: ThreadId.make("unrelated-target-thread"),
+        title: "Unrelated target",
+        workspace: undefined,
+        worktreePath: "/tmp/bulk-worktrees/unrelated-target",
+      };
+      yield* persist(target);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const { queries, trace } = traceSqlRouting();
+        yield* trace(service.restore({ threadId: target.id }));
+        const threadQueries = queries.filter((entry) =>
+          entry.query.includes("FROM orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(threadQueries, 1);
+        assert.include(threadQueries[0]!.query, "WHERE t.thread_id =");
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${threadQueries[0]!.query}`,
+        ))
+          .map((row) => row.detail)
+          .join("\n");
+        assert.include(
+          plan,
+          "SEARCH t USING INDEX sqlite_autoindex_orchestration_v2_projection_threads_1 (thread_id=?)",
+        );
+        assert.notInclude(plan, "SCAN orchestration_v2_projection_threads");
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.live(
+  "restores removed worktrees for a thread added after removal that shares a snapshot checkout path",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, persist, resources, sql, thread } = context;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+        for (const resource of resources) {
+          assert.isFalse(yield* fs.exists(resource.checkoutRoot));
+        }
+        const subsetThread = {
+          ...thread,
+          id: ThreadId.make("post-removal-subset"),
+          title: "Post-removal subset",
+          workspace: undefined,
+          worktreePath: resources[0]!.checkoutRoot,
+        };
+        yield* persist(subsetThread);
+        const linked = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads
+          WHERE thread_id = ${subsetThread.id}
+        `;
+        assert.lengthOf(linked, 0);
+
+        yield* service.restore({ threadId: subsetThread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+
+        const [second] = yield* service.list({});
+        const [removedAgain] = yield* service.remove({
+          targets: [second!],
+          deleteIgnoredFiles: true,
+        });
+        assert.equal(removedAgain!.outcome, "removed", removedAgain!.detail);
+        const otherThread = {
+          ...thread,
+          id: ThreadId.make("post-removal-other-path"),
+          title: "Post-removal other path",
+          workspace: undefined,
+          worktreePath: resources[1]!.checkoutRoot,
+        };
+        yield* persist(otherThread);
+        const linkedOther = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads
+          WHERE thread_id = ${otherThread.id}
+        `;
+        assert.lengthOf(linkedOther, 0);
+
+        yield* service.restore({ threadId: otherThread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore ignores an unrelated stale snapshot overlapping a healthy thread's paths", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, resources, sql, thread } = context;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"stale-overlap"}, ${JSON.stringify({
+        id: "stale-overlap",
+        threads: [],
+        resources: [
+          {
+            identity: resources[0]!.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: "refs/t3/worktree-cleanup/stale-overlap/0",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+      const remaining = yield* sql<{ readonly group_id: string }>`
+        SELECT group_id FROM managed_worktree_snapshots
+      `;
+      assert.deepEqual(
+        remaining.map((row) => row.group_id),
+        ["stale-overlap"],
+      );
+      for (const resource of resources) {
+        assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+      }
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore prefers the snapshot matching the thread over an earlier overlapping stale snapshot",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, resources, sql, thread } = context;
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"stale-earlier"}, ${JSON.stringify({
+          id: "stale-earlier",
+          threads: [{ id: "thread:stale-owner" }],
+          resources: resources.map((resource, index) => ({
+            identity: resource.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: `refs/t3/worktree-cleanup/stale-earlier/${index}`,
+            removed: true,
+          })),
+        })})
+      `;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed!.outcome, "removed", removed!.detail);
+        yield* sql`DELETE FROM managed_worktree_snapshot_threads WHERE thread_id = ${thread.id}`;
+        const linked = yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM managed_worktree_snapshot_threads WHERE thread_id = ${thread.id}
+        `;
+        assert.lengthOf(linked, 0);
+        yield* service.restore({ threadId: thread.id });
+        for (const resource of resources) {
+          assert.isTrue(yield* fs.exists(resource.checkoutRoot));
+        }
+        const remaining = yield* sql<{ readonly group_id: string }>`
+          SELECT group_id FROM managed_worktree_snapshots ORDER BY group_id
+        `;
+        assert.deepEqual(
+          remaining.map((row) => row.group_id),
+          ["stale-earlier"],
+        );
+        const restored = yield* Ref.get(context.projection);
+        assert.notEqual(restored.thread.workspace!.id, context.workspace.id);
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore skips non-object snapshot resource entries without SQLite decode errors", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { resources, sql, thread } = context;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"string-resource"}, ${JSON.stringify({
+        id: "string-resource",
+        threads: [],
+        resources: [
+          "not-an-object",
+          {
+            identity: resources[0]!.identity,
+            branch: null,
+            commit: "0".repeat(40),
+            ref: "refs/t3/worktree-cleanup/string-resource/0",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+      const remaining = yield* sql<{ readonly group_id: string }>`
+        SELECT group_id FROM managed_worktree_snapshots
+      `;
+      assert.deepEqual(
+        remaining.map((row) => row.group_id),
+        ["string-resource"],
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
 it.effect("maintains managed_worktree_snapshot_threads across backfill and snapshot writes", () =>

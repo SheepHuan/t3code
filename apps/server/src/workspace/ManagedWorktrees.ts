@@ -375,7 +375,15 @@ const make = Effect.gen(function* () {
     readonly projectId: ProjectId;
     paths: string[];
   }
-  const readThreadPathIndex = Effect.fn("ManagedWorktrees.readThreadPathIndex")(function* () {
+  const hasAnySnapshot = Effect.fn("ManagedWorktrees.hasAnySnapshot")(function* () {
+    const rows = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present FROM managed_worktree_snapshots LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly);
+    return rows.length > 0;
+  });
+  const readThreadPathIndex = Effect.fn("ManagedWorktrees.readThreadPathIndex")(function* (
+    threadId?: ThreadId,
+  ) {
     const rows = yield* sql<{
       readonly thread_id: string;
       readonly project_id: string | null;
@@ -426,9 +434,11 @@ const make = Effect.gen(function* () {
           ELSE 0
         END AS invalid
       FROM orchestration_v2_projection_threads AS t
-      WHERE json_valid(t.payload_json) IS NOT 1
+      WHERE ${threadId === undefined ? sql`` : sql`t.thread_id = ${threadId} AND`} (
+        json_valid(t.payload_json) IS NOT 1
         OR json_extract(t.payload_json, '$.worktreePath') IS NOT NULL
         OR json_extract(t.payload_json, '$.workspace') IS NOT NULL
+      )
     `.pipe(NodeSqliteClient.readOnly);
     const invalidIds = new Set<ThreadId>();
     const entries: Array<ThreadPathIndexEntry> = [];
@@ -466,6 +476,70 @@ const make = Effect.gen(function* () {
       }
     }
     return entries;
+  });
+  const findCandidateSnapshotGroupIdsForPaths = Effect.fn(
+    "ManagedWorktrees.findCandidateSnapshotGroupIdsForPaths",
+  )(function* (targetPaths: ReadonlyArray<string>) {
+    const uniqueSorted = [...new Set(targetPaths)].sort();
+    const candidateGroupIds = new Set<string>();
+    if (uniqueSorted.length === 0) return candidateGroupIds;
+    const exactGroupId = yield* fingerprint(uniqueSorted);
+    const exactRows = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present FROM managed_worktree_snapshots WHERE group_id = ${exactGroupId} LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly);
+    if (exactRows.length > 0) candidateGroupIds.add(exactGroupId);
+    const rows = yield* sql<{
+      readonly group_id: string;
+      readonly checkout_root: string | null;
+      readonly restored_root: string | null;
+    }>`
+      SELECT
+        s.group_id,
+        json_extract(r.value, '$.identity.checkoutRoot') AS checkout_root,
+        json_extract(r.value, '$.restoredIdentity.checkoutRoot') AS restored_root
+      FROM managed_worktree_snapshots AS s,
+        json_each(
+          CASE
+            WHEN json_valid(s.payload_json) = 1
+              AND json_type(s.payload_json, '$.resources') = 'array'
+            THEN s.payload_json
+          END,
+          '$.resources'
+        ) AS r
+      WHERE r.type = 'object'
+    `.pipe(NodeSqliteClient.readOnly);
+    const uniqueRaw = new Set<string>();
+    for (const row of rows) {
+      for (const candidate of [row.checkout_root, row.restored_root]) {
+        if (typeof candidate === "string" && candidate.length > 0) uniqueRaw.add(candidate);
+      }
+    }
+    if (uniqueRaw.size === 0) return candidateGroupIds;
+    const rawList = [...uniqueRaw];
+    const resolved = yield* Effect.forEach(rawList, canonical, { concurrency: 16 });
+    const canonicalByRaw = new Map(rawList.map((raw, index) => [raw, resolved[index]!] as const));
+    const groupPaths = new Map<string, Set<string>>();
+    for (const row of rows) {
+      let paths = groupPaths.get(row.group_id);
+      if (paths === undefined) {
+        paths = new Set<string>();
+        groupPaths.set(row.group_id, paths);
+      }
+      for (const candidate of [row.checkout_root, row.restored_root]) {
+        if (typeof candidate === "string" && candidate.length > 0) {
+          paths.add(canonicalByRaw.get(candidate)!);
+        }
+      }
+    }
+    for (const [groupId, snapshotPaths] of groupPaths) {
+      const overlaps = [...snapshotPaths].some((snapshotPath) =>
+        uniqueSorted.some(
+          (targetPath) => contains(targetPath, snapshotPath) || contains(snapshotPath, targetPath),
+        ),
+      );
+      if (overlaps) candidateGroupIds.add(groupId);
+    }
+    return candidateGroupIds;
   });
   // Builds worktree groups from lightweight SQLite path projections and hydrates full thread
   // payloads only for surviving groups, avoiding repeated multi-megabyte JSON decodes per sweep.
@@ -2060,19 +2134,30 @@ const make = Effect.gen(function* () {
     input: ManagedWorktreesRestoreInput,
   ) {
     let saved = yield* findSnapshotForThread(input.threadId);
+    let group: Group | undefined;
     if (!saved) {
-      const candidateGroups = yield* inventory({
-        include: (entry) => entry.threads.some((thread) => thread.id === input.threadId),
+      if (!(yield* hasAnySnapshot())) return;
+      const targetEntries = yield* readThreadPathIndex(input.threadId);
+      const targetEntry = targetEntries[0];
+      if (targetEntry === undefined || targetEntry.paths.length === 0) return;
+      const resolvedPaths = yield* Effect.forEach(targetEntry.paths, canonical, {
+        concurrency: 16,
       });
-      for (const candidate of candidateGroups) {
-        saved = yield* findSnapshotByGroupId(candidate.id);
-        if (saved) break;
-      }
+      const candidateGroupIds = yield* findCandidateSnapshotGroupIdsForPaths(resolvedPaths);
+      if (candidateGroupIds.size === 0) return;
+      const matchingGroup = (yield* inventory({ groupIds: candidateGroupIds })).find((entry) =>
+        entry.threads.some((thread) => thread.id === input.threadId),
+      );
+      if (!matchingGroup) return;
+      saved = yield* findSnapshotByGroupId(matchingGroup.id);
+      if (!saved) return;
+      group = matchingGroup;
     }
-    if (!saved) return;
-    const group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
-      (entry) => entry.id === saved.id,
-    );
+    if (group === undefined) {
+      group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
+        (entry) => entry.id === saved.id,
+      );
+    }
     if (!group)
       return yield* new ManagedWorktreeError({
         detail: "The saved worktree group no longer matches its threads.",

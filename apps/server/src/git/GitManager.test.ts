@@ -1661,6 +1661,49 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("caches a branch without a PR for 15 minutes while its headSha is unchanged", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/no-pr"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/no-pr"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+
+      const { manager, providerCalls } = yield* makeManager({
+        providerScenario: { prListOtherwise: [] },
+      });
+      const lookup = (options?: { refresh?: boolean }) =>
+        manager.branchPullRequest({ cwd: repoDir, branch: "feature/no-pr" }, options);
+
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      yield* TestClock.adjust("14 minutes");
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(1);
+
+      yield* TestClock.adjust("1 minute");
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(2);
+
+      NodeFS.writeFileSync(NodePath.join(repoDir, "no-pr.txt"), "new work\n");
+      yield* runGit(repoDir, ["add", "no-pr.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "New work"]);
+      yield* manager.invalidateStatus(repoDir);
+      expect(yield* lookup()).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(3);
+
+      NodeFS.writeFileSync(NodePath.join(repoDir, "no-pr-2.txt"), "more work\n");
+      yield* runGit(repoDir, ["add", "no-pr-2.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "More work"]);
+      expect(yield* lookup({ refresh: true })).toBeNull();
+      expect(listed(providerCalls)).toHaveLength(4);
+    }),
+  );
+
   it.effect("branch PR lookup uses a saved tracked branch without changing checkout", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -9440,11 +9483,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           },
         });
 
-        // 1. Track repoDir's outer lookup key under the branch, then expire its 5-minute negative TTL.
+        // 1. Track repoDir's outer lookup key under the branch, then expire its 15-minute negative TTL.
         expect(
           yield* manager.branchPullRequest({ cwd: repoDir, branch }, { confirmTerminal: false }),
         ).toBeNull();
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("15 minutes");
 
         // 2. Start a stalled background lookup for the same tracked outer key on repoDir.
         const bgFiber = yield* manager
