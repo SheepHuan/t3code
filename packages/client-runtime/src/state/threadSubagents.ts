@@ -327,6 +327,8 @@ export function resolveShellReconciledSubagentTiming(
 export function reconcileProjectedSubagentWithShell(
   subagent: Subagent,
   childShell: SubagentShellTimingSource | null,
+  /** `toServerClock(childEnv, 0) - toServerClock(parentEnv, 0)` when timestamps come from two environments. */
+  clockOffsetDeltaMs = 0,
 ): Subagent {
   if (
     childShell === null ||
@@ -335,8 +337,11 @@ export function reconcileProjectedSubagentWithShell(
   ) {
     return subagent;
   }
+  const agentRefMs = dateTimeMillis(
+    subagent.completedAt ?? subagent.updatedAt ?? subagent.startedAt,
+  );
   const timing = resolveShellReconciledSubagentTiming(
-    dateTimeMillis(subagent.completedAt ?? subagent.updatedAt ?? subagent.startedAt),
+    agentRefMs > 0 ? agentRefMs + clockOffsetDeltaMs : agentRefMs,
     childShell,
   );
   if (timing === null) return subagent;
@@ -383,7 +388,10 @@ export type OverviewSubagentStopTarget =
 export function resolveOverviewSubagentStopTarget(input: {
   readonly subagent: Subagent | null;
   readonly childThreadId: ThreadId | null;
-  readonly childShell: Pick<OrchestrationV2ThreadShell, "lineage" | "creationSource"> | null;
+  readonly childShell:
+    | (Pick<OrchestrationV2ThreadShell, "lineage" | "creationSource"> &
+        Partial<Pick<OrchestrationV2ThreadShell, "delegatedFrom">>)
+    | null;
   readonly active: boolean;
 }): OverviewSubagentStopTarget | null {
   if (input.subagent !== null) {
