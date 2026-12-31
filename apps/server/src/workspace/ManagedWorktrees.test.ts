@@ -2341,6 +2341,101 @@ it.live(
 );
 
 it.live(
+  "restore fails closed for corrupt target group snapshots while skipping unrelated corrupt snapshots",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, persist, sql, temp, thread } = context;
+      const unrelatedThread = {
+        ...thread,
+        id: ThreadId.make(`${thread.id}-unrelated`),
+        workspace: undefined,
+        worktreePath: path.join(temp, "other-checkout"),
+      };
+      yield* persist(unrelatedThread);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [group] = yield* service.list({});
+        assert.isDefined(group);
+        const corruptPayloads = [
+          "{not-json",
+          JSON.stringify({
+            id: group!.id,
+            threads: [],
+            resources: [
+              {
+                identity: {
+                  checkoutRoot: "\t",
+                  gitDir: "/tmp/git",
+                  commonDir: "/tmp/git",
+                  gitDirIdentity: "id",
+                  commonDirIdentity: "id",
+                },
+                branch: null,
+                commit: "sha",
+                ref: "refs/heads/main",
+                removed: true,
+              },
+            ],
+          }),
+        ];
+        for (const payload of corruptPayloads) {
+          yield* sql`
+            INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+            VALUES (${group!.id}, ${payload})
+            ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json
+          `;
+
+          const targetError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+          assert.isDefined(targetError);
+
+          yield* service.restore({ threadId: unrelatedThread.id });
+        }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore ignores non-NotFound errors from unrelated snapshot checkout roots", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, sql, temp, thread } = context;
+    const loopA = path.join(temp, "loop-a");
+    const loopB = path.join(temp, "loop-b");
+    yield* fs.symlink(loopB, loopA);
+    yield* fs.symlink(loopA, loopB);
+    const payload = JSON.stringify({
+      id: "loop-snapshot-group",
+      threads: [],
+      resources: [
+        {
+          identity: {
+            checkoutRoot: loopA,
+            gitDir: path.join(loopA, ".git"),
+            commonDir: path.join(loopA, ".git"),
+            gitDirIdentity: "loop",
+            commonDirIdentity: "loop",
+          },
+          branch: null,
+          commit: "loop",
+          ref: "refs/heads/loop",
+          removed: true,
+        },
+      ],
+    });
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"loop-snapshot-group"}, ${payload})
+    `;
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      yield* service.restore({ threadId: thread.id });
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
   "restore and targeted list query snapshots on reader connections without decoding unrelated snapshots",
   () =>
     Effect.gen(function* () {

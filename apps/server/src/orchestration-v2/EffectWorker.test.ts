@@ -35,6 +35,7 @@ import * as Tracer from "effect/Tracer";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -162,6 +163,7 @@ const makeLaunchProviderInstance = (input: {
 const layerLaunchProviders = (
   instances: ReadonlyArray<ProviderInstance>,
   providers: ReadonlyArray<ServerProvider>,
+  providersRef?: Ref.Ref<ReadonlyArray<ServerProvider>>,
 ) =>
   Layer.merge(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -171,89 +173,134 @@ const layerLaunchProviders = (
       streamChanges: Stream.empty,
       subscribeChanges: Effect.never,
     }),
-    ProviderRegistryMock.layer(providers),
+    providersRef
+      ? Layer.effect(
+          ProviderRegistry.ProviderRegistry,
+          Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+            ...registry,
+            getProviders: Ref.get(providersRef),
+          })),
+        ).pipe(Layer.provide(ProviderRegistryMock.layer(providers)))
+      : ProviderRegistryMock.layer(providers),
   );
 
-it.effect("observe reads only the target provider snapshot and emits no per-snapshot spans", () =>
-  Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    const checkedAt = DateTime.formatIso(now);
-    const targetId = ProviderInstanceId.make("codex-independent");
-    const unrelatedId = ProviderInstanceId.make("claude-unrelated");
-    const targetDriver = ProviderDriverKind.make("codex");
-    const unrelatedDriver = ProviderDriverKind.make("claudeAgent");
-    const unrelatedReads = yield* Ref.make(0);
-    const targetSnapshot = makeLaunchProviderSnapshot({
-      instanceId: targetId,
-      driver: targetDriver,
-      auth: { status: "authenticated", email: "target@example.test" },
-      checkedAt,
-    });
-    const unrelatedSnapshot = makeLaunchProviderSnapshot({
-      instanceId: unrelatedId,
-      driver: unrelatedDriver,
-      auth: { status: "authenticated", email: "unrelated@example.test" },
-      checkedAt,
-    });
-    const instances = [
-      makeLaunchProviderInstance({
+it.effect(
+  "observe emits no per-snapshot spans and reads a target provider-owned snapshot once",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const siblingCheckedAt = DateTime.formatIso(DateTime.add(now, { seconds: 1 }));
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 10 }));
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const targetId = ProviderInstanceId.make("claude-provider-a");
+      const siblingId = ProviderInstanceId.make("claude-provider-b");
+      const targetReads = yield* Ref.make(0);
+      const targetSubSnapshot = makeLaunchProviderSnapshot({
         instanceId: targetId,
-        driverKind: targetDriver,
-        getSnapshot: Effect.succeed(targetSnapshot),
-      }),
-      makeLaunchProviderInstance({
-        instanceId: unrelatedId,
-        driverKind: unrelatedDriver,
-        credentialBinding: { owner: "provider", key: "unrelated-account" },
-        getSnapshot: Ref.updateAndGet(unrelatedReads, (count) => count + 1).pipe(
-          Effect.as(unrelatedSnapshot),
-        ),
-      }),
-    ];
-    const layer = DelegateLaunches.layer.pipe(
-      Layer.provide(layerLaunchProviders(instances, [targetSnapshot, unrelatedSnapshot])),
-    );
-    yield* Effect.gen(function* () {
-      const launches = yield* DelegateLaunches.DelegateLaunches;
-      const spans: Array<string> = [];
-      const tracer = Tracer.make({
-        span: (options) => {
-          const span = new Tracer.NativeSpan(options);
-          const end = span.end.bind(span);
-          span.end = (endTime, exit) => {
-            end(endTime, exit);
-            if (span.name.startsWith("DelegateLaunches.")) spans.push(span.name);
-          };
-          return span;
+        driver,
+        auth: { status: "authenticated", email: "shared@example.test" },
+        checkedAt: DateTime.formatIso(now),
+      });
+      const targetApiKeySnapshot = makeLaunchProviderSnapshot({
+        instanceId: targetId,
+        driver,
+        auth: { status: "authenticated", type: "apiKey" },
+        checkedAt: siblingCheckedAt,
+      });
+      const siblingSnapshot = makeLaunchProviderSnapshot({
+        instanceId: siblingId,
+        driver,
+        auth: {
+          status: "authenticated",
+          email: "shared@example.test",
+          workspaceId: "workspace-sibling",
+        },
+        checkedAt: siblingCheckedAt,
+        usageLimits: {
+          checkedAt: siblingCheckedAt,
+          windows: [
+            {
+              id: "five_hour",
+              kind: "session",
+              label: "5-hour",
+              usedPercent: 100,
+              resetsAt: resetAt,
+            },
+          ],
         },
       });
-      yield* launches
-        .observe(
-          targetId,
-          {
-            id: TurnItemId.make("retry:independent-instance"),
-            providerThreadId,
-            startedAt: now,
-            status: "running",
-            failure: {
-              class: "transport_error",
-              code: "429",
-              message: "429 Too Many Requests",
-              retryable: true,
-            },
-            retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
-            updatedAt: now,
+      const instances = [
+        makeLaunchProviderInstance({
+          instanceId: targetId,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-provider-account" },
+          getSnapshot: Ref.updateAndGet(targetReads, (count) => count + 1).pipe(
+            Effect.map((count) => (count === 1 ? targetSubSnapshot : targetApiKeySnapshot)),
+          ),
+        }),
+        makeLaunchProviderInstance({
+          instanceId: siblingId,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-provider-account" },
+          getSnapshot: Effect.succeed(siblingSnapshot),
+        }),
+      ];
+      const layer = DelegateLaunches.layer.pipe(
+        Layer.provide(layerLaunchProviders(instances, [targetSubSnapshot, siblingSnapshot])),
+      );
+      yield* Effect.gen(function* () {
+        const launches = yield* DelegateLaunches.DelegateLaunches;
+        const observedLogins: Array<ServerProvider["auth"] | undefined> = [];
+        const spans: Array<string> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              if (span.name.startsWith("DelegateLaunches.")) spans.push(span.name);
+            };
+            return span;
           },
-          { timedRetries: new Map(), rateLimited: true },
-        )
-        .pipe(Effect.withTracer(tracer));
+        });
+        yield* launches
+          .observe(
+            targetId,
+            {
+              id: TurnItemId.make("retry:provider-owned-flip"),
+              providerThreadId,
+              startedAt: now,
+              status: "running",
+              failure: {
+                class: "usage_limit",
+                code: "usageLimitExceeded",
+                message: "Plan limit reached.",
+                resetAt: null,
+                retryable: null,
+              },
+              retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+              updatedAt: now,
+            },
+            {
+              timedRetries: new Map(),
+              isUsageLoginCurrent: (auth) => {
+                observedLogins.push(auth);
+                return true;
+              },
+            },
+          )
+          .pipe(Effect.withTracer(tracer));
 
-      assert.equal(yield* Ref.get(unrelatedReads), 0);
-      assert.include(spans, "DelegateLaunches.observe");
-      assert.notInclude(spans, "DelegateLaunches.accountKey");
-      assert.notInclude(spans, "DelegateLaunches.accountSnapshots");
-    }).pipe(Effect.provide(layer));
-  }),
+        assert.equal(yield* Ref.get(targetReads), 1);
+        assert.deepEqual(
+          observedLogins.map((auth) => auth?.workspaceId),
+          ["workspace-sibling"],
+        );
+        assert.include(spans, "DelegateLaunches.observe");
+        assert.notInclude(spans, "DelegateLaunches.accountKey");
+        assert.notInclude(spans, "DelegateLaunches.accountSnapshots");
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect("shared credential bindings still synchronize sibling login and quota state", () =>
@@ -349,6 +396,259 @@ it.effect("shared credential bindings still synchronize sibling login and quota 
       );
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect(
+  "observe keeps a live apiKey instance isolated from a shared provider binding when registry lags and probes degrade to unknown",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const checkedAt = DateTime.formatIso(now);
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 10 }));
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const otherId = ProviderInstanceId.make("codex-other");
+      const targetId = ProviderInstanceId.make("claude-b");
+      const subId = ProviderInstanceId.make("claude-c");
+      const otherSnapshot = makeLaunchProviderSnapshot({
+        instanceId: otherId,
+        driver: ProviderDriverKind.make("codex"),
+        auth: { status: "authenticated", email: "other@example.test" },
+        checkedAt,
+      });
+      const staleSubSnapshot = makeLaunchProviderSnapshot({
+        instanceId: targetId,
+        driver,
+        auth: { status: "authenticated", email: "old-sub@example.test" },
+        checkedAt,
+      });
+      const apiKeySnapshot = makeLaunchProviderSnapshot({
+        instanceId: targetId,
+        driver,
+        auth: { status: "authenticated", type: "apiKey" },
+        checkedAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
+      });
+      const degradedSnapshot = makeLaunchProviderSnapshot({
+        instanceId: targetId,
+        driver,
+        auth: { status: "unknown" },
+        checkedAt: DateTime.formatIso(DateTime.add(now, { seconds: 2 })),
+      });
+      const subSnapshot = makeLaunchProviderSnapshot({
+        instanceId: subId,
+        driver,
+        auth: { status: "authenticated", email: "sub@example.test" },
+        checkedAt,
+      });
+      const liveSnapshot = yield* Ref.make<ServerProvider>(apiKeySnapshot);
+      const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([
+        otherSnapshot,
+        staleSubSnapshot,
+        subSnapshot,
+      ]);
+      const instances = [
+        makeLaunchProviderInstance({
+          instanceId: otherId,
+          driverKind: ProviderDriverKind.make("codex"),
+          getSnapshot: Effect.succeed(otherSnapshot),
+        }),
+        makeLaunchProviderInstance({
+          instanceId: targetId,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-provider-binding" },
+          getSnapshot: Ref.get(liveSnapshot),
+        }),
+        makeLaunchProviderInstance({
+          instanceId: subId,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-provider-binding" },
+          getSnapshot: Effect.succeed(subSnapshot),
+        }),
+      ];
+      const layer = DelegateLaunches.layer.pipe(
+        Layer.provide(
+          layerLaunchProviders(
+            instances,
+            [otherSnapshot, staleSubSnapshot, subSnapshot],
+            providersRef,
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const launches = yield* DelegateLaunches.DelegateLaunches;
+        // Unrelated 429 must still classify provider-owned instances from live snapshots.
+        yield* launches.observe(
+          otherId,
+          {
+            id: TurnItemId.make("retry:other-429"),
+            providerThreadId,
+            startedAt: now,
+            status: "running",
+            failure: {
+              class: "transport_error",
+              code: "429",
+              message: "429 Too Many Requests",
+              retryable: true,
+            },
+            retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+            updatedAt: now,
+          },
+          { timedRetries: new Map(), rateLimited: true },
+        );
+
+        // Both live snapshot and registry cache degrade to unknown.
+        yield* Ref.set(liveSnapshot, degradedSnapshot);
+        yield* Ref.set(providersRef, [otherSnapshot, degradedSnapshot, subSnapshot]);
+        yield* launches.observe(
+          targetId,
+          {
+            id: TurnItemId.make("retry:b-api-key-limit"),
+            providerThreadId,
+            startedAt: now,
+            status: "failed",
+            failure: {
+              class: "usage_limit",
+              code: "usageLimitExceeded",
+              message: "API key limit reached.",
+              resetAt,
+              retryable: false,
+            },
+            updatedAt: now,
+          },
+          { timedRetries: new Map() },
+        );
+
+        const blockedAfterDegrade = yield* launches.quotaBlocks;
+        assert.deepEqual(
+          blockedAfterDegrade.map(([instanceId]) => instanceId),
+          [targetId],
+        );
+
+        // Recovering live apiKey auth keeps the quota block scoped to targetId.
+        yield* Ref.set(liveSnapshot, apiKeySnapshot);
+        const blockedAfterRecover = yield* launches.quotaBlocks;
+        assert.deepEqual(
+          blockedAfterRecover.map(([instanceId]) => instanceId),
+          [targetId],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "observe preserves registry snapshot order during cross-migration of shared provider bindings",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const checkedAt = DateTime.formatIso(now);
+      const laterCheckedAt = DateTime.formatIso(DateTime.add(now, { seconds: 1 }));
+      const switchedCheckedAt = DateTime.formatIso(DateTime.add(now, { seconds: 2 }));
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 10 }));
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const instanceB = ProviderInstanceId.make("claude-cross-b");
+      const instanceA = ProviderInstanceId.make("claude-cross-a");
+      const subSnapshotB = makeLaunchProviderSnapshot({
+        instanceId: instanceB,
+        driver,
+        auth: { status: "authenticated", email: "sub@example.test" },
+        checkedAt,
+      });
+      const apiKeySnapshotB = makeLaunchProviderSnapshot({
+        instanceId: instanceB,
+        driver,
+        auth: { status: "authenticated", type: "apiKey" },
+        checkedAt: switchedCheckedAt,
+      });
+      const cachedApiKeySnapshotA = makeLaunchProviderSnapshot({
+        instanceId: instanceA,
+        driver,
+        auth: { status: "authenticated", type: "apiKey" },
+        checkedAt,
+      });
+      const unknownSnapshotA = makeLaunchProviderSnapshot({
+        instanceId: instanceA,
+        driver,
+        auth: { status: "unknown" },
+        checkedAt: laterCheckedAt,
+      });
+      const subSnapshotA = makeLaunchProviderSnapshot({
+        instanceId: instanceA,
+        driver,
+        auth: { status: "authenticated", email: "sub@example.test" },
+        checkedAt: switchedCheckedAt,
+      });
+      const liveB = yield* Ref.make<ServerProvider>(subSnapshotB);
+      const liveA = yield* Ref.make<ServerProvider>(unknownSnapshotA);
+      const registrySnapshots: ReadonlyArray<ServerProvider> = [
+        subSnapshotB,
+        cachedApiKeySnapshotA,
+      ];
+      const instances = [
+        makeLaunchProviderInstance({
+          instanceId: instanceB,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-cross-migration" },
+          getSnapshot: Ref.get(liveB),
+        }),
+        makeLaunchProviderInstance({
+          instanceId: instanceA,
+          driverKind: driver,
+          credentialBinding: { owner: "provider", key: "shared-cross-migration" },
+          getSnapshot: Ref.get(liveA),
+        }),
+      ];
+      const layer = DelegateLaunches.layer.pipe(
+        Layer.provide(layerLaunchProviders(instances, registrySnapshots)),
+      );
+      yield* Effect.gen(function* () {
+        const launches = yield* DelegateLaunches.DelegateLaunches;
+        yield* launches.observe(
+          instanceA,
+          {
+            id: TurnItemId.make("retry:cross-a-limit"),
+            providerThreadId,
+            startedAt: now,
+            status: "failed",
+            failure: {
+              class: "usage_limit",
+              code: "usageLimitExceeded",
+              message: "API key limit reached.",
+              resetAt,
+              retryable: false,
+            },
+            updatedAt: now,
+          },
+          { timedRetries: new Map() },
+        );
+
+        // A switches to the subscription login while B switches to apiKey before registry refresh.
+        yield* Ref.set(liveA, subSnapshotA);
+        yield* Ref.set(liveB, apiKeySnapshotB);
+        yield* launches.observe(
+          instanceA,
+          {
+            id: TurnItemId.make("retry:cross-a-429"),
+            providerThreadId,
+            startedAt: now,
+            status: "running",
+            failure: {
+              class: "transport_error",
+              code: "429",
+              message: "429 Too Many Requests",
+              retryable: true,
+            },
+            retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+            updatedAt: now,
+          },
+          { timedRetries: new Map(), rateLimited: true },
+        );
+
+        const blocked = yield* launches.quotaBlocks;
+        assert.deepEqual(
+          blocked.map(([instanceId]) => instanceId),
+          [instanceA],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect(

@@ -3392,7 +3392,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
       CROSS JOIN orchestration_v2_projection_nodes AS owner
         ON owner.node_id = owned.owner_node_id
-      WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+      -- Range bound skips NULL entries even when ANALYZE sees a mostly-NULL owner index.
+      WHERE owned.owner_node_id >= '' AND owner.thread_id = ${threadId}
     `;
 
     const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
@@ -6763,7 +6764,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ${filter.providerThreadIds === undefined ? sql`` : sql`WHERE pt.provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))`}
             ORDER BY COALESCE(pt.first_run_ordinal, 0), pt.provider_thread_id ASC
           `
-                : sql<PayloadRow>`
+                : filter?.providerThreadIds !== undefined &&
+                    filter.omitSettledSubagentRecords !== true
+                  ? // Seek requested IDs by primary key before checking visibility; materializing
+                    // the UNION walks every subagent of the thread even for a single-ID lookup.
+                    sql<PayloadRow>`
+            SELECT pt.payload_json
+            FROM orchestration_v2_projection_provider_threads AS pt
+            WHERE pt.provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerThreadIds)}))
+              AND (
+                pt.thread_id = ${threadId}
+                OR (
+                  pt.owner_node_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM orchestration_v2_projection_nodes AS owner
+                    WHERE owner.node_id = pt.owner_node_id
+                      AND owner.thread_id = ${threadId}
+                  )
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM orchestration_v2_projection_subagents AS sub
+                  WHERE sub.provider_thread_id = pt.provider_thread_id
+                    AND sub.thread_id = ${threadId}
+                )
+              )
+            ORDER BY COALESCE(pt.first_run_ordinal, 0), pt.provider_thread_id ASC
+          `
+                  : sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_threads
             WHERE ${
@@ -9033,7 +9062,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
                   CROSS JOIN orchestration_v2_projection_nodes AS owner
                     ON owner.node_id = owned.owner_node_id
-                  WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+                  -- Range bound skips NULL entries even when ANALYZE sees a mostly-NULL owner index.
+                  WHERE owned.owner_node_id >= '' AND owner.thread_id = ${threadId}
                   UNION
                   SELECT provider_thread_id FROM orchestration_v2_projection_subagents
                   WHERE thread_id = ${threadId} AND provider_thread_id IS NOT NULL

@@ -478,59 +478,70 @@ const make = Effect.gen(function* () {
     }
   };
 
-  // Covered by the enclosing service span; observe runs this for every provider snapshot.
-  const accountSnapshots = Effect.fnUntraced(function* (snapshots: readonly ServerProvider[]) {
+  // Covered by the enclosing service span; observe and provider change sync run this on snapshots.
+  const accountSnapshots = Effect.fnUntraced(function* (
+    snapshots: readonly ServerProvider[],
+    targetInstanceId?: ProviderInstanceId,
+  ) {
     const sources = new Map<ProviderInstanceId, { key: string; provider: ServerProvider }>();
     for (const snapshot of snapshots) {
       const { key, provider } = yield* accountKey(snapshot.instanceId, snapshot);
       sources.set(snapshot.instanceId, { key, provider: provider ?? snapshot });
     }
+    const targetSource =
+      targetInstanceId === undefined
+        ? undefined
+        : (sources.get(targetInstanceId) ?? (yield* accountKey(targetInstanceId)));
+    const targetKey = targetSource?.key;
     const latest = new Map<string, UsageReport[]>();
-    for (const report of sources.values().flatMap(({ provider }) => usageReports(provider))) {
-      const { key } = sources.get(report.instanceId)!;
-      const { usageLimits } = report;
-      if (report.driver === "opencode" && usageLimits) {
-        // A Console budget can cover several upstreams, or selected models on each.
-        const pools = new Map<string, ServerProviderUsageWindow[]>();
-        const go = launchKey(key, "opencode-go/");
-        pools.set(go, []);
-        const held = new Map<string, QuotaHold>();
-        // A workspace switch can remove coverage for an entire upstream.
-        for (const [pool, account] of accounts) {
-          if (!account.modelResets.size || (pool !== key && !pool.startsWith(`${key}\0`))) continue;
-          for (const [id, hold] of account.modelResets) held.set(id, hold);
-          // A failed provider listing leaves all-spend budgets without aliases.
-          pools.set(
-            pool,
-            usageLimits.windows.filter(
-              (w) => w.providerIds?.length === 0 && account.modelResets.has(w.id),
-            ),
-          );
-        }
-        for (const window of usageLimits.windows) {
-          const previous = held.get(window.id);
-          for (const pool of openCodePools(report.instanceId, window)) {
-            // A budget can move to an entirely new set of aliases in one refresh.
-            if (
-              previous &&
-              window.usedPercent >= 100 &&
-              !accounts.get(pool)?.modelResets.has(window.id)
-            )
-              accountFor(pool).modelResets.set(window.id, previous);
-            const windows = pools.get(pool) ?? [];
-            windows.push(window);
-            pools.set(pool, windows);
+    for (const { key, provider } of sources.values()) {
+      if (targetKey !== undefined && key !== targetKey) continue;
+      for (const report of usageReports(provider)) {
+        const { usageLimits } = report;
+        if (report.driver === "opencode" && usageLimits) {
+          // A Console budget can cover several upstreams, or selected models on each.
+          const pools = new Map<string, ServerProviderUsageWindow[]>();
+          const go = launchKey(key, "opencode-go/");
+          pools.set(go, []);
+          const held = new Map<string, QuotaHold>();
+          // A workspace switch can remove coverage for an entire upstream.
+          for (const [pool, account] of accounts) {
+            if (!account.modelResets.size || (pool !== key && !pool.startsWith(`${key}\0`)))
+              continue;
+            for (const [id, hold] of account.modelResets) held.set(id, hold);
+            // A failed provider listing leaves all-spend budgets without aliases.
+            pools.set(
+              pool,
+              usageLimits.windows.filter(
+                (w) => w.providerIds?.length === 0 && account.modelResets.has(w.id),
+              ),
+            );
           }
+          for (const window of usageLimits.windows) {
+            const previous = held.get(window.id);
+            for (const pool of openCodePools(report.instanceId, window)) {
+              // A budget can move to an entirely new set of aliases in one refresh.
+              if (
+                previous &&
+                window.usedPercent >= 100 &&
+                !accounts.get(pool)?.modelResets.has(window.id)
+              )
+                accountFor(pool).modelResets.set(window.id, previous);
+              const windows = pools.get(pool) ?? [];
+              windows.push(window);
+              pools.set(pool, windows);
+            }
+          }
+          for (const [pool, windows] of pools) {
+            const source =
+              pool === go ? usageLimits : (workspaceUsage.get(usageLimits) ?? usageLimits);
+            latest.set(pool, [{ ...report, usageLimits: { ...source, windows } }]);
+          }
+        } else {
+          const reports = latest.get(key);
+          if (reports) reports.push(report);
+          else latest.set(key, [report]);
         }
-        for (const [pool, windows] of pools) {
-          const source =
-            pool === go ? usageLimits : (workspaceUsage.get(usageLimits) ?? usageLimits);
-          latest.set(pool, [{ ...report, usageLimits: { ...source, windows } }]);
-        }
-      } else {
-        const reports = latest.get(key);
-        if (reports) reports.push(report);
-        else latest.set(key, [report]);
       }
     }
     for (const [key, reports] of latest) {
@@ -550,7 +561,7 @@ const make = Effect.gen(function* () {
       );
       latest.set(key, full > 0 ? current.slice(full) : current);
     }
-    return { sources, latest };
+    return { sources, latest, targetSource };
   });
 
   const reconcileModels = (
@@ -891,31 +902,13 @@ const make = Effect.gen(function* () {
         modelCooldown?.accountResetAt === null ||
         (!modelCooldown && "failure" in item && item.failure.class === "usage_limit");
       const snapshots = providers ? yield* providers.getProviders : [];
-      const targetSnapshot = snapshots.find((snapshot) => snapshot.instanceId === instanceId);
-      const source = yield* accountKey(instanceId, targetSnapshot);
-      let scopedSnapshots: readonly ServerProvider[];
-      if (!source.key.startsWith("binding:\0")) {
-        scopedSnapshots = targetSnapshot ? [targetSnapshot] : [];
-      } else {
-        const targetDriver =
-          targetSnapshot?.driver ??
-          source.provider?.driver ??
-          (instance ?? (yield* instances.getInstance(instanceId)))?.driverKind;
-        scopedSnapshots =
-          targetDriver === undefined
-            ? snapshots
-            : snapshots.filter(
-                (snapshot) =>
-                  snapshot.instanceId === instanceId || snapshot.driver === targetDriver,
-              );
-      }
-      const { latest, sources } = yield* accountSnapshots(scopedSnapshots);
-      const resolvedSource = sources.get(instanceId) ?? source;
-      const key = launchKey(resolvedSource.key, restoring ? item.model : context?.model);
+      const { latest, targetSource } = yield* accountSnapshots(snapshots, instanceId);
+      const source = targetSource ?? (yield* accountKey(instanceId));
+      const key = launchKey(source.key, restoring ? item.model : context?.model);
       const current = latest.get(key);
       const account = accountFor(key);
       for (const report of current ?? []) updateLogin(account, report);
-      const auth = account.login?.auth ?? resolvedSource.provider?.auth;
+      const auth = account.login?.auth ?? source.provider?.auth;
       const retryLogin = !restoring && item.status === "running" ? auth : undefined;
       const sessionCurrent = context?.isUsageLoginCurrent?.(retryLogin);
       if (sessionCurrent === false) return yield* signal;
@@ -923,9 +916,9 @@ const make = Effect.gen(function* () {
       if (
         !restoring &&
         !(sessionCurrent && retryLogin?.email && retryLogin.workspaceId) &&
-        resolvedSource.provider &&
+        source.provider &&
         auth &&
-        loginChanged(resolvedSource.provider.auth, auth)
+        loginChanged(source.provider.auth, auth)
       )
         return yield* signal;
       if (!checkQuota && !modelCooldown) {
