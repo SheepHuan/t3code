@@ -2,16 +2,23 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-// Every click handler a button was rendered with, so a test can deliver a
-// native event that was dispatched against an older render.
-const renderedClicks = vi.hoisted(() => [] as Array<() => void>);
+// Replay a native event that was dispatched against an older render.
+const renderedClicks = vi.hoisted(() => new WeakMap<HTMLButtonElement, () => void>());
 const native = vi.hoisted(() => ({ back: () => {} }));
 
 vi.mock("@expo/ui/jetpack-compose", () => {
   const Slot = (props: { readonly children?: ReactNode }) => <div>{props.children}</div>;
   const Button = (props: { readonly children?: ReactNode; readonly onClick?: () => void }) => {
-    if (props.onClick) renderedClicks.push(props.onClick);
-    return <button onClick={props.onClick}>{props.children}</button>;
+    return (
+      <button
+        ref={(button) => {
+          if (button && props.onClick) renderedClicks.set(button, props.onClick);
+        }}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+    );
   };
   return {
     AlertDialog: Object.assign(
@@ -28,6 +35,7 @@ vi.mock("@expo/ui/jetpack-compose", () => {
     Button,
     OutlinedButton: Button,
     Column: Slot,
+    Row: Slot,
     FlowRow: Slot,
     Icon: () => null,
     OutlinedTextField: Object.assign(Slot, { Label: Slot, Placeholder: Slot }),
@@ -65,7 +73,6 @@ function mountHost() {
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
-  renderedClicks.length = 0;
   document.body.innerHTML = "";
 });
 
@@ -95,4 +102,29 @@ it("answers Back like the Cancel button, unless the dialog must stay", () => {
   act(() => native.back());
   expect(container.textContent).toContain("Enter this code");
   expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("a late approval tap cannot approve a code after the user rejects it", () => {
+  const { container } = mountHost();
+  const approve = vi.fn();
+  const reject = vi.fn();
+  act(() =>
+    Dialog.verifyCode({
+      title: "Verify",
+      code: "012345",
+      message: "Match this code",
+      later: { text: "Later", style: "cancel" },
+      reject: { text: "Reject", style: "destructive", onPress: reject },
+      approve: { text: "Allow", onPress: approve },
+    }),
+  );
+  expect(container.textContent).toContain("012345");
+  const buttons = Array.from(container.querySelectorAll("button"));
+  const staleApproval = renderedClicks.get(
+    buttons.find((button) => button.textContent === "Allow")!,
+  )!;
+  act(() => buttons.find((button) => button.textContent === "Reject")!.click());
+  act(staleApproval);
+  expect(reject).toHaveBeenCalledOnce();
+  expect(approve).not.toHaveBeenCalled();
 });
