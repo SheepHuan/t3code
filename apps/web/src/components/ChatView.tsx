@@ -1476,6 +1476,14 @@ export default function ChatView(props: ChatViewProps) {
           threadId: parentSubagentThreadRef.threadId,
           title: parentSubagentTitle ?? gt`Parent thread`,
         };
+  // The read-only snapshot a delegated child was warm-started with, when it forked context.
+  const delegatedContextSource = serverProjection?.thread.delegatedContextSource ?? null;
+  // Embedded in the source's own panel, the source is the view around this child.
+  const delegatedContextSourceIsHost =
+    delegatedContextSource !== null &&
+    parentPanel !== undefined &&
+    parentPanel.hostRef.environmentId === environmentId &&
+    parentPanel.hostRef.threadId === delegatedContextSource.sourceThreadId;
   const { threadError, sessionDismissal: threadErrorSessionDismissal } = resolveThreadErrorBanner({
     isServerThread,
     localServerError,
@@ -3422,6 +3430,21 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     persistThreadSettingsForNextTurn,
   });
+  const delegatedContextLink =
+    delegatedContextSource === null
+      ? null
+      : {
+          contextSource: delegatedContextSource,
+          ...(delegatedContextSourceIsHost ||
+          (parentThreadLink?.open !== undefined &&
+            delegatedContextSource.sourceThreadId === parentSubagentThreadRef?.threadId)
+            ? {}
+            : {
+                open: (): void => {
+                  onOpenRelatedThreadStable(delegatedContextSource.sourceThreadId);
+                },
+              }),
+        };
   const activeThreadHasCompactableConversation = hasCompactableConversation({
     visibleTurnItems: serverConversationRows,
     hasMoreHistory: serverThreadHistory.hasMoreHistory,
@@ -5076,6 +5099,7 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   parentThreadLink={parentThreadLink}
+                  delegatedContextLink={delegatedContextLink}
                   workflowOpening={workflowOpening}
                   supportsConversationRollback={supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
