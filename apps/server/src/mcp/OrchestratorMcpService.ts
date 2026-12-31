@@ -1,5 +1,6 @@
 import {
   type BotMemoryId,
+  type BranchNamingOptions,
   createDefaultProviderDelegationProfile,
   delegationProfileSlug,
   type DelegationProfile,
@@ -14,19 +15,24 @@ import {
   EnvironmentId,
   linkOriginIsFenced,
   ProviderDriverKind,
+  ProviderInstanceId,
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_CAPABILITIES_NEXT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  SECRET_REQUEST_FILE_NOTE,
   TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
+  type ProjectWorkspaceConfig,
+  type ProjectWorkspaceRoot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -82,6 +88,8 @@ import {
   type ScheduledTaskUpsertInput,
   scheduledTaskEffectiveSendMode,
   scheduledTaskThreadMode,
+  threadRequiresMultipleRoots,
+  type WorkspaceRootId,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings as ServerSettingsValues,
@@ -96,6 +104,7 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
+import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
@@ -376,6 +385,21 @@ export class OrchestratorMcpService extends Context.Service<
 >()("t3/mcp/OrchestratorMcpService") {}
 
 export const isThreadManagementError = Schema.is(ThreadManagementService.ThreadManagementError);
+
+const requiresMultiRepoWorktreeIsolation = (
+  thread: Pick<OrchestrationV2AppThread, "workspace" | "workspaceConfiguration">,
+  projectWorkspaceConfig: ProjectWorkspaceConfig | null | undefined,
+): boolean =>
+  (thread.workspace?.resources.length ?? 0) >= 2 ||
+  threadRequiresMultipleRoots(thread, projectWorkspaceConfig);
+
+const isMultiRootWorkspace = (
+  thread: Pick<OrchestrationV2AppThread, "workspace" | "workspaceConfiguration">,
+  projectWorkspaceConfig: ProjectWorkspaceConfig | null | undefined,
+): boolean =>
+  ((thread.workspaceConfiguration ?? projectWorkspaceConfig)?.roots.length ?? 0) >= 2 ||
+  (thread.workspace?.resources.length ?? 0) >= 2 ||
+  (thread.workspace?.bindings.length ?? 0) >= 2;
 
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
@@ -766,6 +790,21 @@ interface ResolvedMcpDelegationProfile {
   readonly environmentId?: EnvironmentId;
   readonly modelSelection?: ModelSelection;
   readonly inheritsParentModel: boolean;
+}
+
+function matchDelegationProfile(
+  settings: ServerSettingsValues,
+  parentInstanceId: ProviderInstanceId,
+  profile: string,
+): ResolvedMcpDelegationProfile | undefined {
+  const mcpProfiles = collectMcpDelegationProfiles(settings, parentInstanceId);
+  const requested = profile.toLowerCase();
+  return (
+    mcpProfiles.find((entry) => entry.id === profile) ??
+    mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
+    mcpProfiles.find((entry) => delegationProfileSlug(entry).toLowerCase() === requested) ??
+    mcpProfiles.find((entry) => entry.name.toLowerCase() === requested)
+  );
 }
 
 /**
@@ -2583,6 +2622,104 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
+  const resolveRepoCheckoutBaseRef = Effect.fn(
+    "OrchestratorMcpService.delegateTask.resolveRepoCheckoutBaseRef",
+  )(function* (input: {
+    readonly cwd: string;
+    readonly sourceCwd: string;
+    readonly repositoryLabel: string;
+    readonly notFoundMessage: string;
+    readonly branchNaming?: BranchNamingOptions;
+    readonly allowSharedFallback: boolean;
+  }) {
+    const base = yield* gitDriver
+      .resolveCommit({
+        cwd: input.cwd,
+        revision: "HEAD",
+      })
+      .pipe(Effect.mapError(() => failure("invalid_request", input.notFoundMessage)));
+    if (input.cwd !== input.sourceCwd) {
+      yield* gitDriver
+        .resolveCommit({
+          cwd: input.sourceCwd,
+          revision: base.commitSha,
+        })
+        .pipe(
+          Effect.mapError(() =>
+            failure(
+              "invalid_request",
+              input.allowSharedFallback
+                ? `Isolation "worktree" creates the child checkout for repository "${input.repositoryLabel}", which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`
+                : `Isolation "worktree" creates the child checkout for repository "${input.repositoryLabel}", which does not contain the parent checkout's commit. Align the repository's source checkout with the parent commit and retry with isolation "worktree".`,
+            ),
+          ),
+        );
+    }
+    const currentBranch = yield* gitDriver
+      .execute({
+        operation: "OrchestratorMcpService.delegateTask.currentBranch",
+        cwd: input.cwd,
+        args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        allowNonZeroExit: true,
+        timeoutMs: 10_000,
+      })
+      .pipe(
+        Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+        Effect.orElseSucceed(() => null),
+      );
+    const branchAtBase =
+      currentBranch !== null &&
+      !isTemporaryWorktreeBranch(currentBranch, input.branchNaming) &&
+      (yield* gitDriver
+        .resolveCommit({
+          cwd: input.sourceCwd,
+          revision: `refs/heads/${currentBranch}`,
+        })
+        .pipe(
+          Effect.map((resolved) => resolved.commitSha === base.commitSha),
+          Effect.orElseSucceed(() => false),
+        ));
+    return branchAtBase && currentBranch !== null ? currentBranch : base.commitSha;
+  });
+
+  const resolveRootBaseRef = Effect.fn("OrchestratorMcpService.delegateTask.resolveRootBaseRef")(
+    function* (input: {
+      readonly root: ProjectWorkspaceRoot;
+      readonly branchNaming: BranchNamingOptions;
+      readonly notFoundMessage: string;
+    }) {
+      const configuredBaseRef = input.root.defaultBaseRef?.trim();
+      if (
+        configuredBaseRef !== undefined &&
+        configuredBaseRef.length > 0 &&
+        configuredBaseRef !== "HEAD"
+      ) {
+        yield* gitDriver
+          .resolveCommit({
+            cwd: input.root.sourcePath,
+            revision: configuredBaseRef,
+          })
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `Unable to resolve default base ref "${configuredBaseRef}" for repository "${input.root.alias}".`,
+              ),
+            ),
+          );
+        return configuredBaseRef;
+      }
+      return yield* resolveRepoCheckoutBaseRef({
+        cwd: input.root.sourcePath,
+        sourceCwd: input.root.sourcePath,
+        repositoryLabel: input.root.alias,
+        notFoundMessage: input.notFoundMessage,
+        branchNaming: input.branchNaming,
+        allowSharedFallback: false,
+      });
+    },
+  );
+
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string, fresh = false) =>
     projects
       .workspaceScanDirectory(cwd)
@@ -2609,66 +2746,79 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  const resolveTargetRechecking = (
-    input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
-  ) => {
-    const instanceId =
-      input.target?.providerInstanceId ??
-      (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
-        : undefined);
-    const scopedProviders = withWorkspaceModels(input.providers, input.cwd);
-    const resolved = resolveTarget({
-      ...input,
-      providers: scopedProviders,
-    });
-    if (instanceId === undefined) return resolved;
-    return resolved.pipe(
-      Effect.catchIf(
-        (error) => {
-          if (error.code !== "provider_unavailable" && error.code !== "model_unavailable") {
-            return false;
-          }
-          // An external HTTP/hub quota cannot be refreshed by re-probing the local provider CLI.
-          if (error.code === "provider_unavailable" && input.skipQuotaCheck !== true) {
-            const candidate = scopedProviders.find((entry) => entry.instanceId === instanceId);
-            const exhausted = exhaustedProviderQuota({
-              provider: candidate,
-              model:
-                input.target?.model ??
-                (instanceId === input.parent.thread.modelSelection.instanceId
-                  ? input.parent.thread.modelSelection.model
-                  : null),
-              usageLimitSources: input.usageLimitSources,
-              now: input.now,
-            });
-            if (exhausted !== undefined && exhausted.source !== "native") return false;
-          }
-          return true;
-        },
-        () =>
-          (input.cwd === undefined
-            ? providerRegistry.refreshInstance(instanceId)
-            : providerRegistry
-                .refreshInstance(instanceId)
-                .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
-          ).pipe(
-            Effect.flatMap((providers) =>
-              Effect.all([loadUsageLimitSources, DateTime.now]).pipe(
-                Effect.flatMap(([usageLimitSources, now]) =>
-                  resolveTarget({
-                    ...input,
-                    usageLimitSources,
-                    now: DateTime.toEpochMillis(now),
-                    providers: withWorkspaceModels(providers, input.cwd),
-                  }),
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
+    function* (input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined }) {
+      const instanceId =
+        input.target?.providerInstanceId ??
+        (input.target?.driverKind === undefined
+          ? input.parent.thread.modelSelection.instanceId
+          : undefined);
+      const scopedProviders = withWorkspaceModels(input.providers, input.cwd);
+      const resolved = resolveTarget({
+        ...input,
+        providers: scopedProviders,
+      });
+      if (instanceId === undefined) return yield* resolved;
+      const cwd = input.cwd;
+      return yield* resolved.pipe(
+        // The folder can offer options, such as its own agents, that the machine's models lack.
+        Effect.catchIf(
+          (error) => error.code === "invalid_request" && input.target?.options !== undefined,
+          (error) =>
+            cwd === undefined
+              ? Effect.fail(error)
+              : scanWorkspace(instanceId, cwd).pipe(
+                  Effect.flatMap((providers) =>
+                    resolveTarget({ ...input, providers: withWorkspaceModels(providers, cwd) }),
+                  ),
+                ),
+        ),
+        Effect.catchIf(
+          (error) => {
+            if (error.code !== "provider_unavailable" && error.code !== "model_unavailable") {
+              return false;
+            }
+            // An external HTTP/hub quota cannot be refreshed by re-probing the local provider CLI.
+            if (error.code === "provider_unavailable" && input.skipQuotaCheck !== true) {
+              const candidate = scopedProviders.find((entry) => entry.instanceId === instanceId);
+              const exhausted = exhaustedProviderQuota({
+                provider: candidate,
+                model:
+                  input.target?.model ??
+                  (instanceId === input.parent.thread.modelSelection.instanceId
+                    ? input.parent.thread.modelSelection.model
+                    : null),
+                usageLimitSources: input.usageLimitSources,
+                now: input.now,
+              });
+              if (exhausted !== undefined && exhausted.source !== "native") return false;
+            }
+            return true;
+          },
+          () =>
+            (input.cwd === undefined
+              ? providerRegistry.refreshInstance(instanceId)
+              : providerRegistry
+                  .refreshInstance(instanceId)
+                  .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
+            ).pipe(
+              Effect.flatMap((providers) =>
+                Effect.all([loadUsageLimitSources, DateTime.now]).pipe(
+                  Effect.flatMap(([usageLimitSources, now]) =>
+                    resolveTarget({
+                      ...input,
+                      usageLimitSources,
+                      now: DateTime.toEpochMillis(now),
+                      providers: withWorkspaceModels(providers, input.cwd),
+                    }),
+                  ),
                 ),
               ),
             ),
-          ),
-      ),
-    );
-  };
+        ),
+      );
+    },
+  );
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -4016,7 +4166,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         yield* Effect.annotateCurrentSpan({ "secret_request.status": "saved_pasted" });
         yield* Metrics.increment(Metrics.secretRequestsTotal, { status: "saved_pasted" });
-        return { status: "saved" as const, file };
+        return { status: "saved" as const, file, note: SECRET_REQUEST_FILE_NOTE };
       }
       const runId = run.id;
       const nodeId = run.rootNodeId;
@@ -4153,7 +4303,7 @@ const make = Effect.gen(function* () {
         const saved = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, ...saved };
+        return { status, ...saved, note: SECRET_REQUEST_FILE_NOTE };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {
@@ -4637,6 +4787,7 @@ const make = Effect.gen(function* () {
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
+        next: ORCHESTRATOR_MCP_CAPABILITIES_NEXT,
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
@@ -4956,37 +5107,92 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", "Unable to read server settings."),
             ),
           );
-          const providers = yield* loadProviders;
-          const quotaSources = yield* loadUsageLimitSources;
-          const now = DateTime.toEpochMillis(yield* DateTime.now);
-          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-          const callerIsLinked =
-            scope.client?.linked === true ||
-            (parent.thread.linkOrigin !== undefined &&
-              linkOriginIsFenced(parent.thread.linkOrigin));
-
-          let profile: ResolvedMcpDelegationProfile | undefined;
-          let profileRemoteEnvironmentId: EnvironmentId | undefined;
+          const branchNamingForProject = (projectId: ProjectId): BranchNamingOptions => {
+            const projectSettings = resolveProjectSettings(settings, projectId).settings;
+            return {
+              mode: projectSettings.branchNamingMode,
+              prefix: projectSettings.branchNamePrefix,
+              instructions: projectSettings.branchNameInstructions,
+            };
+          };
           const explicitTargetEnvId =
             input.target === undefined
               ? undefined
               : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          const pinnedDecision =
+            input.clientRequestId !== undefined
+              ? yield* peerRouteDecisions.get(decisionKey)
+              : undefined;
+          const guardProfileMatch =
+            input.profile === undefined
+              ? undefined
+              : matchDelegationProfile(
+                  settings,
+                  parent.thread.modelSelection.instanceId,
+                  input.profile,
+                );
+          const guardProfileRemoteEnvironmentId =
+            guardProfileMatch === undefined
+              ? undefined
+              : PeerForwarding.remoteTarget(callerScope, guardProfileMatch.environmentId);
+          const parentProject = yield* projects.getById(parent.thread.projectId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+          const isSameProjectRequest =
+            (input.target?.projectId ?? parent.thread.projectId) === parent.thread.projectId;
+          const callerIsLinked =
+            scope.client?.linked === true ||
+            (parent.thread.linkOrigin !== undefined &&
+              linkOriginIsFenced(parent.thread.linkOrigin));
+          const requestedModelForGuard =
+            input.target?.model ?? guardProfileMatch?.modelSelection?.model;
+          const hasCandidatePeers =
+            !callerIsLinked &&
+            scope.linkedEnvironments !== false &&
+            Option.isSome(peerModelCatalog) &&
+            (Option.isNone(peerLinks)
+              ? true
+              : yield* peerLinks.value.names.pipe(
+                  Effect.map((entries) => entries.length > 0),
+                  Effect.orElseSucceed(() => true),
+                ));
+          const mayAutoRouteRemote =
+            pinnedDecision === undefined &&
+            requestedModelForGuard !== undefined &&
+            hasCandidatePeers;
+          if (
+            !isRetryOfLocalDelegation &&
+            pinnedDecision?.kind !== "remote" &&
+            explicitTargetEnvId === undefined &&
+            guardProfileRemoteEnvironmentId === undefined &&
+            isSameProjectRequest &&
+            input.isolation !== "worktree" &&
+            !mayAutoRouteRemote &&
+            (input.profile === undefined || guardProfileMatch !== undefined) &&
+            requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.",
+            );
+          }
+          const providers = yield* loadProviders;
+          const quotaSources = yield* loadUsageLimitSources;
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+
+          let profile: ResolvedMcpDelegationProfile | undefined;
+          let profileRemoteEnvironmentId: EnvironmentId | undefined;
 
           if (input.profile !== undefined) {
-            const mcpProfiles = collectMcpDelegationProfiles(
-              settings,
-              parent.thread.modelSelection.instanceId,
-            );
-            const requested = input.profile.toLowerCase();
-            const matched =
-              mcpProfiles.find((entry) => entry.id === input.profile) ??
-              mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
-              mcpProfiles.find(
-                (entry) => delegationProfileSlug(entry).toLowerCase() === requested,
-              ) ??
-              mcpProfiles.find((entry) => entry.name.toLowerCase() === requested);
+            const matched = guardProfileMatch;
             if (matched === undefined) {
               if (!isRetryOfLocalDelegation) {
+                const mcpProfiles = collectMcpDelegationProfiles(
+                  settings,
+                  parent.thread.modelSelection.instanceId,
+                );
                 const available = mcpProfiles.filter(
                   (entry) =>
                     entry.environmentId !== undefined ||
@@ -5107,11 +5313,6 @@ const make = Effect.gen(function* () {
               }
             }
           }
-
-          const pinnedDecision =
-            input.clientRequestId !== undefined
-              ? yield* peerRouteDecisions.get(decisionKey)
-              : undefined;
 
           const effectiveExplicitEnvId =
             input.target === undefined
@@ -5245,6 +5446,13 @@ const make = Effect.gen(function* () {
             readonly localCandidates: ReadonlyArray<LocalModelCandidate>;
             readonly fallbackProjectId: ProjectId;
           }) {
+            if (
+              failed.fallbackProjectId === parent.thread.projectId &&
+              input.isolation !== "worktree" &&
+              requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+            ) {
+              return false;
+            }
             const resolvedFallback = resolveProviderUnavailableFallback({
               settings,
               projectId: failed.fallbackProjectId,
@@ -5510,6 +5718,17 @@ const make = Effect.gen(function* () {
           const isCrossProject = targetProjectId !== parent.thread.projectId;
           const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
           const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
+          if (
+            !isRetryOfAcceptedDelegation &&
+            !isCrossProject &&
+            input.isolation !== "worktree" &&
+            requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.",
+            );
+          }
           // Resolve and authorize the context source before worktree, quota, or bot-memory prep,
           // and outside the uninterruptible dispatch region so bad requests fail fast.
           const delegatedContext = isRetryOfAcceptedDelegation
@@ -5607,7 +5826,33 @@ const make = Effect.gen(function* () {
           );
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
           if (isCrossProject) {
+            const targetRoots = targetProject?.workspaceConfig?.roots ?? [];
             if (
+              input.isolation === "worktree" &&
+              !isRetryOfAcceptedDelegation &&
+              targetRoots.length >= 2
+            ) {
+              const branchNaming = branchNamingForProject(targetProjectId);
+              const baseRefByRootId: Record<WorkspaceRootId, string> = {} as Record<
+                WorkspaceRootId,
+                string
+              >;
+              for (const root of targetRoots) {
+                if (!root.defaultSelected) continue;
+                baseRefByRootId[root.id] = yield* resolveRootBaseRef({
+                  root,
+                  branchNaming,
+                  notFoundMessage: "Unable to resolve the target project checkout commit.",
+                });
+              }
+              const baseRefs = Object.values(baseRefByRootId);
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: baseRefs[0] ?? "HEAD",
+                ...(baseRefs.length > 0 ? { baseRefByRootId } : {}),
+                startFromOrigin: false,
+              };
+            } else if (
               input.isolation === "worktree" &&
               !isRetryOfAcceptedDelegation &&
               (yield* threadLaunch.isNonGitProject(targetProjectId))
@@ -5681,6 +5926,65 @@ const make = Effect.gen(function* () {
           } else if (
             input.isolation === "worktree" &&
             !isRetryOfAcceptedDelegation &&
+            isMultiRootWorkspace(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            const effectiveWorkspaceConfig =
+              parent.thread.workspaceConfiguration ?? parentProject?.workspaceConfig;
+            if (effectiveWorkspaceConfig === undefined) {
+              return yield* failure(
+                "invalid_request",
+                "Unable to prepare a multi-repository worktree because the project workspace configuration is unavailable.",
+              );
+            }
+            const branchNaming = branchNamingForProject(parent.thread.projectId);
+            const allowSharedFallback = !requiresMultiRepoWorktreeIsolation(
+              parent.thread,
+              parentProject?.workspaceConfig,
+            );
+            const baseRefByRootId: Record<WorkspaceRootId, string> = {} as Record<
+              WorkspaceRootId,
+              string
+            >;
+            if (parent.thread.workspace !== undefined) {
+              for (const binding of parent.thread.workspace.bindings) {
+                const resource = parent.thread.workspace.resources.find(
+                  (entry) => entry.id === binding.resourceId,
+                );
+                const checkoutCwd = resource?.checkoutRoot ?? binding.executionPath;
+                const configRoot = effectiveWorkspaceConfig.roots.find(
+                  (root) => root.id === binding.rootId,
+                );
+                const sourceCwd = configRoot?.sourcePath ?? binding.sourcePathAtBind;
+                baseRefByRootId[binding.rootId] = yield* resolveRepoCheckoutBaseRef({
+                  cwd: checkoutCwd,
+                  sourceCwd,
+                  repositoryLabel: configRoot?.alias ?? binding.alias,
+                  notFoundMessage: "Unable to resolve the parent checkout commit.",
+                  branchNaming,
+                  allowSharedFallback,
+                });
+              }
+            }
+            for (const root of effectiveWorkspaceConfig.roots.filter(
+              (root) => root.defaultSelected,
+            )) {
+              if (baseRefByRootId[root.id] !== undefined) continue;
+              baseRefByRootId[root.id] = yield* resolveRootBaseRef({
+                root,
+                branchNaming,
+                notFoundMessage: "Unable to resolve the parent checkout commit.",
+              });
+            }
+            const baseRefs = Object.values(baseRefByRootId);
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: baseRefs[0] ?? "HEAD",
+              ...(baseRefs.length > 0 ? { baseRefByRootId } : {}),
+              startFromOrigin: false,
+            };
+          } else if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
             (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
           ) {
             const repositories = yield* threadLaunch
@@ -5710,7 +6014,7 @@ const make = Effect.gen(function* () {
                   : { repositories }),
             };
           } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-            const project = yield* requireProject(parent.thread.projectId);
+            const project = parentProject ?? (yield* requireProject(parent.thread.projectId));
             const base = yield* gitDriver
               .resolveCommit({
                 cwd: parent.thread.worktreePath ?? project.workspaceRoot,
@@ -5808,6 +6112,9 @@ const make = Effect.gen(function* () {
               packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
             }
           }
+          const sharedReadOnly =
+            (input.role === "research" || input.role === "review") &&
+            input.isolation !== "worktree";
           // The command commits the child's preparing run, which only this call prepares, so a
           // caller that goes away must not stop it between dispatch and prepareRun.
           return yield* Effect.uninterruptible(
@@ -5830,6 +6137,7 @@ const make = Effect.gen(function* () {
                   runtimeMode,
                   interactionMode,
                   ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  ...(sharedReadOnly ? { sharedReadOnly: true } : {}),
                   ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
                   ...(delegatedContext === undefined ? {} : { contextFork: delegatedContext }),
                   completionWake: input.mode === "wait" ? "settled_only" : "always",

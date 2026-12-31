@@ -1,5 +1,6 @@
 import { useGT, useMessages } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import type { OpenRelatedThreadOptions } from "../../lib/sideChatPane";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import {
   historyGapSeamsByRow,
@@ -343,6 +344,7 @@ interface MessagesTimelineProps {
     environmentId?: EnvironmentId,
     /** How the click asked to open a subagent or side chat; a plain click when absent. */
     intent?: SideThreadOpenIntent,
+    options?: OpenRelatedThreadOptions,
   ) => void;
   renderHtmlRender?: TimelineRowSharedState["renderHtmlRender"];
   turnItemSource?: TimelineRowSharedState["turnItemSource"];
