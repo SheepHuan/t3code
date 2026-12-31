@@ -1235,6 +1235,20 @@ describe("TraceDiagnostics", () => {
             durationMs: 120_000,
           }),
           record({
+            name: "LaunchNotices.deliver",
+            traceId: "trace-notify-launch",
+            spanId: "span-notice-deliver",
+            startMs: 110_000,
+            durationMs: 120_000,
+          }),
+          record({
+            name: "LaunchNotices.awaitEnd",
+            traceId: "trace-notify-launch",
+            spanId: "span-notice-await-end",
+            startMs: 110_000,
+            durationMs: 120_000,
+          }),
+          record({
             name: "PeerForwarding.forward",
             traceId: "trace-forward-read",
             spanId: "span-forward-read",
