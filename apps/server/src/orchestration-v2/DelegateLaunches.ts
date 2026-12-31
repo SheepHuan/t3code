@@ -400,10 +400,8 @@ const make = Effect.gen(function* () {
   const knownAccounts = new WeakMap<ProviderInstance, string>();
   const wake = yield* Queue.sliding<void>(1);
   const signal = Queue.offer(wake, undefined).pipe(Effect.asVoid);
-  const accountKey = Effect.fn("DelegateLaunches.accountKey")(function* (
-    id: ProviderInstanceId,
-    cached?: ServerProvider,
-  ) {
+  // Covered by the enclosing service span; tracing per provider snapshot floods logs.
+  const accountKey = Effect.fnUntraced(function* (id: ProviderInstanceId, cached?: ServerProvider) {
     const instance = yield* instances.getInstance(id);
     const binding = instance?.auth?.credentialBinding;
     const individual = `instance:\0${id}`;
@@ -480,9 +478,8 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const accountSnapshots = Effect.fn("DelegateLaunches.accountSnapshots")(function* (
-    snapshots: readonly ServerProvider[],
-  ) {
+  // Covered by the enclosing service span; observe runs this for every provider snapshot.
+  const accountSnapshots = Effect.fnUntraced(function* (snapshots: readonly ServerProvider[]) {
     const sources = new Map<ProviderInstanceId, { key: string; provider: ServerProvider }>();
     for (const snapshot of snapshots) {
       const { key, provider } = yield* accountKey(snapshot.instanceId, snapshot);
@@ -894,13 +891,31 @@ const make = Effect.gen(function* () {
         modelCooldown?.accountResetAt === null ||
         (!modelCooldown && "failure" in item && item.failure.class === "usage_limit");
       const snapshots = providers ? yield* providers.getProviders : [];
-      const { latest, sources } = yield* accountSnapshots(snapshots);
-      const source = sources.get(instanceId) ?? (yield* accountKey(instanceId));
-      const key = launchKey(source.key, restoring ? item.model : context?.model);
+      const targetSnapshot = snapshots.find((snapshot) => snapshot.instanceId === instanceId);
+      const source = yield* accountKey(instanceId, targetSnapshot);
+      let scopedSnapshots: readonly ServerProvider[];
+      if (!source.key.startsWith("binding:\0")) {
+        scopedSnapshots = targetSnapshot ? [targetSnapshot] : [];
+      } else {
+        const targetDriver =
+          targetSnapshot?.driver ??
+          source.provider?.driver ??
+          (instance ?? (yield* instances.getInstance(instanceId)))?.driverKind;
+        scopedSnapshots =
+          targetDriver === undefined
+            ? snapshots
+            : snapshots.filter(
+                (snapshot) =>
+                  snapshot.instanceId === instanceId || snapshot.driver === targetDriver,
+              );
+      }
+      const { latest, sources } = yield* accountSnapshots(scopedSnapshots);
+      const resolvedSource = sources.get(instanceId) ?? source;
+      const key = launchKey(resolvedSource.key, restoring ? item.model : context?.model);
       const current = latest.get(key);
       const account = accountFor(key);
       for (const report of current ?? []) updateLogin(account, report);
-      const auth = account.login?.auth ?? source.provider?.auth;
+      const auth = account.login?.auth ?? resolvedSource.provider?.auth;
       const retryLogin = !restoring && item.status === "running" ? auth : undefined;
       const sessionCurrent = context?.isUsageLoginCurrent?.(retryLogin);
       if (sessionCurrent === false) return yield* signal;
@@ -908,9 +923,9 @@ const make = Effect.gen(function* () {
       if (
         !restoring &&
         !(sessionCurrent && retryLogin?.email && retryLogin.workspaceId) &&
-        source.provider &&
+        resolvedSource.provider &&
         auth &&
-        loginChanged(source.provider.auth, auth)
+        loginChanged(resolvedSource.provider.auth, auth)
       )
         return yield* signal;
       if (!checkQuota && !modelCooldown) {
