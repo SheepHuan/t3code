@@ -85,7 +85,7 @@ function useBrowsingDecision() {
     const { device, code, expiresAt } = session;
     const time = new Date(expiresAt).toLocaleTimeString();
     const respond = (action: "approve" | "reject" | "end") => () =>
-      void decide(environmentId, session, action).finally(close);
+      void decide(environmentId, session, action).finally(() => close?.());
     if (session.phase === "active") {
       Dialog.confirm({
         title: gt`Revoke browsing access for ${{ device }}?`,
