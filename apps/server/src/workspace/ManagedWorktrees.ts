@@ -556,31 +556,46 @@ const make = Effect.gen(function* () {
             AND json_type(t.payload_json, '$.workspace') = 'object'
             AND json_type(t.payload_json, '$.workspace.resources') = 'array'
           THEN (
-            SELECT json_group_array(json_extract(r.value, '$.checkoutRoot'))
+            SELECT json_group_array(
+              CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.checkoutRoot') END
+            )
             FROM json_each(t.payload_json, '$.workspace.resources') AS r
           )
           ELSE NULL
         END AS workspace_roots_json,
-        CASE WHEN json_valid(t.payload_json) = 1 THEN 0 ELSE 1 END AS invalid
+        CASE
+          WHEN json_valid(t.payload_json) IS NOT 1 THEN 1
+          WHEN json_type(t.payload_json) IS NOT 'object' THEN 1
+          WHEN json_type(t.payload_json, '$.worktreePath') IS NOT NULL
+            AND json_type(t.payload_json, '$.worktreePath') IS NOT 'text' THEN 1
+          WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.workspace') IS NOT 'object'
+              OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR EXISTS (
+                SELECT 1
+                FROM json_each(t.payload_json, '$.workspace.resources') AS r
+                WHERE r.type IS NOT 'object'
+                  OR json_type(r.value, '$.checkoutRoot') IS NOT 'text'
+                  OR trim(json_extract(r.value, '$.checkoutRoot')) = ''
+              )
+            ) THEN 1
+          ELSE 0
+        END AS invalid
       FROM orchestration_v2_projection_threads AS t
       WHERE t.thread_id = ${threadId}
-        AND CASE
-          WHEN json_valid(t.payload_json) IS NOT 1 THEN 1
-          WHEN json_type(t.payload_json, '$.worktreePath') = 'text' THEN 1
-          WHEN json_type(t.payload_json, '$.workspace') = 'object'
-            AND json_type(t.payload_json, '$.workspace.resources') = 'array' THEN 1
-          ELSE 0
-        END = 1
     `.pipe(NodeSqliteClient.readOnly);
     const row = rows[0];
     if (row === undefined) return [] as ReadonlyArray<string>;
-    if (row.invalid !== 0) {
-      const [thread] = yield* readThreadsByIds(new Set([threadId]));
-      return thread ? threadPaths(thread) : [];
-    }
+    const fallback = () =>
+      readThreadsByIds(new Set([threadId])).pipe(
+        Effect.map(([thread]) => (thread ? threadPaths(thread) : [])),
+      );
+    if (row.invalid !== 0) return yield* fallback();
     if (row.workspace_roots_json !== null) {
       const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
-      return Option.isSome(parsed) ? [...parsed.value] : [];
+      if (Option.isNone(parsed)) return yield* fallback();
+      return [...parsed.value];
     }
     if (row.worktree_path !== null && row.worktree_path.length > 0) return [row.worktree_path];
     return [] as ReadonlyArray<string>;
