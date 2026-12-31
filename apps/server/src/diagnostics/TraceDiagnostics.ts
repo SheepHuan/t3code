@@ -7,7 +7,7 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts";
-import { isCauseDoneStatusMessage } from "@t3tools/shared/observability";
+import { classifyTraceRecordExitTag, isTraceRecordExit } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -283,11 +283,6 @@ function unixNanoToDateTime(value: bigint | null): DateTime.Utc | null {
   return Option.getOrNull(DateTime.make(Number(value / 1_000_000n)));
 }
 
-function readExitTag(exit: unknown): string | null {
-  if (!isRecordObject(exit) || !("_tag" in exit)) return null;
-  return toStringValue(exit._tag);
-}
-
 function readExitCause(exit: unknown): string {
   if (!isRecordObject(exit) || !("cause" in exit)) return "Failure";
   return toStringValue(exit.cause)?.trim() ?? "Failure";
@@ -475,18 +470,16 @@ export function makeTraceDiagnosticsAggregator(
     lastSpanAt =
       lastSpanAt === null || DateTime.isGreaterThan(endedAt, lastSpanAt) ? endedAt : lastSpanAt;
 
-    const exitTag = readExitTag(parsed.exit);
     const status = isRecordObject(parsed.status) ? parsed.status : {};
     const attributes = isRecordObject(parsed.attributes) ? parsed.attributes : {};
-    const isFailure =
-      exitTag !== null
-        ? exitTag === "Failure"
-        : status.code === "2" && !isCauseDoneStatusMessage(status.message);
-    const isInterrupted =
-      exitTag !== null
-        ? exitTag === "Interrupted"
-        : attributes["effect.fiber.interrupted"] === true ||
-          (status.code === "1" && status.message === "Interrupted");
+    const hasCanonicalExit = isTraceRecordExit(parsed.exit);
+    const exitTag = classifyTraceRecordExitTag({
+      exit: parsed.exit,
+      status,
+      attributes,
+    });
+    const isFailure = exitTag === "Failure";
+    const isInterrupted = exitTag === "Interrupted";
     if (isInterrupted) interruptionCount += 1;
 
     const spanSummary = spansByName.get(name) ?? {
@@ -603,10 +596,9 @@ export function makeTraceDiagnosticsAggregator(
       // A parent that only carries its child's failure is not another occurrence of it.
       if (!isPropagatedParentFailure) {
         failureCount += 1;
-        const cause =
-          exitTag === "Failure"
-            ? readExitCause(parsed.exit)
-            : (toStringValue(status.message)?.trim() ?? "Failure");
+        const cause = hasCanonicalExit
+          ? readExitCause(parsed.exit)
+          : (toStringValue(status.message)?.trim() ?? "Failure");
         insertBounded(latestFailures, { ...spanItem, cause }, RECENT_LIMIT, latestEndedFirst);
 
         const causeSummary = summarizeFailureCause(cause);

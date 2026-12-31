@@ -9370,6 +9370,7 @@ function makeSupervisionLaneTestLayer(input: {
     | undefined;
   readonly dispatchFailureFor?: ((command: OrchestrationV2Command) => boolean) | undefined;
   readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem> | undefined;
+  readonly threadShellLookups?: Array<ThreadId>;
   readonly shellSnapshotOptions?:
     | Array<ProjectionStore.ShellSnapshotOptions | undefined>
     | undefined;
@@ -9386,7 +9387,10 @@ function makeSupervisionLaneTestLayer(input: {
   const dispatches: Array<ThreadManagementService.ThreadManagementSendInput> = [];
   const commands: Array<OrchestrationV2Command> = [];
   const projectionLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-    getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+    getThreadShell: (threadId) => {
+      input.threadShellLookups?.push(threadId);
+      return Effect.succeed(shells.get(threadId) ?? null);
+    },
     getThreadRecords: (threadId) => {
       const shell = shells.get(threadId);
       return Effect.succeed(
@@ -9952,6 +9956,22 @@ function makeLaneMock(input: {
     clearLocalDeliveryDeferral: (targetThreadId) =>
       Effect.sync(() => input.deferredLocalThreads?.delete(targetThreadId) ?? false),
     getRouterOverview: () =>
+      Effect.gen(function* () {
+        if (input.routerOverview !== undefined) return input.routerOverview;
+        const total = yield* Ref.get(input.bypassRef);
+        return {
+          enabled: true,
+          botThreadId: input.botThreadId,
+          routerContextTokens: null,
+          routerContextWindowTokens: null,
+          totalBypassedEventCount: NonNegativeInt.make(total),
+          totalEscalatedEventCount: NonNegativeInt.make(0),
+          inboxItems: [] as Array<BotRouterInboxItem>,
+          lanes: [],
+          updatedAt: NOW_ISO,
+        };
+      }),
+    getRouterOverviewReadOnly: () =>
       Effect.gen(function* () {
         if (input.routerOverview !== undefined) return input.routerOverview;
         const total = yield* Ref.get(input.bypassRef);
@@ -12453,7 +12473,7 @@ describe("BotSupervisionLaneService", () => {
   );
 
   it.effect(
-    "narrows global overview snapshot to listed unsettled threads and batches missing delivery target lookups",
+    "narrows global overview snapshot to listed unsettled threads and batches missing lane and delivery lookups",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -12464,6 +12484,9 @@ describe("BotSupervisionLaneService", () => {
         const botThreadId = ThreadId.make("bot:overview-global-narrow");
         const projectId = ProjectId.make("project:app");
         const activeTargetId = ThreadId.make("thread:overview-active");
+        const otherTargetId = ThreadId.make("thread:overview-other");
+        const laneIds = [botLaneThreadIdFor(activeTargetId), botLaneThreadIdFor(otherTargetId)];
+        const threadShellLookups: Array<ThreadId> = [];
         const settledDeliveryId = ThreadId.make("thread:overview-settled-delivery");
         const subagentId = ThreadId.make("thread:overview-subagent");
         const sideChatId = ThreadId.make("thread:overview-side-chat");
@@ -12485,6 +12508,8 @@ describe("BotSupervisionLaneService", () => {
               worktreePath: `${baseDir}/scratch/bot`,
             }),
             makeThreadShell({ id: activeTargetId, projectId, title: "Active target" }),
+            makeThreadShell({ id: otherTargetId, projectId, title: "Other target" }),
+            makeThreadShell({ id: laneIds[0]!, projectId, title: "Active lane" }),
             makeThreadShell({
               id: settledDeliveryId,
               projectId,
@@ -12506,6 +12531,8 @@ describe("BotSupervisionLaneService", () => {
             }),
           ],
           shellSnapshotOptions,
+          threadShellLookups,
+          listedOnlyExcludeThreadIds: laneIds,
         });
         const layer = fixture.layer.pipe(
           Layer.provide(
@@ -12517,13 +12544,18 @@ describe("BotSupervisionLaneService", () => {
 
         yield* Effect.gen(function* () {
           const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
-          const first = yield* lane.getRouterOverview();
+          const first = yield* lane.getRouterOverviewReadOnly();
           assert.deepEqual(shellSnapshotOptions, [
             { location: "active", listedOnly: true, unsettledOnly: true },
+            { threadIds: laneIds },
           ]);
+          assert.deepEqual(threadShellLookups, []);
           assert.deepEqual(
-            first.lanes.map((entry) => entry.targetThreadId),
-            [activeTargetId],
+            first.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [
+              [activeTargetId, true, null],
+              [otherTargetId, false, null],
+            ],
           );
 
           shellSnapshotOptions.length = 0;
@@ -12532,16 +12564,115 @@ describe("BotSupervisionLaneService", () => {
           assert.deepEqual(shellSnapshotOptions, [
             { location: "active", listedOnly: true, unsettledOnly: true },
             { location: "active", threadIds: [settledDeliveryId] },
+            { threadIds: laneIds },
           ]);
+          assert.deepEqual(threadShellLookups, []);
+          assert.isTrue(second.lanes.every((entry) => entry.lanePath !== null));
           assert.deepEqual(
             second.lanes.map((entry) => entry.targetThreadId),
-            [activeTargetId],
+            [activeTargetId, otherTargetId],
           );
           const deliveryItem = second.inboxItems.find((item) => item.kind === "delivery_attention");
           assert.equal(deliveryItem?.targetThreadId, settledDeliveryId);
           assert.equal(deliveryItem?.laneThreadId, botLaneThreadIdFor(settledDeliveryId));
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("counts archived lanes without supervising archived targets in either mode", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:app");
+      const targetId = ThreadId.make("thread:active");
+      const archivedId = ThreadId.make("thread:archived");
+      for (const botGlobalSupervision of [false, true]) {
+        const threadShellLookups: Array<ThreadId> = [];
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir: yield* fs.makeTempDirectoryScoped({ prefix: "bot-archived-lane-" }),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId: ThreadId.make("bot:archived-lane"),
+            botGlobalSupervision,
+            botWatchedThreadIds: [targetId, archivedId],
+          },
+          shells: [
+            makeThreadShell({ id: targetId, projectId, title: "Active" }),
+            makeThreadShell({ id: archivedId, projectId, title: "Archived", archivedAt: NOW_UTC }),
+            makeThreadShell({
+              id: botLaneThreadIdFor(targetId),
+              projectId,
+              title: "Archived lane",
+              archivedAt: NOW_UTC,
+            }),
+          ],
+          threadShellLookups,
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const overview = yield* lane.getRouterOverviewReadOnly();
+          assert.deepEqual(
+            overview.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [[targetId, true, null]],
+          );
+          assert.deepEqual(threadShellLookups, []);
+        }).pipe(Effect.provide(fixture.layer));
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("falls back to individual lane reads only when the lane batch fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:app");
+      const targetId = ThreadId.make("thread:with-lane");
+      const otherId = ThreadId.make("thread:no-lane");
+      const laneId = botLaneThreadIdFor(targetId);
+      const targets = [
+        makeThreadShell({ id: targetId, projectId, title: "First" }),
+        makeThreadShell({ id: otherId, projectId, title: "Second" }),
+      ];
+      const shells = [
+        ...targets,
+        makeThreadShell({ id: laneId, projectId, title: "Archived lane", archivedAt: NOW_UTC }),
+      ];
+      const readSnapshot = makeReactorShellSnapshotReader(new Map(shells.map((s) => [s.id, s])));
+      const threadShellLookups: Array<ThreadId> = [];
+      let failBatch = true;
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir: yield* fs.makeTempDirectoryScoped({ prefix: "bot-lane-fallback-" }),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId: ThreadId.make("bot:lane-fallback"),
+          botGlobalSupervision: true,
+        },
+        shells,
+        threadShellLookups,
+        getShellSnapshot: (options) => {
+          if (failBatch && options?.threadIds?.includes(laneId)) {
+            failBatch = false;
+            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId: laneId }));
+          }
+          return readSnapshot(options);
+        },
+      });
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        for (const expectedReads of [[laneId, botLaneThreadIdFor(otherId)], []]) {
+          threadShellLookups.length = 0;
+          const overview = yield* lane.getRouterOverviewReadOnly();
+          assert.deepEqual(threadShellLookups, expectedReads);
+          assert.deepEqual(
+            overview.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [
+              [targetId, true, null],
+              [otherId, false, null],
+            ],
+          );
+        }
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -12607,7 +12738,8 @@ describe("BotSupervisionLaneService", () => {
           });
 
           const first = yield* lane.getRouterOverview();
-          assert.equal(shellSnapshotOptions.length, 1);
+          assert.equal(shellSnapshotOptions.length, 2);
+          assert.deepEqual(shellSnapshotOptions[1], { threadIds: [botLaneThreadIdFor(watchedId)] });
           assert.equal(shellSnapshotOptions[0]?.location, "active");
           assert.deepEqual(
             [...(shellSnapshotOptions[0]?.threadIds ?? [])].toSorted(),

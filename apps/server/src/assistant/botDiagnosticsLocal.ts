@@ -4,129 +4,119 @@ import {
   type BotDiagnosticsLaneItem,
   type BotDiagnosticsSummary,
   type BotDiagnosticsWatchdogTarget,
-  BotLaneAttentionReason,
-  BotRouterInboxItemKind,
   BotWatchdogCircuitState,
-  BotWatchdogFaultKind,
+  type BotWatchdogFaultKind,
   BotWatchdogHealthStatus,
   BotWatchdogTargetKind,
+  DEFAULT_SERVER_SETTINGS,
   IsoDateTime,
-  NonNegativeInt,
-  ThreadId,
+  OrchestrationV2ShellThreadStatus,
+  isSafeBotDiagnosticsIdentifier,
+  sanitizeIsoDateTime,
+  sanitizeServerVersion,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+
+import { decodePersistedServerSettingsForDiagnostics } from "../serverSettings.ts";
+import {
+  decodeInboxState,
+  decodeWatchdogState,
+  isValidPersistedMillis,
+} from "./botPersistedSchemas.ts";
 
 const MAX_INBOX_ITEMS = 20;
 const MAX_UNHEALTHY_TARGETS = 20;
 const MAX_LANE_ITEMS = 20;
 
-const decodeBotWatchdogFaultKind = Schema.decodeUnknownOption(BotWatchdogFaultKind);
-const decodeBotLaneAttentionReason = Schema.decodeUnknownOption(BotLaneAttentionReason);
+const decodeShellThreadStatus = Schema.decodeUnknownOption(OrchestrationV2ShellThreadStatus);
 
-const PersistedWatchdogTarget = Schema.Struct({
-  threadId: ThreadId,
-  targetKind: BotWatchdogTargetKind,
-  healthStatus: BotWatchdogHealthStatus,
-  circuitState: BotWatchdogCircuitState,
-  faultKind: Schema.optionalKey(Schema.NullOr(BotWatchdogFaultKind)),
-  recoveryCount: Schema.optionalKey(NonNegativeInt),
-  nextRetryAtMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  mutedUntilMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  confirmationReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  lastRecoveredAtMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-});
-type PersistedWatchdogTarget = typeof PersistedWatchdogTarget.Type;
+interface LocalBotSettings {
+  readonly botEnabled: boolean;
+  readonly botThreadId: string | null;
+  readonly botGlobalSupervision: boolean;
+  readonly botAutoRemediate: boolean;
+  readonly botWatchedThreadIds: ReadonlyArray<string>;
+  readonly botExcludedThreadIds: ReadonlyArray<string>;
+}
 
-const PersistedWatchdogState = Schema.Struct({
-  targets: Schema.Array(PersistedWatchdogTarget),
-});
+const defaultBotSettings: LocalBotSettings = {
+  botEnabled: DEFAULT_SERVER_SETTINGS.botEnabled,
+  botThreadId: null,
+  botGlobalSupervision: DEFAULT_SERVER_SETTINGS.botGlobalSupervision,
+  botAutoRemediate: DEFAULT_SERVER_SETTINGS.botAutoRemediate,
+  botWatchedThreadIds: DEFAULT_SERVER_SETTINGS.botWatchedThreadIds,
+  botExcludedThreadIds: DEFAULT_SERVER_SETTINGS.botExcludedThreadIds,
+};
 
-const PersistedInboxEntry = Schema.Struct({
-  id: Schema.String,
-  kind: BotRouterInboxItemKind,
-  targetThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
-  laneThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
-  createdAtMs: Schema.Number,
-  resolvedAtMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  watchdog: Schema.optionalKey(Schema.Unknown),
-  laneAttention: Schema.optionalKey(Schema.Unknown),
-});
-
-const PersistedInboxState = Schema.Struct({
-  entries: Schema.Array(PersistedInboxEntry),
-});
-
-const PersistedSettingsBotFields = Schema.Struct({
-  botEnabled: Schema.optionalKey(Schema.Boolean),
-  botThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
-  botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
-  botAutoRemediate: Schema.optionalKey(Schema.Boolean),
-  botWatchedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
-  botExcludedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
-});
-
-const decodeWatchdogState = Schema.decodeUnknownOption(
-  Schema.fromJsonString(PersistedWatchdogState),
-);
-const decodeInboxState = Schema.decodeUnknownOption(Schema.fromJsonString(PersistedInboxState));
-const decodeSettingsBotFields = Schema.decodeUnknownOption(
-  Schema.fromJsonString(PersistedSettingsBotFields),
-);
-
-const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
+/** A rejected or unreadable settings file keeps opt-in behaviour off. */
+const failClosedBotSettings: LocalBotSettings = {
+  botEnabled: false,
+  botThreadId: null,
+  botGlobalSupervision: false,
+  botAutoRemediate: true,
+  botWatchedThreadIds: [],
+  botExcludedThreadIds: [],
+};
 
 function isoFromMillis(ms: number | null | undefined): IsoDateTime | null {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
   return Option.match(DateTime.make(ms), {
     onNone: () => null,
-    onSome: (date) => IsoDateTime.make(DateTime.formatIso(date)),
+    onSome: (date) => sanitizeIsoDateTime(DateTime.formatIso(date)),
   });
 }
 
-function parseIsoOrNull(value: string | null | undefined): IsoDateTime | null {
-  if (value == null) return null;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed === "-") return null;
-  return Number.isNaN(Date.parse(trimmed)) ? null : IsoDateTime.make(trimmed);
+function safeIdentifierOrNull(value: string | null | undefined): string | null {
+  return isSafeBotDiagnosticsIdentifier(value) ? value : null;
 }
 
-function recordOf(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+function safeStatusOrNull(value: unknown): OrchestrationV2ShellThreadStatus | null {
+  return typeof value === "string" ? Option.getOrNull(decodeShellThreadStatus(value)) : null;
 }
 
 interface EffectivePersistedWatchdogTarget {
-  readonly row: PersistedWatchdogTarget;
+  readonly row: {
+    readonly threadId: string;
+    readonly targetKind: BotWatchdogTargetKind;
+    readonly healthStatus: BotWatchdogHealthStatus;
+    readonly circuitState: BotWatchdogCircuitState;
+    readonly faultKind: BotWatchdogFaultKind | null;
+    readonly recoveryCount: number;
+    readonly nextRetryAtMs: number | null;
+    readonly mutedUntilMs: number | null;
+    readonly confirmationReason: string | null;
+    readonly lastRecoveredAtMs: number | null;
+  };
   readonly healthStatus: BotWatchdogHealthStatus;
   readonly muted: boolean;
-  readonly mutedUntilMs: number | null;
+  readonly mutedUntil: IsoDateTime | null;
 }
 
 /** Mirrors `BotWatchdogService.targetStateFromPersisted` so expired mutes never read as muted. */
 function resolvePersistedWatchdogTarget(
-  row: PersistedWatchdogTarget,
+  row: EffectivePersistedWatchdogTarget["row"],
   nowMs: number,
 ): EffectivePersistedWatchdogTarget {
-  const rawMutedUntilMs = row.mutedUntilMs ?? null;
-  const mutedUntilMs =
-    rawMutedUntilMs !== null && Number.isFinite(rawMutedUntilMs) && rawMutedUntilMs > nowMs
-      ? rawMutedUntilMs
+  const mutedUntilIso = isoFromMillis(row.mutedUntilMs);
+  const mutedUntil =
+    mutedUntilIso !== null && row.mutedUntilMs !== null && row.mutedUntilMs > nowMs
+      ? mutedUntilIso
       : null;
   const healthStatus: BotWatchdogHealthStatus =
-    mutedUntilMs !== null
+    mutedUntil !== null
       ? "muted"
       : row.healthStatus === "muted"
         ? row.circuitState === "open"
           ? "circuit_open"
           : "healthy"
         : row.healthStatus;
-  return { row, healthStatus, muted: mutedUntilMs !== null, mutedUntilMs };
+  return { row, healthStatus, muted: mutedUntil !== null, mutedUntil };
 }
 
 function sanitizeLocalWatchdogTarget(
@@ -148,7 +138,7 @@ function sanitizeLocalWatchdogTarget(
       row.confirmationReason !== null &&
       row.confirmationReason.trim().length > 0,
     nextRetryAt: isoFromMillis(row.nextRetryAtMs),
-    mutedUntil: isoFromMillis(effective.mutedUntilMs),
+    mutedUntil: effective.mutedUntil,
     lastCheckedAt: null,
     lastRecoveredAt: isoFromMillis(row.lastRecoveredAtMs),
   };
@@ -159,9 +149,9 @@ function incrementCount(counts: Record<string, number>, key: string): void {
 }
 
 interface ParsedLaneHeader {
-  readonly targetThreadId: ThreadId;
-  readonly laneThreadId: ThreadId | null;
-  readonly targetStatus: string | null;
+  readonly targetThreadId: string | null;
+  readonly laneThreadId: string | null;
+  readonly targetStatus: OrchestrationV2ShellThreadStatus | null;
   readonly updatedAt: string | null;
 }
 
@@ -175,16 +165,21 @@ function parseLaneHeader(content: string): ParsedLaneHeader | null {
       header[bullet[1]!.trim()] = bullet[2]!.trim();
     }
   }
-  const targetThreadId = header["Thread ID"]?.trim() ?? "";
-  if (targetThreadId.length === 0) return null;
+  const rawTargetThreadId = header["Thread ID"]?.trim() ?? "";
+  if (rawTargetThreadId.length === 0) return null;
+  // A tampered lane file must not inject paths, URLs or free text into diagnostics.
+  const targetThreadId = safeIdentifierOrNull(rawTargetThreadId);
   const rawLaneThreadId = header["Lane Thread ID"]?.trim() ?? "";
   const laneThreadId =
-    rawLaneThreadId.length > 0 && rawLaneThreadId !== "-" ? ThreadId.make(rawLaneThreadId) : null;
+    rawLaneThreadId.length > 0 && rawLaneThreadId !== "-"
+      ? safeIdentifierOrNull(rawLaneThreadId)
+      : null;
   // `- Status:` is the target thread status; the lane itself has no persisted status here.
   const rawStatus = header["Status"]?.trim() ?? "";
-  const targetStatus = rawStatus.length > 0 && rawStatus !== "-" ? rawStatus : null;
+  const targetStatus =
+    rawStatus.length > 0 && rawStatus !== "-" ? safeStatusOrNull(rawStatus) : null;
   return {
-    targetThreadId: ThreadId.make(targetThreadId),
+    targetThreadId,
     laneThreadId,
     targetStatus,
     updatedAt: header["Updated At"] ?? "",
@@ -204,7 +199,7 @@ const readMtimeIso = Effect.fnUntraced(function* (filePath: string) {
   const stat = yield* fs.stat(filePath).pipe(Effect.orElseSucceed(() => null));
   if (stat === null) return null;
   const mtime = Option.getOrNull(stat.mtime);
-  return mtime === null ? null : IsoDateTime.make(mtime.toISOString());
+  return mtime === null ? null : sanitizeIsoDateTime(mtime.toISOString());
 });
 
 /**
@@ -221,20 +216,35 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
   const now = yield* DateTime.now;
   const nowMs = DateTime.toEpochMillis(now);
 
-  const settingsRaw = yield* readTextOrNull(input.settingsPath);
-  const decodedSettings =
-    settingsRaw === null ? Option.none() : decodeSettingsBotFields(settingsRaw);
-  const settings = Option.getOrUndefined(decodedSettings);
-  // A present but undecodable settings file fails closed, matching ServerSettings.
-  const settingsCorrupt = settingsRaw !== null && Option.isNone(decodedSettings);
-  const botSettings = {
-    botEnabled: settings?.botEnabled ?? !settingsCorrupt,
-    botThreadId: settings?.botThreadId ?? null,
-    botGlobalSupervision: settings?.botGlobalSupervision ?? false,
-    botAutoRemediate: settings?.botAutoRemediate ?? true,
-    botWatchedThreadIds: settings?.botWatchedThreadIds ?? [],
-    botExcludedThreadIds: settings?.botExcludedThreadIds ?? [],
+  const server = {
+    ...input.server,
+    version: sanitizeServerVersion(input.server.version),
   };
+  const settingsRead = yield* Effect.result(fs.readFileString(input.settingsPath));
+  let botSettings: LocalBotSettings;
+  if (Result.isFailure(settingsRead)) {
+    const failure = settingsRead.failure as {
+      readonly reason?: { readonly _tag?: unknown } | undefined;
+    };
+    const reasonTag =
+      typeof failure === "object" && failure !== null ? failure.reason?._tag : undefined;
+    // A missing settings file uses defaults; permission or IO errors fail closed.
+    botSettings = reasonTag === "NotFound" ? defaultBotSettings : failClosedBotSettings;
+  } else {
+    const decoded = decodePersistedServerSettingsForDiagnostics(settingsRead.success);
+    botSettings =
+      decoded === null
+        ? failClosedBotSettings
+        : {
+            botEnabled: decoded.botEnabled,
+            botThreadId: decoded.botThreadId,
+            botGlobalSupervision: decoded.botGlobalSupervision,
+            botAutoRemediate: decoded.botAutoRemediate,
+            botWatchedThreadIds: decoded.botWatchedThreadIds,
+            botExcludedThreadIds: decoded.botExcludedThreadIds,
+          };
+  }
+  const safeBotThreadId = safeIdentifierOrNull(botSettings.botThreadId);
 
   const scratchBotDir = path.join(input.baseDir, "scratch", "bot");
   const fallbackBotDir = path.join(input.baseDir, "bot");
@@ -251,10 +261,12 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
   const watchdogRaw = yield* readTextOrNull(watchdogPath);
   if (watchdogRaw !== null) {
     const decoded = Option.getOrNull(decodeWatchdogState(watchdogRaw));
-    // A corrupt state file is unavailable diagnostics, never healthy zero counts.
+    // A corrupt or unsupported-version state file is unavailable diagnostics, never healthy zeroes.
     if (decoded !== null) {
       const rows = decoded.targets;
-      const botTargetRow = rows.find((row) => row.targetKind === "bot_router");
+      const botTargetRow = rows.find(
+        (row) => row.targetKind === "bot_router" && isSafeBotDiagnosticsIdentifier(row.threadId),
+      );
       const targetRows = rows
         .filter((row) => row.targetKind !== "bot_router")
         .map((row) => resolvePersistedWatchdogTarget(row, nowMs));
@@ -263,7 +275,10 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
       const unhealthyTargets = targetRows
         .filter(
           (target) =>
-            target.healthStatus !== "healthy" || target.row.circuitState === "open" || target.muted,
+            isSafeBotDiagnosticsIdentifier(target.row.threadId) &&
+            (target.healthStatus !== "healthy" ||
+              target.row.circuitState === "open" ||
+              target.muted),
         )
         .slice(0, MAX_UNHEALTHY_TARGETS)
         .map(sanitizeLocalWatchdogTarget);
@@ -281,8 +296,8 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
         openCircuitCount: targetRows.filter((target) => target.row.circuitState === "open").length,
         mutedCount: targetRows.filter((target) => target.muted).length,
         unhealthyTargets,
-        recentLogCount: 0,
-        recentLogActionCounts: {},
+        recentLogCount: null,
+        recentLogActionCounts: null,
       };
     }
   }
@@ -295,43 +310,45 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
     if (decoded !== null) {
       const entries = decoded.entries;
       const byKind: Record<string, number> = {};
-      const unresolved: Array<BotDiagnosticsInboxItem> = [];
+      const unresolved: Array<{
+        readonly item: BotDiagnosticsInboxItem;
+        readonly createdAtMs: number;
+      }> = [];
       let resolvedCount = 0;
+      let unresolvedCount = 0;
       for (const entry of entries) {
-        if (entry.resolvedAtMs !== undefined && entry.resolvedAtMs !== null) {
+        if (!isValidPersistedMillis(entry.createdAtMs)) continue;
+        if (entry.resolvedAtMs !== null) {
           resolvedCount += 1;
           continue;
         }
+        unresolvedCount += 1;
         incrementCount(byKind, entry.kind);
-        const watchdogPayload = recordOf(entry.watchdog);
-        const laneAttentionPayload = recordOf(entry.laneAttention);
-        const rawFaultKind = watchdogPayload?.faultKind;
-        const rawAttentionReason = laneAttentionPayload?.reason;
+        if (!isSafeBotDiagnosticsIdentifier(entry.id)) continue;
         unresolved.push({
-          id: entry.id,
-          kind: entry.kind,
-          targetThreadId: entry.targetThreadId ?? null,
-          laneThreadId: entry.laneThreadId ?? null,
-          createdAt: isoFromMillis(entry.createdAtMs) ?? IsoDateTime.make(EPOCH_ISO),
-          watchdogFaultKind:
-            typeof rawFaultKind === "string"
-              ? Option.getOrNull(decodeBotWatchdogFaultKind(rawFaultKind))
-              : null,
-          laneAttentionReason:
-            typeof rawAttentionReason === "string"
-              ? Option.getOrNull(decodeBotLaneAttentionReason(rawAttentionReason))
-              : null,
+          createdAtMs: entry.createdAtMs,
+          item: {
+            id: entry.id,
+            kind: entry.kind,
+            targetThreadId: safeIdentifierOrNull(entry.targetThreadId),
+            laneThreadId: safeIdentifierOrNull(entry.laneThreadId),
+            createdAt: isoFromMillis(entry.createdAtMs),
+            watchdogFaultKind: entry.watchdog?.faultKind ?? null,
+            laneAttentionReason: entry.laneAttention?.reason ?? null,
+          },
         });
       }
+      // Match the live overview ordering: priority ascending, newest first within a priority.
       unresolved.sort(
         (left, right) =>
-          BOT_ROUTER_INBOX_KIND_PRIORITY[left.kind] - BOT_ROUTER_INBOX_KIND_PRIORITY[right.kind],
+          BOT_ROUTER_INBOX_KIND_PRIORITY[left.item.kind] -
+            BOT_ROUTER_INBOX_KIND_PRIORITY[right.item.kind] || right.createdAtMs - left.createdAtMs,
       );
       inbox = {
-        unresolvedCount: entries.length - resolvedCount,
+        unresolvedCount,
         resolvedCount,
         byKind,
-        items: unresolved.slice(0, MAX_INBOX_ITEMS),
+        items: unresolved.slice(0, MAX_INBOX_ITEMS).map((entry) => entry.item),
       };
     }
   }
@@ -343,10 +360,8 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
     const fileNames = (yield* fs.readDirectory(lanesDir).pipe(Effect.orElseSucceed(() => [])))
       .filter((name) => name.endsWith(".md") && !name.startsWith("."))
       .toSorted();
-    const byLaneStatus: Record<string, number> = {};
     const items: Array<BotDiagnosticsLaneItem> = [];
-    let activeLaneCount = 0;
-    let failedLaneCount = 0;
+    let failedTargetCount = 0;
     let parsedLaneCount = 0;
     for (const fileName of fileNames) {
       const contents = yield* fs
@@ -356,31 +371,31 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
       const header = parseLaneHeader(contents);
       if (header === null) continue;
       parsedLaneCount += 1;
-      // A lane file only records the target thread and its status; lane lifecycle lives online.
-      const laneStatus = null;
-      incrementCount(byLaneStatus, "unknown");
-      if (header.targetStatus === "failed") failedLaneCount += 1;
-      if (items.length >= MAX_LANE_ITEMS) continue;
+      // A lane file only records the target thread and its status; live lane state is unavailable.
+      if (header.targetStatus === "failed") failedTargetCount += 1;
+      if (header.targetThreadId === null || items.length >= MAX_LANE_ITEMS) continue;
       items.push({
         targetThreadId: header.targetThreadId,
         laneThreadId: header.laneThreadId,
-        laneExists: header.laneThreadId !== null,
-        laneStatus,
+        laneExists: null,
+        laneStatus: null,
         targetStatus: header.targetStatus,
-        bypassedEventCount: 0,
-        escalatedEventCount: 0,
-        lastEventAt: parseIsoOrNull(header.updatedAt),
+        bypassedEventCount: null,
+        escalatedEventCount: null,
+        lastEventAt: null,
+        fileUpdatedAt: sanitizeIsoDateTime(header.updatedAt),
       });
     }
     lanes = {
       routerContextTokens: null,
       routerContextWindowTokens: null,
-      totalBypassedEventCount: 0,
-      totalEscalatedEventCount: 0,
+      totalBypassedEventCount: null,
+      totalEscalatedEventCount: null,
       totalLaneCount: parsedLaneCount,
-      activeLaneCount,
-      failedLaneCount,
-      byLaneStatus,
+      activeLaneCount: null,
+      failedLaneCount: null,
+      failedTargetCount,
+      byLaneStatus: null,
       items,
     };
   }
@@ -390,23 +405,23 @@ export const readLocalBotDiagnostics = Effect.fn("Bot.readLocalDiagnostics")(fun
   return {
     source: "local-files" as const,
     generatedAt,
-    server: input.server,
+    server,
     bot: {
       enabled: botSettings.botEnabled,
-      configured: botSettings.botThreadId !== null,
-      botThreadId: botSettings.botThreadId,
+      configured: safeBotThreadId !== null,
+      botThreadId: safeBotThreadId,
       globalSupervision: botSettings.botGlobalSupervision,
       autoRemediate: botSettings.botAutoRemediate,
       watchedThreadCount: botSettings.botWatchedThreadIds.length,
       excludedThreadCount: botSettings.botExcludedThreadIds.length,
-      supervisedThreadCount: 0,
-      supervisedStatusCounts: {},
-      pendingApprovalCount: 0,
-      pendingUserInputCount: 0,
-      watchedPullRequestCount: 0,
-      openDeliveryBlockerCount: 0,
-      deliveryBlockerReasonCounts: {},
-      openTodoCount: 0,
+      supervisedThreadCount: null,
+      supervisedStatusCounts: null,
+      pendingApprovalCount: null,
+      pendingUserInputCount: null,
+      watchedPullRequestCount: null,
+      openDeliveryBlockerCount: null,
+      deliveryBlockerReasonCounts: null,
+      openTodoCount: null,
       memory: {
         exists: memoryExists,
         totalActive: null,

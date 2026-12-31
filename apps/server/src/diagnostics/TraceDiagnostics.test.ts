@@ -153,6 +153,32 @@ describe("TraceDiagnostics", () => {
     }),
   );
 
+  it.effect("counts a legacy interrupted span with an OTLP error status only as interrupted", () =>
+    Effect.sync(() => {
+      const diagnostics = aggregateLines([
+        record({
+          name: "legacy.interrupted",
+          traceId: "trace-interrupted",
+          spanId: "span-interrupted",
+          startMs: 1_000,
+          durationMs: 50,
+          attributes: { "effect.fiber.interrupted": true },
+          status: { code: "2", message: "otlp error" },
+        }),
+        record({
+          name: "legacy.status-interrupted",
+          traceId: "trace-status-interrupted",
+          spanId: "span-status-interrupted",
+          startMs: 2_000,
+          durationMs: 50,
+          status: { code: "1", message: "Interrupted" },
+        }),
+      ]);
+      assert.equal(diagnostics.interruptionCount, 2);
+      assert.equal(diagnostics.failureCount, 0);
+    }),
+  );
+
   it.effect("counts a cascaded failure once under its root cause", () =>
     Effect.sync(() => {
       const diagnostics = aggregateLines([

@@ -1,4 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Exit from "effect/Exit";
 
@@ -7,6 +8,26 @@ import { performanceTimeToEpochNanos, recordClientSpan } from "./clientTracer";
 
 const MAX_ROUTE_LENGTH = 96;
 const MAX_ERROR_SUMMARY_LENGTH = 160;
+const INP_AGGREGATION_WINDOW_MS = 100;
+const INP_EMITTED_MAX = 512;
+const ALLOWED_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "Error",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "AggregateError",
+  "DOMException",
+  "AbortError",
+  "SecurityError",
+  "NetworkError",
+  "QuotaExceededError",
+  "TimeoutError",
+  "ChunkLoadError",
+  "UnhandledRejection",
+]);
 const ACTION_RATE_LIMIT = 60;
 const ACTION_RATE_WINDOW_MS = 10_000;
 const INP_RATE_LIMIT = 20;
@@ -17,6 +38,7 @@ const ERROR_DEDUPE_WINDOW_MS = 5_000;
 const ERROR_DEDUPE_MAX = 128;
 const INP_INTERACTION_MAX = 128;
 const NAV_ANCESTOR_MAX_DEPTH = 24;
+const MAX_ROUTE_HISTORY = 32;
 
 const STATIC_ROUTE_SEGMENTS = new Set([
   "about",
@@ -76,7 +98,6 @@ const INTERACTIVE_SELECTOR =
 
 const ACTION_TOKEN_ATTRIBUTES = [
   "data-ui-action",
-  "data-testid",
   "data-command-id",
   "data-sidebar",
   "data-slot",
@@ -240,7 +261,7 @@ export function sanitizeTelemetryToken(
     if (typeof raw !== "string") return null;
     if (raw.length === 0 || raw.length > 256) return null;
     if (/[\s/\\?#=@&]/.test(raw)) return null;
-    if (/(?:^|[^A-Za-z0-9])(?:sk-|ghp_|gho_|github_pat_|bearer|eyj)/i.test(raw)) return null;
+    if (SECRET_PREFIX_PATTERN.test(raw)) return null;
     const limit = Number.isFinite(maxLength)
       ? Math.max(1, Math.min(64, Math.floor(maxLength)))
       : 64;
@@ -435,94 +456,83 @@ export function extractSanitizedActionTarget(
   }
 }
 
-function sanitizeErrorName(raw: string | null, fallback: string): string {
-  if (raw === null) return fallback;
-  const trimmed = raw.trim();
-  if (!/^[A-Za-z][A-Za-z0-9_.-]{0,31}$/.test(trimmed)) return fallback;
-  if (SECRET_PREFIX_PATTERN.test(trimmed)) return fallback;
-  return trimmed;
+type ErrorCategory =
+  | "chunk_load"
+  | "dom_exception"
+  | "type_error"
+  | "syntax_error"
+  | "reference_error"
+  | "range_error"
+  | "uri_error"
+  | "unhandled_rejection"
+  | "runtime_error";
+
+type ErrorOrigin = "same_origin" | "cross_origin" | "unknown";
+
+function readAllowedErrorLabel(value: unknown): string | null {
+  return typeof value === "string" && ALLOWED_ERROR_NAMES.has(value) ? value : null;
 }
 
 function readErrorName(error: unknown): string | null {
   try {
     if (typeof error === "object" && error !== null && "name" in error) {
       const value = (error as { readonly name?: unknown }).name;
-      return typeof value === "string" ? value : null;
+      return readAllowedErrorLabel(value);
     }
   } catch {}
   return null;
 }
 
-function readErrorMessage(error: unknown, message: string | undefined, fallback: string): string {
+function readErrorTag(error: unknown): string | null {
   try {
-    if (typeof message === "string" && message.length > 0) return message;
-    if (typeof error === "string" && error.length > 0) return error;
-    if (typeof error === "object" && error !== null && "message" in error) {
-      const value = (error as { readonly message?: unknown }).message;
-      if (typeof value === "string" && value.length > 0) return value;
-    }
-    if (error !== undefined && error !== null) {
-      const text = String(error);
-      if (text.length > 0 && text !== "[object Object]") return text;
-    }
+    const attributes = safeErrorLogAttributes(error);
+    return readAllowedErrorLabel(attributes.errorTag);
   } catch {}
-  return fallback;
+  return null;
 }
 
-function sanitizeErrorMessage(message: string, fallback: string): string {
+function classifyErrorCategory(
+  errorName: string,
+  errorTag: string | null,
+  kind: "error" | "unhandledrejection",
+): ErrorCategory {
+  const labels = errorTag === null ? [errorName] : [errorName, errorTag];
+  if (labels.includes("ChunkLoadError")) return "chunk_load";
+  if (labels.includes("DOMException")) return "dom_exception";
+  if (labels.includes("TypeError")) return "type_error";
+  if (labels.includes("SyntaxError")) return "syntax_error";
+  if (labels.includes("ReferenceError")) return "reference_error";
+  if (labels.includes("RangeError")) return "range_error";
+  if (labels.includes("URIError")) return "uri_error";
+  if (kind === "unhandledrejection") return "unhandled_rejection";
+  return "runtime_error";
+}
+
+function buildErrorSummary(errorName: string, errorTag: string | null): string {
+  const label =
+    errorTag !== null && errorTag !== errorName ? `${errorName}:${errorTag}` : errorName;
+  return label.length > MAX_ERROR_SUMMARY_LENGTH ? label.slice(0, MAX_ERROR_SUMMARY_LENGTH) : label;
+}
+
+/** Classifies a script URL without ever surfacing its filename, path or URL. */
+function classifyScriptOrigin(filename: string | undefined): ErrorOrigin | undefined {
+  if (typeof filename !== "string" || filename.trim().length === 0) return undefined;
   try {
-    const firstLine = (message.split(/\r?\n/)[0] ?? "").trim();
-    let text = firstLine
-      .replace(/\b(?:https?|wss?|file):\/\/[^\s"'<>]+/gi, "<url>")
-      .replace(
-        /\b(?:wsTicket|dpop|access_token|refresh_token|id_token|authorization|password|secret|api_?key|token|code|key)\s*[=:]\s*(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi,
-        "<redacted>",
-      )
-      .replace(/\bbearer\s+[A-Za-z0-9._~+/=-]+/gi, "<redacted>")
-      .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "<redacted>")
-      .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox[a-z]-)[A-Za-z0-9_-]+/gi, "<redacted>")
-      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<email>")
-      .replace(/(?:\/(?:Users|home|tmp|var|private)|[A-Za-z]:\\)[^\s"'`<>)\]]*/g, "<path>")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (text.length > MAX_ERROR_SUMMARY_LENGTH) {
-      text = text.slice(0, MAX_ERROR_SUMMARY_LENGTH);
-    }
-    return text.length > 0 ? text : fallback;
+    const pageOrigin = readLocationOrigin();
+    if (pageOrigin === null) return "unknown";
+    const url = new URL(filename.trim(), readLocationHref());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "unknown";
+    return url.origin === pageOrigin ? "same_origin" : "cross_origin";
   } catch {
-    return fallback;
+    return "unknown";
   }
 }
 
-function sanitizeScriptBasename(filename: string | undefined): string | null {
-  if (typeof filename !== "string") return null;
-  const cleaned = stripQueryAndHash(filename.trim()).replace(/\\/g, "/");
-  const base = cleaned.slice(cleaned.lastIndexOf("/") + 1);
-  if (base.length === 0 || base.length > 64) return null;
-  if (SECRET_PREFIX_PATTERN.test(base)) return null;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(base)) return null;
-  return base;
-}
-
-function buildErrorSource(
-  filename: string | undefined,
-  lineno: number | undefined,
-  colno: number | undefined,
-): string | undefined {
-  const base = sanitizeScriptBasename(filename);
-  if (base === null) return undefined;
-  const line =
-    typeof lineno === "number" && Number.isFinite(lineno) && lineno >= 0
-      ? Math.trunc(lineno)
-      : null;
-  const column =
-    typeof colno === "number" && Number.isFinite(colno) && colno >= 0 ? Math.trunc(colno) : null;
-  if (line !== null && column !== null) return `${base}:${line}:${column}`;
-  if (line !== null) return `${base}:${line}`;
-  return base;
-}
-
-/** Strips URLs, credentials, emails and absolute paths from an uncaught error summary. */
+/**
+ * Reduces an uncaught error to a strict structural whitelist. Error names and tags come from a
+ * closed finite allowlist, and script sources are reduced to an origin enum so free-form text,
+ * filenames, credentials, URLs and paths are never echoed into the summary or span attributes.
+ */
 export function sanitizeErrorSummary(input: {
   readonly kind: "error" | "unhandledrejection";
   readonly error?: unknown;
@@ -530,16 +540,33 @@ export function sanitizeErrorSummary(input: {
   readonly filename?: string | undefined;
   readonly lineno?: number | undefined;
   readonly colno?: number | undefined;
-}): { readonly errorName: string; readonly summary: string; readonly source?: string | undefined } {
+}): {
+  readonly errorName: string;
+  readonly errorTag?: string | undefined;
+  readonly category: ErrorCategory;
+  readonly summary: string;
+  readonly origin?: ErrorOrigin | undefined;
+} {
   const fallbackName = input.kind === "unhandledrejection" ? "UnhandledRejection" : "Error";
   try {
-    const errorName = sanitizeErrorName(readErrorName(input.error), fallbackName);
-    const rawMessage = readErrorMessage(input.error, input.message, errorName);
-    const summary = sanitizeErrorMessage(rawMessage, errorName);
-    const source = buildErrorSource(input.filename, input.lineno, input.colno);
-    return { errorName, summary, ...(source !== undefined ? { source } : {}) };
+    const errorName = readErrorName(input.error) ?? fallbackName;
+    const errorTag = readErrorTag(input.error);
+    const origin = classifyScriptOrigin(input.filename);
+    const summary = buildErrorSummary(errorName, errorTag);
+    const category = classifyErrorCategory(errorName, errorTag, input.kind);
+    return {
+      errorName,
+      category,
+      summary,
+      ...(errorTag !== null ? { errorTag } : {}),
+      ...(origin !== undefined ? { origin } : {}),
+    };
   } catch {
-    return { errorName: fallbackName, summary: fallbackName };
+    return {
+      errorName: fallbackName,
+      category: input.kind === "unhandledrejection" ? "unhandled_rejection" : "runtime_error",
+      summary: fallbackName,
+    };
   }
 }
 
@@ -710,7 +737,7 @@ interface EventTimingEntryLike extends PerformanceEntry {
 interface LongTaskAttributionLike {
   readonly name?: string;
   readonly containerType?: string;
-  readonly containerSrc?: string;
+  readonly containerSrc?: unknown;
 }
 
 interface LongTaskEntryLike extends PerformanceEntry {
@@ -742,11 +769,12 @@ function readPerformanceObserver(): PerformanceObserverConstructorLike | null {
   }
 }
 
-function classifyLongTaskOrigin(name: string): "same-origin" | "cross-origin" | "unknown" {
+function classifyLongTaskOrigin(candidate: unknown): "same-origin" | "cross-origin" | "unknown" {
+  if (typeof candidate !== "string" || !/^https?:\/\//i.test(candidate)) return "unknown";
   try {
     const origin = readLocationOrigin();
     if (origin === null) return "unknown";
-    const url = new URL(name, readLocationHref());
+    const url = new URL(candidate);
     if (url.protocol !== "http:" && url.protocol !== "https:") return "unknown";
     return url.origin === origin ? "same-origin" : "cross-origin";
   } catch {
@@ -754,25 +782,38 @@ function classifyLongTaskOrigin(name: string): "same-origin" | "cross-origin" | 
   }
 }
 
+const LONG_TASK_IFRAME_CONTAINERS = new Set(["iframe", "frame", "embed", "object"]);
+
 function classifyLongTaskAttribution(
+  entryName: unknown,
   attribution: ReadonlyArray<LongTaskAttributionLike> | undefined,
 ): "self" | "same-origin" | "cross-origin" | "iframe" | "unknown" {
-  if (!Array.isArray(attribution) || attribution.length === 0) return "unknown";
-  let sawSelf = false;
-  for (const item of attribution) {
-    if (typeof item !== "object" || item === null) continue;
-    const containerType =
-      typeof item.containerType === "string" ? item.containerType.toLowerCase() : "";
-    if (containerType === "iframe" || containerType === "frame") return "iframe";
-    const name = typeof item.name === "string" ? item.name : "";
-    if (name.length > 0 && name !== "self") {
-      const classified = classifyLongTaskOrigin(name);
+  if (Array.isArray(attribution)) {
+    for (const item of attribution) {
+      if (typeof item !== "object" || item === null) continue;
+      const containerType =
+        typeof item.containerType === "string" ? item.containerType.toLowerCase() : "";
+      if (LONG_TASK_IFRAME_CONTAINERS.has(containerType)) return "iframe";
+      const fromContainer = classifyLongTaskOrigin(item.containerSrc);
+      const classified =
+        fromContainer !== "unknown" ? fromContainer : classifyLongTaskOrigin(item.name);
       if (classified !== "unknown") return classified;
-      continue;
     }
-    sawSelf = true;
   }
-  return sawSelf ? "self" : "unknown";
+  switch (entryName) {
+    case "self":
+      return "self";
+    case "same-origin":
+    case "same-origin-ancestor":
+    case "same-origin-descendant":
+      return "same-origin";
+    case "cross-origin-ancestor":
+    case "cross-origin-descendant":
+    case "cross-origin-unreachable":
+      return "cross-origin";
+    default:
+      return "unknown";
+  }
 }
 
 export interface UiTelemetryOptions {
@@ -781,6 +822,8 @@ export interface UiTelemetryOptions {
   readonly isPageHidden?: () => boolean;
   readonly requestAnimationFrame?: (callback: () => void) => number;
   readonly cancelAnimationFrame?: (handle: number) => void;
+  readonly setTimeout?: (callback: () => void, ms: number) => number;
+  readonly clearTimeout?: (handle: number) => void;
 }
 
 /** Starts browser interaction telemetry and returns a disposer that removes every listener. */
@@ -815,6 +858,38 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
       caf(handle);
     } catch {}
   };
+  const setTimeoutFn =
+    options.setTimeout ??
+    ((callback: () => void, ms: number): number => {
+      if (typeof setTimeout !== "function") return -1;
+      return setTimeout(callback, ms) as unknown as number;
+    });
+  const clearTimeoutFn =
+    options.clearTimeout ??
+    ((handle: number): void => {
+      if (typeof clearTimeout !== "function") return;
+      clearTimeout(handle as never);
+    });
+  const setTimeoutSafe = (callback: () => void, ms: number): number | null => {
+    try {
+      return setTimeoutFn(callback, ms);
+    } catch {
+      return null;
+    }
+  };
+  const clearTimeoutSafe = (handle: number | null): void => {
+    if (handle === null) return;
+    try {
+      clearTimeoutFn(handle);
+    } catch {}
+  };
+  const pageHiddenNow = (): boolean => {
+    try {
+      return isPageHidden() === true;
+    } catch {
+      return false;
+    }
+  };
 
   let disposed = false;
   let activeNav: {
@@ -822,6 +897,7 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
     readonly startEpochNs: bigint;
     readonly fromRoute: string;
     readonly fromSession: SessionDescriptor;
+    wasHidden: boolean;
   } | null = null;
   let pendingFirstFrame: {
     cancel(): void;
@@ -838,6 +914,17 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
   moduleNowMs = now;
   moduleEpochNanos = epochNanos;
   actionLimiter.reset();
+
+  const routeHistory: Array<{ atPerfMs: number; route: string }> = [
+    { atPerfMs: -Infinity, route: currentRouteTemplate },
+  ];
+  const resolveRouteAt = (perfMs: number): string => {
+    for (let index = routeHistory.length - 1; index >= 0; index -= 1) {
+      const entry = routeHistory[index]!;
+      if (entry.atPerfMs <= perfMs) return entry.route;
+    }
+    return routeHistory[0]?.route ?? currentRouteTemplate;
+  };
 
   const cleanups: Array<() => void> = [];
   const addCleanup = (cleanup: () => void) => {
@@ -872,6 +959,7 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
         startEpochNs: epochNanos(perf),
         fromRoute,
         fromSession,
+        wasHidden: pageHiddenNow(),
       };
     } catch {}
   };
@@ -941,6 +1029,7 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
         activeNav = null;
         currentRouteTemplate = toRoute;
         currentSession = toSession;
+        routeHistory[0] = { atPerfMs: -Infinity, route: toRoute };
         return;
       }
       const nav = activeNav;
@@ -949,6 +1038,12 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
       const startEpochNs = nav?.startEpochNs ?? epochNanos(startPerfMs);
       const fromRoute = nav?.fromRoute ?? currentRouteTemplate;
       const fromSession = nav?.fromSession ?? currentSession;
+      if (toRoute !== currentRouteTemplate) {
+        routeHistory.push({ atPerfMs: perf, route: toRoute });
+        if (routeHistory.length > MAX_ROUTE_HISTORY) {
+          routeHistory.splice(0, routeHistory.length - MAX_ROUTE_HISTORY);
+        }
+      }
       currentRouteTemplate = toRoute;
       currentSession = toSession;
       const commitMs = Math.max(0, perf - startPerfMs);
@@ -960,9 +1055,12 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
         toSession.environmentId !== null &&
         fromSession.environmentId !== null &&
         toSession.environmentId !== fromSession.environmentId;
-      const emit = (firstFrameMs: number, pageHidden: boolean, endPerfMs: number) => {
-        if (disposed) return;
-        const endEpochNs = epochNanos(endPerfMs);
+      const recordNavigationSpans = (
+        endEpochNs: bigint,
+        commitLatencyMs: number,
+        firstFrameMs: number,
+        pageHidden: boolean,
+      ) => {
         if (shouldReportRoute) {
           recordClientSpan({
             name: "ui.navigation.route_change",
@@ -971,7 +1069,7 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
             attributes: {
               "ui.route.from": fromRoute,
               "ui.route.to": toRoute,
-              "ui.navigation.commit_ms": commitMs,
+              "ui.navigation.commit_ms": commitLatencyMs,
               "ui.navigation.first_frame_ms": firstFrameMs,
               "ui.navigation.page_hidden": pageHidden,
             },
@@ -987,15 +1085,22 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
               "ui.route.to": toRoute,
               "ui.thread.kind": toSession.kind ?? "server",
               "ui.thread.cross_environment": crossEnvironment,
-              "ui.navigation.commit_ms": commitMs,
+              "ui.navigation.commit_ms": commitLatencyMs,
               "ui.navigation.first_frame_ms": firstFrameMs,
               "ui.navigation.page_hidden": pageHidden,
             },
           });
         }
       };
-      if (isPageHidden()) {
-        emit(0, true, perf);
+      const emit = (firstFrameMs: number, pageHidden: boolean, endPerfMs: number) => {
+        if (disposed) return;
+        recordNavigationSpans(epochNanos(endPerfMs), commitMs, firstFrameMs, pageHidden);
+      };
+      if (pageHiddenNow() || nav?.wasHidden === true) {
+        if (disposed) return;
+        // A navigation that sat hidden in the background must not report the dormant wall time
+        // as commit or first-frame latency.
+        recordNavigationSpans(startEpochNs, 0, 0, true);
         return;
       }
       scheduleFirstFrame(startPerfMs, perf, emit);
@@ -1031,7 +1136,9 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
     } catch {}
     const onVisibilityChange = () => {
       try {
+        const hidden = pageHiddenNow();
         pendingFirstFrame?.finishHidden();
+        if (hidden && activeNav !== null) activeNav.wasHidden = true;
       } catch {}
     };
     try {
@@ -1066,11 +1173,15 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
     const attributes: Record<string, unknown> = {
       "ui.error.kind": kind,
       "ui.error.name": sanitized.errorName,
+      "ui.error.category": sanitized.category,
       "ui.error.summary": sanitized.summary,
       "ui.route": currentRouteTemplate,
     };
-    if (sanitized.source !== undefined) {
-      attributes["ui.error.source"] = sanitized.source;
+    if (sanitized.errorTag !== undefined) {
+      attributes["ui.error.tag"] = sanitized.errorTag;
+    }
+    if (sanitized.origin !== undefined) {
+      attributes["ui.error.origin"] = sanitized.origin;
     }
     recordClientSpan({
       name: "ui.error",
@@ -1126,9 +1237,112 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
   let longTaskObserver: PerformanceObserverLike | null = null;
   const inpLimiter = createRateLimiter(INP_RATE_LIMIT, RATE_WINDOW_MS);
   const longTaskLimiter = createRateLimiter(LONG_TASK_RATE_LIMIT, RATE_WINDOW_MS);
-  const inpByInteraction = new Map<number, number>();
+  interface InpCandidate {
+    readonly interactionId: number;
+    readonly duration: number;
+    readonly eventType: string;
+    readonly startTime: number;
+    readonly processingStart: number;
+    readonly processingEnd: number;
+    readonly actionId: string | null;
+    readonly flushAt: number;
+    readonly route: string;
+  }
+  const pendingInpByInteraction = new Map<number, InpCandidate>();
+  const emittedInteractionIds = new Set<number>();
+  let inpFlushTimer: number | null = null;
+
+  const isBetterInpCandidate = (candidate: InpCandidate, existing: InpCandidate): boolean => {
+    if (candidate.duration !== existing.duration) return candidate.duration > existing.duration;
+    if (candidate.startTime !== existing.startTime) return candidate.startTime > existing.startTime;
+    return candidate.eventType.localeCompare(existing.eventType) < 0;
+  };
+
+  const emitInp = (candidate: InpCandidate): void => {
+    if (disposed) return;
+    if (!inpLimiter.allow(now())) return;
+    const attributes: Record<string, unknown> = {
+      "ui.route": candidate.route,
+      "ui.event.type": candidate.eventType,
+      "ui.inp.duration_ms": candidate.duration,
+      "ui.inp.input_delay_ms": Math.max(0, candidate.processingStart - candidate.startTime),
+      "ui.inp.processing_ms": Math.max(0, candidate.processingEnd - candidate.processingStart),
+      "ui.inp.presentation_delay_ms": Math.max(
+        0,
+        candidate.startTime + candidate.duration - candidate.processingEnd,
+      ),
+      "ui.inp.interaction_id_present": candidate.interactionId > 0,
+    };
+    if (candidate.actionId !== null) attributes["ui.action.id"] = candidate.actionId;
+    recordClientSpan({
+      name: "ui.performance.inp",
+      startTimeNs: epochNanos(candidate.startTime),
+      endTimeNs: epochNanos(candidate.startTime + candidate.duration),
+      attributes,
+    });
+  };
+
+  const emitInpCandidates = (candidates: Iterable<InpCandidate>): void => {
+    for (const candidate of candidates) {
+      if (emittedInteractionIds.has(candidate.interactionId)) continue;
+      emittedInteractionIds.add(candidate.interactionId);
+      if (emittedInteractionIds.size > INP_EMITTED_MAX) {
+        const oldest = emittedInteractionIds.values().next().value;
+        if (typeof oldest === "number") emittedInteractionIds.delete(oldest);
+      }
+      emitInp(candidate);
+    }
+  };
+
+  const clearInpFlushTimer = (): void => {
+    if (inpFlushTimer === null) return;
+    clearTimeoutSafe(inpFlushTimer);
+    inpFlushTimer = null;
+  };
+
+  // Force-flushing ignores per-candidate deadlines; used on pagehide and dispose.
+  const flushPendingInp = (): void => {
+    clearInpFlushTimer();
+    if (pendingInpByInteraction.size === 0) return;
+    const candidates = [...pendingInpByInteraction.values()];
+    pendingInpByInteraction.clear();
+    emitInpCandidates(candidates);
+  };
+
+  const flushDueInp = (deadline: number): void => {
+    const cutoff = Math.max(now(), deadline);
+    const due: Array<InpCandidate> = [];
+    for (const [interactionId, candidate] of pendingInpByInteraction) {
+      if (candidate.flushAt > cutoff) continue;
+      due.push(candidate);
+      pendingInpByInteraction.delete(interactionId);
+    }
+    emitInpCandidates(due);
+    if (pendingInpByInteraction.size > 0) scheduleInpFlush();
+  };
+
+  const scheduleInpFlush = (): void => {
+    clearInpFlushTimer();
+    if (pendingInpByInteraction.size === 0) return;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const candidate of pendingInpByInteraction.values()) {
+      if (candidate.flushAt < earliest) earliest = candidate.flushAt;
+    }
+    if (!Number.isFinite(earliest)) earliest = now() + INP_AGGREGATION_WINDOW_MS;
+    const delay = Math.max(0, earliest - now());
+    const handle = setTimeoutSafe(() => {
+      inpFlushTimer = null;
+      try {
+        flushDueInp(earliest);
+      } catch {}
+    }, delay);
+    inpFlushTimer = handle;
+  };
 
   const handleInpEntries = (entries: ReadonlyArray<PerformanceEntry>) => {
+    // Merge a single observer batch by interaction id first, keeping the largest duration.
+    const batchByInteraction = new Map<number, InpCandidate>();
+    const immediate: Array<InpCandidate> = [];
     for (const raw of entries) {
       try {
         const entry = raw as EventTimingEntryLike;
@@ -1149,16 +1363,6 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
             ? entry.interactionId
             : 0;
         if (interactionId === 0 && !DISCRETE_INTERACTION_EVENTS.has(eventType)) continue;
-        if (interactionId > 0) {
-          const previous = inpByInteraction.get(interactionId);
-          if (previous !== undefined && previous >= duration) continue;
-          if (inpByInteraction.size >= INP_INTERACTION_MAX) {
-            const oldest = inpByInteraction.keys().next().value;
-            if (typeof oldest === "number") inpByInteraction.delete(oldest);
-          }
-          inpByInteraction.set(interactionId, duration);
-        }
-        if (!inpLimiter.allow(now())) continue;
         const startTime = Number.isFinite(entry.startTime)
           ? entry.startTime
           : Math.max(0, now() - duration);
@@ -1170,25 +1374,51 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
           typeof entry.processingEnd === "number" && Number.isFinite(entry.processingEnd)
             ? entry.processingEnd
             : processingStart;
-        const attributes: Record<string, unknown> = {
-          "ui.route": currentRouteTemplate,
-          "ui.event.type": eventType,
-          "ui.inp.duration_ms": duration,
-          "ui.inp.input_delay_ms": Math.max(0, processingStart - startTime),
-          "ui.inp.processing_ms": Math.max(0, processingEnd - processingStart),
-          "ui.inp.presentation_delay_ms": Math.max(0, startTime + duration - processingEnd),
-          "ui.inp.interaction_id_present": interactionId > 0,
-        };
         const action = extractSanitizedActionTarget(entry.target as EventTarget | null);
-        if (action !== null) attributes["ui.action.id"] = action.actionId;
-        recordClientSpan({
-          name: "ui.performance.inp",
-          startTimeNs: epochNanos(startTime),
-          endTimeNs: epochNanos(startTime + duration),
-          attributes,
-        });
+        const candidate: InpCandidate = {
+          interactionId,
+          duration,
+          eventType,
+          startTime,
+          processingStart,
+          processingEnd,
+          actionId: action === null ? null : action.actionId,
+          flushAt: now() + INP_AGGREGATION_WINDOW_MS,
+          route: resolveRouteAt(startTime),
+        };
+        if (interactionId === 0) {
+          immediate.push(candidate);
+          continue;
+        }
+        const previous = batchByInteraction.get(interactionId);
+        if (previous === undefined || isBetterInpCandidate(candidate, previous)) {
+          batchByInteraction.set(interactionId, candidate);
+        }
       } catch {}
     }
+    for (const candidate of immediate) emitInp(candidate);
+    let addedPendingCandidate = false;
+    for (const candidate of batchByInteraction.values()) {
+      if (emittedInteractionIds.has(candidate.interactionId)) continue;
+      const existing = pendingInpByInteraction.get(candidate.interactionId);
+      if (existing !== undefined) {
+        if (!isBetterInpCandidate(candidate, existing)) continue;
+        // Keep the interaction's original aggregation deadline so overlapping later entries
+        // cannot push out or truncate the pending flush.
+        pendingInpByInteraction.set(candidate.interactionId, {
+          ...candidate,
+          flushAt: existing.flushAt,
+        });
+        continue;
+      }
+      if (pendingInpByInteraction.size >= INP_INTERACTION_MAX) {
+        const oldest = pendingInpByInteraction.keys().next().value;
+        if (typeof oldest === "number") pendingInpByInteraction.delete(oldest);
+      }
+      pendingInpByInteraction.set(candidate.interactionId, candidate);
+      addedPendingCandidate = true;
+    }
+    if (addedPendingCandidate) scheduleInpFlush();
   };
 
   const handleLongTaskEntries = (entries: ReadonlyArray<PerformanceEntry>) => {
@@ -1209,14 +1439,30 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
           startTimeNs: epochNanos(startTime),
           endTimeNs: epochNanos(startTime + duration),
           attributes: {
-            "ui.route": currentRouteTemplate,
+            "ui.route": resolveRouteAt(startTime),
             "ui.long_task.duration_ms": duration,
-            "ui.long_task.attribution": classifyLongTaskAttribution(entry.attribution),
+            "ui.long_task.attribution": classifyLongTaskAttribution(entry.name, entry.attribution),
           },
         });
       } catch {}
     }
   };
+
+  if (win !== null) {
+    const onPageHide = () => {
+      try {
+        flushPendingInp();
+      } catch {}
+    };
+    try {
+      win.addEventListener("pagehide", onPageHide);
+      addCleanup(() => {
+        try {
+          win.removeEventListener("pagehide", onPageHide);
+        } catch {}
+      });
+    } catch {}
+  }
 
   const supportedEntryTypes = observerCtor?.supportedEntryTypes;
   if (observerCtor !== null && supportedEntryTypes?.includes("event")) {
@@ -1252,6 +1498,9 @@ export function startUiTelemetry(router: AnyRouter, options: UiTelemetryOptions 
 
   return () => {
     if (disposed) return;
+    try {
+      flushPendingInp();
+    } catch {}
     disposed = true;
     cancelPendingFirstFrame();
     for (const cleanup of cleanups.splice(0)) {

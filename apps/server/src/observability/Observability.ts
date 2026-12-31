@@ -64,23 +64,20 @@ export const layer = Layer.unwrap(
                 resource,
               }).pipe(Effect.provide(OtlpExportFailures.layer("traces")));
 
-        const clientSink =
-          config.clientTracePath === config.serverTracePath
-            ? sink
-            : yield* makeTraceSink({
-                filePath: config.clientTracePath,
-                maxBytes: config.traceMaxBytes,
-                maxFiles: config.traceMaxFiles,
-                batchWindowMs: config.traceBatchWindowMs,
-                onFlush: (stats) =>
-                  attribution.record({
-                    component: "client-trace",
-                    operation: "append",
-                    logicalWriteBytes: stats.logicalWriteBytes,
-                    count: stats.count,
-                    durationMs: stats.durationMs,
-                  }),
-              });
+        const clientSink = yield* makeTraceSink({
+          filePath: config.clientTracePath,
+          maxBytes: config.traceMaxBytes,
+          maxFiles: config.traceMaxFiles,
+          batchWindowMs: config.traceBatchWindowMs,
+          onFlush: (stats) =>
+            attribution.record({
+              component: "client-trace",
+              operation: "append",
+              logicalWriteBytes: stats.logicalWriteBytes,
+              count: stats.count,
+              durationMs: stats.durationMs,
+            }),
+        });
 
         const sampleRoutineSpans = ServerConfig.sampleRoutineSpans(config);
         const tracer = yield* makeLocalFileTracer({

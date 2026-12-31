@@ -40,7 +40,6 @@ import { routineSpan } from "@t3tools/shared/observability";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- bounded alert ids need deterministic hashing before dispatch.
 import * as NodeCrypto from "node:crypto";
 import * as Cause from "effect/Cause";
@@ -52,7 +51,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -70,6 +68,14 @@ import { BotSemanticInspector } from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
 import { BotSupervisionLaneService } from "./BotSupervisionLaneService.ts";
 import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
+import {
+  WATCHDOG_STATE_VERSION,
+  decodeWatchdogState,
+  emptyWatchdogState,
+  encodeWatchdogState,
+  isValidPersistedMillis,
+  type PersistedWatchdogTarget,
+} from "./botPersistedSchemas.ts";
 
 /** 30s–60s zero-token deterministic probe. */
 const WATCHDOG_TIER1_INTERVAL: Duration.Duration = Duration.seconds(45);
@@ -159,40 +165,6 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set
 /** The recorded age of a continuation chain that still counts against the recovery budget. */
 const CONTINUATION_CHAIN_WINDOW_MS = 5 * 60_000;
 
-const WATCHDOG_STATE_VERSION = 1;
-
-const PersistedWatchdogTarget = Schema.Struct({
-  threadId: ThreadId,
-  title: Schema.String,
-  targetKind: BotWatchdogTargetKind,
-  healthStatus: BotWatchdogHealthStatus,
-  circuitState: BotWatchdogCircuitState,
-  faultKind: Schema.NullOr(BotWatchdogFaultKind),
-  recoveryCount: NonNegativeInt,
-  lastErrorFingerprint: Schema.NullOr(Schema.String),
-  lastErrorSummary: Schema.NullOr(Schema.String),
-  fingerprintCounts: Schema.Record(Schema.String, NonNegativeInt),
-  nextRetryAtMs: Schema.NullOr(Schema.Number),
-  mutedUntilMs: Schema.NullOr(Schema.Number),
-  confirmationReason: Schema.NullOr(Schema.String),
-  lastObservedFailureRunId: Schema.NullOr(RunId),
-  lastRecoveredAtMs: Schema.NullOr(Schema.Number),
-});
-type PersistedWatchdogTarget = typeof PersistedWatchdogTarget.Type;
-
-const WatchdogState = Schema.Struct({
-  version: Schema.Literal(WATCHDOG_STATE_VERSION),
-  targets: Schema.Array(PersistedWatchdogTarget),
-});
-type WatchdogState = typeof WatchdogState.Type;
-
-const decodeWatchdogState = Schema.decodeUnknownOption(Schema.fromJsonString(WatchdogState));
-const encodeWatchdogState = Schema.encodeSync(fromJsonStringPretty(WatchdogState));
-const emptyWatchdogState = (): WatchdogState => ({
-  version: WATCHDOG_STATE_VERSION,
-  targets: [],
-});
-
 function isCleanTargetForReset(state: TargetState, nowMs: number): boolean {
   const stillMuted = state.mutedUntilMs !== null && state.mutedUntilMs > nowMs;
   if (state.mutedUntilMs !== null && !stillMuted) return false;
@@ -220,8 +192,16 @@ interface HighRiskInterruptionBoundary {
   readonly reason: string | null;
 }
 
-function isoFromMillis(ms: number): IsoDateTime {
-  return IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
+/** Persisted millis may be finite yet outside JS `Date`'s ±8.64e15 range. */
+function validPersistedMillis(ms: number | null | undefined): number | null {
+  return isValidPersistedMillis(ms) ? ms : null;
+}
+
+function isoFromMillis(ms: number): IsoDateTime | null {
+  return Option.match(DateTime.make(ms), {
+    onNone: () => null,
+    onSome: (dt) => IsoDateTime.make(DateTime.formatIso(dt)),
+  });
 }
 
 function millisOf(value: DateTime.Utc | string | null | undefined): number | null {
@@ -477,8 +457,9 @@ function resetState(state: TargetState, nowMs: number): void {
 }
 
 function targetStateFromPersisted(row: PersistedWatchdogTarget, nowMs: number): TargetState {
+  const persistedMutedUntilMs = validPersistedMillis(row.mutedUntilMs);
   const mutedUntilMs =
-    row.mutedUntilMs !== null && row.mutedUntilMs > nowMs ? row.mutedUntilMs : null;
+    persistedMutedUntilMs !== null && persistedMutedUntilMs > nowMs ? persistedMutedUntilMs : null;
   const healthStatus: BotWatchdogHealthStatus =
     mutedUntilMs !== null
       ? "muted"
@@ -497,10 +478,10 @@ function targetStateFromPersisted(row: PersistedWatchdogTarget, nowMs: number): 
     recoveryCount: row.recoveryCount,
     lastErrorFingerprint: row.lastErrorFingerprint,
     lastErrorSummary: row.lastErrorSummary,
-    nextRetryAtMs: row.nextRetryAtMs,
+    nextRetryAtMs: validPersistedMillis(row.nextRetryAtMs),
     mutedUntilMs,
     lastCheckedAtMs: null,
-    lastRecoveredAtMs: row.lastRecoveredAtMs,
+    lastRecoveredAtMs: validPersistedMillis(row.lastRecoveredAtMs),
     lanePath: null,
     confirmationReason: row.confirmationReason,
     activeRunKey: null,
@@ -751,14 +732,8 @@ const make = Effect.gen(function* () {
     faultKind: state.faultKind,
     lastErrorFingerprint: state.lastErrorFingerprint,
     lastErrorSummary: state.lastErrorSummary,
-    nextRetryAt:
-      state.nextRetryAtMs === null
-        ? null
-        : DateTime.formatIso(DateTime.makeUnsafe(state.nextRetryAtMs)),
-    mutedUntil:
-      state.mutedUntilMs === null
-        ? null
-        : DateTime.formatIso(DateTime.makeUnsafe(state.mutedUntilMs)),
+    nextRetryAt: state.nextRetryAtMs === null ? null : isoFromMillis(state.nextRetryAtMs),
+    mutedUntil: state.mutedUntilMs === null ? null : isoFromMillis(state.mutedUntilMs),
   });
 
   const syncLane = Effect.fnUntraced(function* (

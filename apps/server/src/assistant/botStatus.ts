@@ -15,18 +15,22 @@ import {
   type WorkItemPriority,
   type WorkItemStatus,
   IsoDateTime,
-  type OrchestrationV2ShellThreadStatus,
+  OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type ThreadId,
   effectiveBotName,
   isBotLaneThreadId,
+  isSafeBotDiagnosticsIdentifier,
+  sanitizeIsoDateTime,
+  sanitizeServerVersion,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
@@ -41,6 +45,7 @@ import * as BotMemoryService from "./BotMemoryService.ts";
 import { formatPinnedL0Text } from "./botMemoryScoring.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
+import { isSettledThreadShell } from "./botSupervisionReconcile.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
 
 const MAX_SUPERVISED_THREADS = 20;
@@ -54,6 +59,15 @@ const ACTIVE_SHELL_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new
   "running",
   "waiting",
 ]);
+const decodeShellThreadStatus = Schema.decodeUnknownOption(OrchestrationV2ShellThreadStatus);
+
+function safeDiagnosticsIdentifier(value: string | null | undefined): string | null {
+  return isSafeBotDiagnosticsIdentifier(value) ? value : null;
+}
+
+function safeDiagnosticsStatus(value: unknown): OrchestrationV2ShellThreadStatus | null {
+  return typeof value === "string" ? Option.getOrNull(decodeShellThreadStatus(value)) : null;
+}
 
 export interface BotWatchedPullRequestSummary {
   readonly repository: string;
@@ -283,7 +297,8 @@ function toSummary(
   const hasPendingApprovals =
     shell.pendingRuntimeRequest !== null &&
     shell.pendingRuntimeRequest.kind !== "user_input" &&
-    shell.pendingRuntimeRequest.kind !== "auth_refresh";
+    shell.pendingRuntimeRequest.kind !== "auth_refresh" &&
+    shell.pendingRuntimeRequest.kind !== "dynamic_tool_call";
   const watchedPullRequests = threadPullRequestsOf(shell)
     .filter((link) => link.watch != null)
     .map((link) => ({
@@ -450,7 +465,7 @@ function incrementCount(counts: Record<string, number>, key: string): void {
 interface EffectiveWatchdogTargetState {
   readonly healthStatus: BotWatchdogTargetSnapshot["healthStatus"];
   readonly muted: boolean;
-  readonly mutedUntil: string | null;
+  readonly mutedUntil: IsoDateTime | null;
 }
 
 /** An expired mute is no longer muted; restore muted health to its underlying state. */
@@ -458,7 +473,8 @@ function resolveWatchdogTargetState(
   target: Pick<BotWatchdogTargetSnapshot, "healthStatus" | "circuitState" | "mutedUntil">,
   nowMs: number,
 ): EffectiveWatchdogTargetState {
-  const mutedUntilMs = target.mutedUntil === null ? null : Date.parse(target.mutedUntil);
+  const sanitizedMutedUntil = sanitizeIsoDateTime(target.mutedUntil);
+  const mutedUntilMs = sanitizedMutedUntil === null ? null : Date.parse(sanitizedMutedUntil);
   const muted = mutedUntilMs !== null && Number.isFinite(mutedUntilMs) && mutedUntilMs > nowMs;
   const healthStatus = muted
     ? "muted"
@@ -467,7 +483,7 @@ function resolveWatchdogTargetState(
         ? "circuit_open"
         : "healthy"
       : target.healthStatus;
-  return { healthStatus, muted, mutedUntil: muted ? target.mutedUntil : null };
+  return { healthStatus, muted, mutedUntil: muted ? sanitizedMutedUntil : null };
 }
 
 function sanitizeBotDiagnosticsWatchdogTarget(
@@ -487,10 +503,10 @@ function sanitizeBotDiagnosticsWatchdogTarget(
     muted: effective.muted,
     hasConfirmationReason:
       target.confirmationReason !== null && target.confirmationReason.trim().length > 0,
-    nextRetryAt: target.nextRetryAt,
+    nextRetryAt: sanitizeIsoDateTime(target.nextRetryAt),
     mutedUntil: effective.mutedUntil,
-    lastCheckedAt: target.lastCheckedAt,
-    lastRecoveredAt: target.lastRecoveredAt,
+    lastCheckedAt: sanitizeIsoDateTime(target.lastCheckedAt),
+    lastRecoveredAt: sanitizeIsoDateTime(target.lastRecoveredAt),
   };
 }
 
@@ -516,7 +532,18 @@ export interface BotDiagnosticsSanitizeInput {
   readonly supervisedThreads: ReadonlyArray<BotDiagnosticsSupervisedThreadInput>;
   readonly deliveryBlockers: ReadonlyArray<BotDeliveryBlockerSummary>;
   readonly todos: ReadonlyArray<BotTodoSummary>;
+  /** Full work-item counts when available; overrides the truncated arrays above. */
+  readonly workItemCounts?: {
+    readonly openTodoCount: number;
+    readonly openDeliveryBlockerCount: number;
+    readonly deliveryBlockerReasonCounts: Readonly<Record<string, number>>;
+  } | null;
   readonly memorySummary: BotMemorySummarySnapshot | null;
+  /** Read-only memory counts when available; overrides `memorySummary`. */
+  readonly memoryScopeCounts?: {
+    readonly totalActive: number;
+    readonly pinnedCount: number;
+  } | null;
   readonly memoryExists: boolean;
   readonly watchdog: BotWatchdogSnapshot | null;
   readonly routerOverview: BotRouterOverviewSnapshot | null;
@@ -524,7 +551,15 @@ export interface BotDiagnosticsSanitizeInput {
 
 /** Builds the redacted diagnostics contract from full live Bot state. */
 export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotDiagnosticsSummary {
-  const nowMs = Date.parse(input.generatedAt);
+  const generatedAt =
+    sanitizeIsoDateTime(input.generatedAt) ??
+    IsoDateTime.make(DateTime.formatIso(DateTime.nowUnsafe()));
+  const nowMs = Date.parse(generatedAt);
+  const server = {
+    ...input.server,
+    version: sanitizeServerVersion(input.server.version),
+  };
+  const botThreadId = safeDiagnosticsIdentifier(input.settings.botThreadId);
   const supervisedStatusCounts: Record<string, number> = {};
   let pendingApprovalCount = 0;
   let pendingUserInputCount = 0;
@@ -535,15 +570,35 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
     if (thread.hasPendingUserInput) pendingUserInputCount += 1;
     watchedPullRequestCount += thread.watchedPullRequests.length;
   }
-  const deliveryBlockerReasonCounts: Record<string, number> = {};
+  let openDeliveryBlockerCount: number | null = input.deliveryBlockers.length;
+  let openTodoCount: number | null = input.todos.length;
+  const deliveryBlockerReasons: Record<string, number> = {};
   for (const blocker of input.deliveryBlockers) {
-    incrementCount(deliveryBlockerReasonCounts, blocker.reason);
+    incrementCount(deliveryBlockerReasons, blocker.reason);
   }
+  let deliveryBlockerReasonCounts: Record<string, number> | null = deliveryBlockerReasons;
+  if (input.workItemCounts !== undefined) {
+    openDeliveryBlockerCount = input.workItemCounts?.openDeliveryBlockerCount ?? null;
+    openTodoCount = input.workItemCounts?.openTodoCount ?? null;
+    deliveryBlockerReasonCounts =
+      input.workItemCounts === null
+        ? null
+        : { ...input.workItemCounts.deliveryBlockerReasonCounts };
+  }
+  const memoryTotalActive =
+    input.memoryScopeCounts !== undefined
+      ? (input.memoryScopeCounts?.totalActive ?? null)
+      : (input.memorySummary?.totalActive ?? null);
+  const memoryPinnedCount =
+    input.memoryScopeCounts !== undefined
+      ? (input.memoryScopeCounts?.pinnedCount ?? null)
+      : (input.memorySummary?.pinnedCount ?? null);
 
   let watchdog: BotDiagnosticsSummary["watchdog"] = null;
   if (input.watchdog !== null) {
     const snapshot = input.watchdog;
-    const targets = snapshot.targets.map((target) => ({
+    const countTargets = snapshot.targets.filter((target) => target.targetKind !== "bot_router");
+    const targets = countTargets.map((target) => ({
       target,
       effective: resolveWatchdogTargetState(target, nowMs),
     }));
@@ -554,7 +609,10 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
     const unhealthyTargets = targets
       .filter(
         ({ target, effective }) =>
-          effective.healthStatus !== "healthy" || target.circuitState === "open" || effective.muted,
+          isSafeBotDiagnosticsIdentifier(target.threadId) &&
+          (effective.healthStatus !== "healthy" ||
+            target.circuitState === "open" ||
+            effective.muted),
       )
       .slice(0, DIAGNOSTICS_MAX_UNHEALTHY_TARGETS)
       .map(({ target }) => sanitizeBotDiagnosticsWatchdogTarget(target, nowMs));
@@ -562,14 +620,14 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
       enabled: snapshot.enabled,
       tier1IntervalSeconds: snapshot.tier1IntervalSeconds,
       tier2Enabled: snapshot.tier2Enabled ?? null,
-      updatedAt: snapshot.updatedAt,
+      updatedAt: sanitizeIsoDateTime(snapshot.updatedAt),
       botTarget:
-        snapshot.botTarget === null
+        snapshot.botTarget === null || !isSafeBotDiagnosticsIdentifier(snapshot.botTarget.threadId)
           ? null
           : sanitizeBotDiagnosticsWatchdogTarget(snapshot.botTarget, nowMs),
-      targetCount: snapshot.targets.length,
+      targetCount: countTargets.length,
       healthCounts,
-      openCircuitCount: snapshot.targets.filter((target) => target.circuitState === "open").length,
+      openCircuitCount: countTargets.filter((target) => target.circuitState === "open").length,
       mutedCount: targets.filter(({ effective }) => effective.muted).length,
       unhealthyTargets,
       recentLogCount: snapshot.logs.length,
@@ -581,27 +639,26 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
   if (input.routerOverview !== null) {
     const byKind: Record<string, number> = {};
     const unresolved: Array<BotDiagnosticsInboxItem> = [];
-    let resolvedCount = 0;
+    let unresolvedCount = 0;
     for (const item of input.routerOverview.inboxItems) {
-      if (item.resolvedAt !== null) {
-        resolvedCount += 1;
-        continue;
-      }
+      if (item.resolvedAt !== null) continue;
+      unresolvedCount += 1;
       incrementCount(byKind, item.kind);
+      if (!isSafeBotDiagnosticsIdentifier(item.id)) continue;
       if (unresolved.length >= DIAGNOSTICS_MAX_INBOX_ITEMS) continue;
       unresolved.push({
         id: item.id,
         kind: item.kind,
-        targetThreadId: item.targetThreadId,
-        laneThreadId: item.laneThreadId,
-        createdAt: item.createdAt,
+        targetThreadId: safeDiagnosticsIdentifier(item.targetThreadId),
+        laneThreadId: safeDiagnosticsIdentifier(item.laneThreadId),
+        createdAt: sanitizeIsoDateTime(item.createdAt),
         watchdogFaultKind: item.watchdog?.faultKind ?? null,
         laneAttentionReason: item.laneAttention?.reason ?? null,
       });
     }
     inbox = {
-      unresolvedCount: input.routerOverview.inboxItems.length - resolvedCount,
-      resolvedCount,
+      unresolvedCount,
+      resolvedCount: null,
       byKind,
       items: unresolved,
     };
@@ -613,24 +670,30 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
     const items: Array<BotDiagnosticsLaneItem> = [];
     let activeLaneCount = 0;
     let failedLaneCount = 0;
+    let failedTargetCount = 0;
     for (const lane of input.routerOverview.lanes) {
-      const laneStatus = lane.laneStatus ?? "unknown";
-      incrementCount(byLaneStatus, laneStatus);
-      const active = lane.laneStatus !== null && ACTIVE_SHELL_STATUSES.has(lane.laneStatus);
-      const failed = lane.laneStatus === "failed" || lane.targetStatus === "failed";
+      const laneStatus = safeDiagnosticsStatus(lane.laneStatus);
+      const targetStatus = safeDiagnosticsStatus(lane.targetStatus);
+      incrementCount(byLaneStatus, laneStatus ?? "unknown");
+      const active = laneStatus !== null && ACTIVE_SHELL_STATUSES.has(laneStatus);
+      const laneFailed = laneStatus === "failed";
+      const targetFailed = targetStatus === "failed";
       if (active) activeLaneCount += 1;
-      if (failed) failedLaneCount += 1;
+      if (laneFailed) failedLaneCount += 1;
+      if (targetFailed) failedTargetCount += 1;
       if (items.length >= DIAGNOSTICS_MAX_LANE_ITEMS) continue;
-      if (!lane.laneExists && !active && !failed) continue;
+      if (!lane.laneExists && !active && !laneFailed && !targetFailed) continue;
+      if (!isSafeBotDiagnosticsIdentifier(lane.targetThreadId)) continue;
       items.push({
         targetThreadId: lane.targetThreadId,
-        laneThreadId: lane.laneThreadId,
+        laneThreadId: safeDiagnosticsIdentifier(lane.laneThreadId),
         laneExists: lane.laneExists,
-        laneStatus: lane.laneStatus,
-        targetStatus: lane.targetStatus ?? null,
+        laneStatus,
+        targetStatus,
         bypassedEventCount: lane.bypassedEventCount,
         escalatedEventCount: lane.escalatedEventCount,
-        lastEventAt: lane.lastEventAt,
+        lastEventAt: sanitizeIsoDateTime(lane.lastEventAt),
+        fileUpdatedAt: null,
       });
     }
     lanes = {
@@ -641,6 +704,7 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
       totalLaneCount: input.routerOverview.lanes.length,
       activeLaneCount,
       failedLaneCount,
+      failedTargetCount,
       byLaneStatus,
       items,
     };
@@ -648,12 +712,12 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
 
   return {
     source: input.source,
-    generatedAt: input.generatedAt,
-    server: input.server,
+    generatedAt,
+    server,
     bot: {
       enabled: input.settings.botEnabled,
-      configured: input.settings.botThreadId !== null,
-      botThreadId: input.settings.botThreadId,
+      configured: botThreadId !== null,
+      botThreadId,
       globalSupervision: input.settings.botGlobalSupervision,
       autoRemediate: input.settings.botAutoRemediate,
       watchedThreadCount: input.settings.botWatchedThreadIds.length,
@@ -663,13 +727,13 @@ export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotD
       pendingApprovalCount,
       pendingUserInputCount,
       watchedPullRequestCount,
-      openDeliveryBlockerCount: input.deliveryBlockers.length,
+      openDeliveryBlockerCount,
       deliveryBlockerReasonCounts,
-      openTodoCount: input.todos.length,
+      openTodoCount,
       memory: {
         exists: input.memoryExists,
-        totalActive: input.memorySummary?.totalActive ?? null,
-        pinnedCount: input.memorySummary?.pinnedCount ?? null,
+        totalActive: memoryTotalActive,
+        pinnedCount: memoryPinnedCount,
       },
     },
     watchdog,
@@ -697,14 +761,17 @@ export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () 
   const excludedSet = new Set<ThreadId>(settings.botExcludedThreadIds);
   const watchedSet = new Set<ThreadId>(settings.botWatchedThreadIds);
 
-  const shellThreads = yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
+  const shellThreads =
+    settings.botThreadId === null
+      ? []
+      : yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
 
-  const supervisedThreads = filterSupervisedShells(
-    shellThreads,
-    settings,
-    excludedSet,
-    watchedSet,
-  ).map(toDiagnosticsSupervisedThread);
+  const supervisedThreads =
+    settings.botThreadId === null
+      ? []
+      : filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet)
+          .filter((shell) => shell.workflowRun === undefined && !isSettledThreadShell(shell))
+          .map(toDiagnosticsSupervisedThread);
 
   const botShell =
     settings.botThreadId === null
@@ -720,36 +787,41 @@ export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () 
     path,
   });
   const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
-  const memorySummary = Option.isSome(memoryService)
-    ? yield* memoryService.value.getL0Summary().pipe(Effect.orElseSucceed(() => null))
+  const memoryScopeCounts = Option.isSome(memoryService)
+    ? yield* memoryService.value.getScopeCountsReadOnly().pipe(Effect.orElseSucceed(() => null))
     : null;
   const memoryExists =
-    memorySummary !== null
-      ? memorySummary.totalActive > 0
+    memoryScopeCounts !== null
+      ? memoryScopeCounts.totalActive > 0
       : yield* fileSystem.exists(memoryPath).pipe(Effect.orElseSucceed(() => false));
 
-  const persisted = Option.isSome(workItems)
-    ? yield* workItems.value.listActiveFull(100).pipe(Effect.orElseSucceed(() => []))
-    : [];
-  const { deliveryBlockers, todos } = collectWorkItemSummaries(persisted);
+  const workItemCounts = Option.isSome(workItems)
+    ? yield* workItems.value.readBotDiagnosticsCounts().pipe(Effect.orElseSucceed(() => null))
+    : null;
 
   const watchdogSnapshot = Option.isSome(watchdogService)
     ? yield* watchdogService.value.getSnapshot().pipe(Effect.orElseSucceed(() => null))
     : null;
   const routerOverviewSnapshot = Option.isSome(laneService)
-    ? yield* laneService.value.getRouterOverview().pipe(Effect.orElseSucceed(() => null))
+    ? yield* laneService.value.getRouterOverviewReadOnly().pipe(Effect.orElseSucceed(() => null))
     : null;
   const generatedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
 
   return sanitizeBotDiagnostics({
     source: "live-server",
     generatedAt,
-    server: { running: true, pid: process.pid, version: packageJson.version },
+    server: {
+      running: true,
+      pid: process.pid,
+      version: sanitizeServerVersion(packageJson.version),
+    },
     settings,
     supervisedThreads,
-    deliveryBlockers,
-    todos,
-    memorySummary,
+    deliveryBlockers: [],
+    todos: [],
+    workItemCounts,
+    memorySummary: null,
+    memoryScopeCounts,
     memoryExists,
     watchdog: watchdogSnapshot,
     routerOverview: routerOverviewSnapshot,
@@ -764,7 +836,8 @@ function toDiagnosticsSupervisedThread(
   const hasPendingApprovals =
     shell.pendingRuntimeRequest !== null &&
     shell.pendingRuntimeRequest.kind !== "user_input" &&
-    shell.pendingRuntimeRequest.kind !== "auth_refresh";
+    shell.pendingRuntimeRequest.kind !== "auth_refresh" &&
+    shell.pendingRuntimeRequest.kind !== "dynamic_tool_call";
   return {
     status: shell.status,
     hasPendingApprovals,

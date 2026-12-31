@@ -1,29 +1,27 @@
 import { PositiveInt } from "@t3tools/contracts";
-import { isCauseDoneStatusMessage } from "@t3tools/shared/observability";
+import { classifyTraceRecordExitTag } from "@t3tools/shared/observability";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
 
-import * as ServerConfig from "../config.ts";
 import { streamTraceFileLines, toRotatedTracePaths } from "../diagnostics/TraceDiagnostics.ts";
-import { resolveBaseDir } from "../os-jank.ts";
 import {
   baseDirFlag,
   clientTraceFileConfig,
   DurationFromString,
-  resolveTracePaths,
+  resolveCliStatePaths,
+  resolveTracePathsEffect,
   traceFileConfig,
   traceMaxFilesConfig,
+  tracePathCollisionError,
 } from "./config.ts";
 
 const encodePrettyUnknownJson = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
@@ -114,19 +112,15 @@ export function makeTraceSpanSummary(window?: { nowMs: number; duration: Duratio
     lastPrintedMs = Math.max(lastPrintedMs, printedMs);
     const stats = byName.get(span.name) ?? { durations: [], interrupted: 0, failures: 0 };
     stats.durations.push(span.durationMs);
-    const interrupted =
-      span.exit !== undefined
-        ? span.exit._tag === "Interrupted"
-        : span.attributes?.["effect.fiber.interrupted"] === true ||
-          (span.status?.code === "1" && span.status.message === "Interrupted");
-    if (interrupted) {
+    const exitTag = classifyTraceRecordExitTag({
+      exit: span.exit,
+      status: span.status,
+      attributes: span.attributes,
+    });
+    if (exitTag === "Interrupted") {
       stats.interrupted += 1;
     }
-    if (
-      span.exit !== undefined
-        ? span.exit._tag === "Failure"
-        : span.status?.code === "2" && !isCauseDoneStatusMessage(span.status.message)
-    ) {
+    if (exitTag === "Failure") {
       stats.failures += 1;
     }
     byName.set(span.name, stats);
@@ -288,23 +282,19 @@ const traceSummaryCommand = Command.make("summary", {
   Command.withHandler(
     Effect.fn("cli.trace.summary")(function* (flags) {
       const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const envHome = yield* Config.String("T3CODE_HOME").pipe(
-        Config.option,
-        Config.map(Option.filter((value) => value.trim().length > 0)),
-      );
-      const baseDir = yield* resolveBaseDir(
-        Option.getOrUndefined(Option.orElse(flags.baseDir, () => envHome)),
-      );
-      const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      const { derivedPaths } = yield* resolveCliStatePaths(flags);
       const traceFile = yield* traceFileConfig;
       const clientTraceFile = yield* clientTraceFileConfig;
-      const { serverTracePath, clientTracePath } = resolveTracePaths({
+      const resolvedTracePaths = yield* resolveTracePathsEffect({
         traceFile,
         clientTraceFile,
         derivedPaths,
-        path,
       });
+      const traceCollisionError = tracePathCollisionError(resolvedTracePaths);
+      if (traceCollisionError !== null) {
+        return yield* traceCollisionError;
+      }
+      const { serverTracePath, clientTracePath } = resolvedTracePaths;
       const source: TraceSummarySource = flags.source;
       const mainTraceFilePaths = [
         ...(source === "server" || source === "all" ? [serverTracePath] : []),

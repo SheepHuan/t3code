@@ -15,10 +15,12 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 
 import {
+  classifyTraceRecordExitTag,
   compactTraceAttributes,
   decodeOtlpTraceRecords,
   errorTag,
   isDroppableRoutineTraceRecord,
+  isTraceRecordExit,
   makeLocalFileTracer,
   makeTraceSink,
   normalizeOtlpTraceRecord,
@@ -581,6 +583,28 @@ describe("normalizeOtlpTraceRecord", () => {
         defaultServiceName: "  ",
       })["service.name"],
     );
+  });
+
+  it("returns an already-normalized record without allocating a new object", () => {
+    const normalized = normalizeOtlpTraceRecord(
+      baseRecord({ "service.name": "t3code-browser", exit: { _tag: "Success" } }),
+    );
+    assert.strictEqual(
+      normalizeOtlpTraceRecord(normalized, { defaultServiceName: "t3code-web" }),
+      normalized,
+    );
+  });
+
+  it("requires a string cause for failed and interrupted exits", () => {
+    assert.isFalse(isTraceRecordExit({ _tag: "Failure" }));
+    assert.isFalse(isTraceRecordExit({ _tag: "Interrupted" }));
+    assert.isTrue(isTraceRecordExit({ _tag: "Failure", cause: "boom" }));
+    assert.equal(classifyTraceRecordExitTag({ exit: { _tag: "Failure" } }), "Failure");
+
+    const normalized = normalizeOtlpTraceRecord(
+      baseRecord({ exit: { _tag: "Failure" } as unknown as OtlpTraceRecord["exit"] }),
+    );
+    assert.deepStrictEqual(normalized.exit, { _tag: "Failure", cause: "Failure" });
   });
 
   it("derives a canonical exit from attributes and status", () => {

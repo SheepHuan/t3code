@@ -4,6 +4,7 @@ import * as Tracer from "effect/Tracer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
+import { sanitizeShortcutCommand } from "../shortcuts/dispatcher";
 import {
   performanceTimeToEpochNanos,
   nowEpochNanos,
@@ -84,6 +85,19 @@ const serializeSpans = (spans: ReadonlyArray<RecordedSpan>): string =>
 const attributesOf = (span: RecordedSpan | undefined): Record<string, unknown> => {
   if (span === undefined) throw new Error("Expected span");
   return Object.fromEntries(span.attributes);
+};
+
+const exitTextOf = (span: RecordedSpan | undefined): string => {
+  if (span === undefined || span.exit === undefined) return "";
+  try {
+    return JSON.stringify(span.exit, (_key, value: unknown) => {
+      if (typeof value === "bigint") return value.toString();
+      if (value instanceof Error) return value.message;
+      return value;
+    });
+  } catch {
+    return String(span.exit);
+  }
 };
 
 type Listener = (event: unknown) => void;
@@ -374,6 +388,43 @@ function createClock(start: number) {
   };
 }
 
+function createFakeTimers() {
+  let nextId = 1;
+  const callbacks = new Map<number, () => void>();
+  const scheduled: Array<number> = [];
+  return {
+    setTimeout: vi.fn((callback: () => void, ms: number) => {
+      const id = nextId;
+      nextId += 1;
+      callbacks.set(id, callback);
+      scheduled.push(ms);
+      return id;
+    }),
+    clearTimeout: vi.fn((id: number) => {
+      callbacks.delete(id);
+    }),
+    runNext(): boolean {
+      const next = callbacks.entries().next();
+      if (next.done) return false;
+      const [id, callback] = next.value;
+      callbacks.delete(id);
+      callback();
+      return true;
+    },
+    runAll(): void {
+      while (callbacks.size > 0) {
+        const [id, callback] = callbacks.entries().next().value as [number, () => void];
+        callbacks.delete(id);
+        callback();
+      }
+    },
+    get pending(): number {
+      return callbacks.size;
+    },
+    scheduled,
+  };
+}
+
 function epochNanos(ms: number): bigint {
   return BigInt(Math.trunc(ms * 1_000_000));
 }
@@ -394,6 +445,7 @@ function setupTelemetry(options: {
   const document = new FakeDocument();
   const window = new FakeWindow();
   const frames = new FakeAnimationFrames();
+  const timers = createFakeTimers();
   const clock = createClock(1_000);
   const { tracer, spans } = makeFakeTracer();
   FakePerformanceObserver.reset(options.supportedEntryTypes ?? []);
@@ -408,9 +460,11 @@ function setupTelemetry(options: {
     epochNanos,
     requestAnimationFrame: frames.request,
     cancelAnimationFrame: frames.cancel,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
   });
   activeDisposers.push(dispose);
-  return { router, document, window, frames, clock, spans, dispose };
+  return { router, document, window, frames, timers, clock, spans, dispose };
 }
 
 afterEach(() => {
@@ -423,6 +477,15 @@ afterEach(() => {
 });
 
 describe("uiTelemetry sanitizers", () => {
+  it("collapses dynamic project script commands before reporting shortcuts", () => {
+    expect(sanitizeShortcutCommand("script.deploy-acme-prod.run")).toBe("script.run");
+    expect(sanitizeShortcutCommand("script.run")).toBe("script.run");
+    expect(sanitizeShortcutCommand("chat.new")).toBe("chat.new");
+    expect(sanitizeShortcutCommand("script.deploy-acme-prod.other")).toBe(
+      "script.deploy-acme-prod.other",
+    );
+  });
+
   it("builds low-cardinality route templates without queries, hashes, ids or paths", () => {
     expect(
       sanitizeRouteTemplate({
@@ -506,12 +569,13 @@ describe("uiTelemetry sanitizers", () => {
 });
 
 describe("uiTelemetry error sanitization", () => {
-  it("redacts URLs, credentials, keys, emails and absolute paths to one line", () => {
+  it("only emits whitelisted structural fields and never echoes error text", () => {
+    vi.stubGlobal("location", { origin: "https://app.example", href: "https://app.example/" });
     const result = sanitizeErrorSummary({
       kind: "error",
       error: Object.assign(
         new Error(
-          "Failed https://app.example/cb?wsTicket=secret at /Users/alice/secret/app.ts Bearer abc.def sk-abcdef123456 ghp_secretToken user@example.com\nsecond line",
+          'Failed https://app.example/cb?wsTicket=secret at /Users/alice/secret/app.ts Authorization: Bearer abc.def.ghi {"password":"example-pass"} sk-abcdef123456 ghp_secretToken user@example.com\nsecond line',
         ),
         { name: "TypeError" },
       ),
@@ -519,36 +583,132 @@ describe("uiTelemetry error sanitization", () => {
       lineno: 12,
       colno: 34,
     });
-    expect(result.errorName).toBe("TypeError");
-    expect(result.summary).toContain("<url>");
-    expect(result.summary).toContain("<path>");
-    expect(result.summary).toContain("<redacted>");
-    expect(result.summary).toContain("<email>");
-    expect(result.summary).not.toContain("second line");
-    expect(result.summary.length).toBeLessThanOrEqual(160);
+    expect(result).toEqual({
+      errorName: "TypeError",
+      category: "type_error",
+      summary: "TypeError",
+      origin: "same_origin",
+    });
     for (const secret of [
+      "Failed",
       "app.example",
       "wsTicket",
       "Users",
       "alice",
+      "Authorization",
       "Bearer",
+      "abc.def.ghi",
+      "password",
+      "example-pass",
       "sk-",
       "ghp_",
       "user@example.com",
+      "second line",
+      "app.def45678.js",
     ]) {
-      expect(result.summary).not.toContain(secret);
+      expect(JSON.stringify(result)).not.toContain(secret);
     }
-    expect(result.source).toBe("app.def45678.js:12:34");
   });
 
-  it("falls back to a safe error name for invalid or secret-looking names", () => {
+  it("rejects arbitrary error names and script filenames behind a closed allowlist", () => {
+    vi.stubGlobal("location", { origin: "https://app.example", href: "https://app.example/" });
+    const sameOrigin = sanitizeErrorSummary({
+      kind: "error",
+      error: Object.assign(new Error("secret body"), {
+        name: "ClientProjectApolloFailure",
+        _tag: "BearerAlphaError",
+      }),
+      filename: "https://app.example/client-project-private.js",
+      lineno: 1,
+      colno: 2,
+    });
+    expect(sameOrigin).toEqual({
+      errorName: "Error",
+      category: "runtime_error",
+      summary: "Error",
+      origin: "same_origin",
+    });
+    expect(JSON.stringify(sameOrigin)).not.toContain("ClientProjectApolloFailure");
+    expect(JSON.stringify(sameOrigin)).not.toContain("BearerAlphaError");
+    expect(JSON.stringify(sameOrigin)).not.toContain("client-project-private.js");
+
+    const crossOrigin = sanitizeErrorSummary({
+      kind: "unhandledrejection",
+      error: { name: "BearerAlphaError", _tag: "ClientProjectApolloFailure" },
+      filename: "https://cdn.other.test/client-project-private.js",
+    });
+    expect(crossOrigin).toEqual({
+      errorName: "UnhandledRejection",
+      category: "unhandled_rejection",
+      summary: "UnhandledRejection",
+      origin: "cross_origin",
+    });
+  });
+
+  it("never echoes authorization, credentials, private prose, paths or URLs", () => {
+    const cases = [
+      "Authorization: Bearer abc.def.ghi",
+      '{"password":"example-pass"}',
+      "My secret note about project X",
+      "Failed at /Users/alice/secret/app.ts and https://app.example/private?token=secret",
+    ];
+    for (const message of cases) {
+      const result = sanitizeErrorSummary({
+        kind: "error",
+        error: { name: "Error", message },
+      });
+      expect(result.errorName).toBe("Error");
+      expect(result.category).toBe("runtime_error");
+      expect(result.summary).toBe("Error");
+      for (const fragment of [
+        "Bearer",
+        "abc.def.ghi",
+        "password",
+        "example-pass",
+        "My secret note",
+        "project X",
+        "/Users/alice",
+        "app.example",
+        "token=secret",
+      ]) {
+        expect(result.summary).not.toContain(fragment);
+      }
+    }
+  });
+
+  it("derives the category and tag only from whitelisted labels", () => {
+    expect(
+      sanitizeErrorSummary({
+        kind: "error",
+        error: { name: "SyntaxError", _tag: "ChunkLoadError", message: "secret body" },
+      }),
+    ).toMatchObject({
+      errorName: "SyntaxError",
+      errorTag: "ChunkLoadError",
+      category: "chunk_load",
+      summary: "SyntaxError:ChunkLoadError",
+    });
+    expect(
+      sanitizeErrorSummary({
+        kind: "error",
+        error: { name: "DOMException", message: "secret body" },
+      }).category,
+    ).toBe("dom_exception");
     expect(
       sanitizeErrorSummary({
         kind: "unhandledrejection",
-        error: { name: "sk-secret", message: "boom" },
-      }).errorName,
-    ).toBe("UnhandledRejection");
-    expect(sanitizeErrorSummary({ kind: "error", message: "boom" }).errorName).toBe("Error");
+        error: { name: "sk-secret", _tag: "not a label", message: "secret body" },
+      }),
+    ).toMatchObject({
+      errorName: "UnhandledRejection",
+      category: "unhandled_rejection",
+      summary: "UnhandledRejection",
+    });
+    expect(sanitizeErrorSummary({ kind: "error", message: "boom" })).toMatchObject({
+      errorName: "Error",
+      category: "runtime_error",
+      summary: "Error",
+    });
   });
 });
 
@@ -688,7 +848,7 @@ describe("startUiTelemetry privacy and collectors", () => {
       "sidebar.sidebar-menu-button",
       "command_palette.command-item",
       "menu.menu-item",
-      "main.link-item",
+      "main.a",
     ]);
     expect(spans.map((span) => span.attributes.get("ui.action.category"))).toEqual([
       "control",
@@ -706,9 +866,11 @@ describe("startUiTelemetry privacy and collectors", () => {
       "my-secret-password",
       "sk-",
       "Bearer",
+      "link-item",
     ]) {
       expect(serialized).not.toContain(secret);
     }
+    expect(link.accessedAttributes).not.toContain("data-testid");
     for (const element of [
       plainButton,
       sidebarButton,
@@ -951,6 +1113,357 @@ describe("startUiTelemetry privacy and collectors", () => {
     });
   });
 
+  it("never leaks dynamic data-testid values from clicks or slow INP observations", () => {
+    const { document, window, spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const sidebar = new FakeElement("aside", { "data-slot": "sidebar" });
+    const button = new FakeElement("button", {
+      "data-testid": "sidebar-terminal-status-thread:acme-prod",
+      "data-slot": "button",
+    });
+    sidebar.appendChildren(button);
+    document.emit("click", { target: button as unknown as EventTarget });
+    expect(button.accessedAttributes).not.toContain("data-testid");
+    expect(spans.map((span) => span.attributes.get("ui.action.id"))).toEqual(["sidebar.button"]);
+
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    observer.emit([
+      {
+        name: "click",
+        startTime: 500,
+        duration: 260,
+        interactionId: 201,
+        processingStart: 510,
+        processingEnd: 560,
+        target: button,
+      },
+    ]);
+    timers.runAll();
+    const inpSpan = spans.find((span) => span.name === "ui.performance.inp");
+    expect(inpSpan?.attributes.get("ui.action.id")).toBe("sidebar.button");
+    const serialized = `${serializeSpans(spans)} ${exitTextOf(inpSpan)} ${JSON.stringify(spans.map((span) => Object.fromEntries(span.attributes)))}`;
+    expect(serialized).not.toContain("acme-prod");
+    expect(serialized).not.toContain("thread:acme-prod");
+    expect(window.listenerCount()).toBeGreaterThan(0);
+  });
+
+  it("merges slow events for one interaction into one max-duration span in either order", () => {
+    const { spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+
+    observer.emit([
+      {
+        name: "pointerdown",
+        startTime: 100,
+        duration: 240,
+        interactionId: 101,
+        processingStart: 110,
+        processingEnd: 150,
+      },
+    ]);
+    observer.emit([
+      {
+        name: "click",
+        startTime: 100,
+        duration: 320,
+        interactionId: 101,
+        processingStart: 110,
+        processingEnd: 190,
+      },
+    ]);
+    timers.runAll();
+
+    observer.emit([
+      {
+        name: "click",
+        startTime: 400,
+        duration: 320,
+        interactionId: 102,
+        processingStart: 410,
+        processingEnd: 490,
+      },
+    ]);
+    observer.emit([
+      {
+        name: "pointerdown",
+        startTime: 400,
+        duration: 240,
+        interactionId: 102,
+        processingStart: 410,
+        processingEnd: 450,
+      },
+    ]);
+    timers.runAll();
+
+    const inpSpans = spans.filter((span) => span.name === "ui.performance.inp");
+    expect(inpSpans).toHaveLength(2);
+    expect(inpSpans.map((span) => span.attributes.get("ui.inp.duration_ms"))).toEqual([320, 320]);
+    expect(inpSpans.map((span) => span.startTime)).toEqual([epochNanos(100), epochNanos(400)]);
+    expect(inpSpans.map((span) => span.endTime)).toEqual([epochNanos(420), epochNanos(720)]);
+    expect(inpSpans.map((span) => span.attributes.get("ui.event.type"))).toEqual([
+      "click",
+      "click",
+    ]);
+  });
+
+  it("flushes pending slow interactions on pagehide without waiting for the window", () => {
+    const { window, spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    observer.emit([
+      {
+        name: "click",
+        startTime: 500,
+        duration: 260,
+        interactionId: 301,
+        processingStart: 510,
+        processingEnd: 560,
+      },
+    ]);
+    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(0);
+    window.emit("pagehide", {});
+    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(1);
+    expect(timers.clearTimeout).toHaveBeenCalled();
+    timers.runAll();
+    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(1);
+  });
+
+  it("flushes overlapping interactions at their own deadlines without truncating later ones", () => {
+    const { clock, spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    clock.set(1_000);
+    observer.emit([
+      {
+        name: "click",
+        startTime: 0,
+        duration: 260,
+        interactionId: 41,
+        processingStart: 10,
+        processingEnd: 40,
+      },
+    ]);
+    expect(timers.pending).toBe(1);
+
+    clock.set(1_090);
+    observer.emit([
+      {
+        name: "pointerdown",
+        startTime: 90,
+        duration: 210,
+        interactionId: 42,
+        processingStart: 100,
+        processingEnd: 130,
+      },
+    ]);
+
+    clock.set(1_100);
+    expect(timers.runNext()).toBe(true);
+    let inpSpans = spans.filter((span) => span.name === "ui.performance.inp");
+    expect(inpSpans).toHaveLength(1);
+    expect(inpSpans[0]?.attributes.get("ui.event.type")).toBe("click");
+    expect(inpSpans[0]?.attributes.get("ui.inp.duration_ms")).toBe(260);
+    expect(timers.pending).toBe(1);
+
+    clock.set(1_120);
+    observer.emit([
+      {
+        name: "click",
+        startTime: 120,
+        duration: 480,
+        interactionId: 42,
+        processingStart: 130,
+        processingEnd: 180,
+      },
+    ]);
+    expect(timers.pending).toBe(1);
+
+    clock.set(1_190);
+    expect(timers.runNext()).toBe(true);
+    inpSpans = spans.filter((span) => span.name === "ui.performance.inp");
+    expect(inpSpans).toHaveLength(2);
+    expect(inpSpans[1]?.attributes.get("ui.inp.duration_ms")).toBe(480);
+    expect(inpSpans[1]?.attributes.get("ui.event.type")).toBe("click");
+    expect(timers.pending).toBe(0);
+  });
+
+  it("attributes a pending INP to the route captured when the event happened", () => {
+    const { router, clock, spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    clock.set(1_000);
+    observer.emit([
+      {
+        name: "click",
+        startTime: 0,
+        duration: 300,
+        interactionId: 51,
+        processingStart: 10,
+        processingEnd: 50,
+      },
+    ]);
+    const nav: NavigationFixture = {
+      fromPathname: "/settings/general",
+      toPathname: "/welcome",
+      toMatch: { routeId: "/welcome" },
+    };
+    router.beginNavigation(nav);
+    router.resolveNavigation(nav);
+    clock.set(1_100);
+    timers.runNext();
+    const inpSpan = spans.find((span) => span.name === "ui.performance.inp");
+    expect(inpSpan?.attributes.get("ui.route")).toBe("/settings/general");
+  });
+
+  it("resolves INP route from entry.startTime after a click-triggered navigation commits", () => {
+    const { router, clock, spans, timers } = setupTelemetry({
+      routeId: "/_chat/settings/general",
+      pathname: "/_chat/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    const nav: NavigationFixture = {
+      fromPathname: "/_chat/settings/general",
+      toPathname: "/welcome",
+      toMatch: { routeId: "/welcome" },
+    };
+    router.beginNavigation(nav);
+    clock.set(180);
+    router.resolveNavigation(nav);
+    clock.set(380);
+    observer.emit([
+      {
+        name: "click",
+        startTime: 100,
+        duration: 260,
+        interactionId: 401,
+        processingStart: 110,
+        processingEnd: 200,
+      },
+    ]);
+    timers.runAll();
+    const inpSpan = spans.find((span) => span.name === "ui.performance.inp");
+    expect(inpSpan?.attributes.get("ui.route")).toBe("/_chat/settings/general");
+  });
+
+  it("breaks INP ties deterministically by larger startTime then event type", () => {
+    const { spans, timers } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+      supportedEntryTypes: ["event"],
+    });
+    const observer = FakePerformanceObserver.instances.find(
+      (candidate) => candidate.observed[0]?.type === "event",
+    );
+    if (observer === undefined) throw new Error("Expected event observer");
+    observer.emit([
+      {
+        name: "pointerdown",
+        startTime: 500,
+        duration: 260,
+        interactionId: 61,
+        processingStart: 510,
+        processingEnd: 540,
+      },
+      {
+        name: "click",
+        startTime: 500,
+        duration: 260,
+        interactionId: 61,
+        processingStart: 510,
+        processingEnd: 540,
+      },
+    ]);
+    observer.emit([
+      {
+        name: "keydown",
+        startTime: 700,
+        duration: 260,
+        interactionId: 62,
+        processingStart: 710,
+        processingEnd: 740,
+      },
+      {
+        name: "keydown",
+        startTime: 650,
+        duration: 260,
+        interactionId: 62,
+        processingStart: 660,
+        processingEnd: 690,
+      },
+    ]);
+    timers.runAll();
+    const inpSpans = spans.filter((span) => span.name === "ui.performance.inp");
+    expect(inpSpans).toHaveLength(2);
+    expect(inpSpans[0]?.attributes.get("ui.event.type")).toBe("click");
+    expect(inpSpans[1]?.startTime).toBe(epochNanos(700));
+  });
+
+  it("excludes background time when the page hid before navigation resolved", () => {
+    const { router, document, frames, clock, spans } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+    });
+    const nav: NavigationFixture = {
+      fromPathname: "/settings/general",
+      toPathname: "/welcome",
+      toMatch: { routeId: "/welcome" },
+    };
+    router.beginNavigation(nav);
+    document.setHidden(true);
+    document.emit("visibilitychange", {});
+    clock.set(61_000);
+    document.setHidden(false);
+    router.resolveNavigation(nav);
+
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.name).toBe("ui.navigation.route_change");
+    expect(attributesOf(spans[0])).toEqual({
+      "ui.route.from": "/settings/general",
+      "ui.route.to": "/welcome",
+      "ui.navigation.commit_ms": 0,
+      "ui.navigation.first_frame_ms": 0,
+      "ui.navigation.page_hidden": true,
+    });
+    expect(spans[0]?.startTime).toBe(epochNanos(1_000));
+    expect(spans[0]?.endTime).toBe(epochNanos(1_000));
+    expect(frames.request).not.toHaveBeenCalled();
+  });
+
   it("classifies deeply nested controls and Text node click targets by landmark", () => {
     const { document, spans } = setupTelemetry({
       routeId: "/settings/general",
@@ -1021,7 +1534,7 @@ describe("startUiTelemetry privacy and collectors", () => {
   });
 
   it("records INP and long tasks through PerformanceObserver without leaking URLs", () => {
-    const { document, spans, clock } = setupTelemetry({
+    const { document, spans, clock, timers } = setupTelemetry({
       routeId: "/settings/general",
       pathname: "/settings/general",
       supportedEntryTypes: ["event", "longtask"],
@@ -1076,6 +1589,9 @@ describe("startUiTelemetry privacy and collectors", () => {
       },
       { name: "scroll", startTime: 600, duration: 500, interactionId: 0 },
     ]);
+    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(0);
+    expect(timers.scheduled).toContain(100);
+    timers.runAll();
     const inpSpans = spans.filter((span) => span.name === "ui.performance.inp");
     expect(inpSpans).toHaveLength(1);
     expect(attributesOf(inpSpans[0])).toEqual({
@@ -1101,7 +1617,9 @@ describe("startUiTelemetry privacy and collectors", () => {
         processingEnd: 820,
       },
     ]);
-    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(2);
+    timers.runAll();
+    // An interaction id is emitted at most once even if a later entry reports a larger duration.
+    expect(spans.filter((span) => span.name === "ui.performance.inp")).toHaveLength(1);
 
     clock.set(5_000);
     longTaskObserver.emit([
@@ -1149,6 +1667,7 @@ describe("startUiTelemetry privacy and collectors", () => {
         processingEnd: Number.NaN,
       },
     ]);
+    timers.runAll();
     const fallbackInp = spans.filter((span) => span.name === "ui.performance.inp").at(-1);
     expect(fallbackInp?.startTime).toBe(epochNanos(5_780));
     expect(fallbackInp?.endTime).toBe(epochNanos(6_000));
@@ -1168,14 +1687,77 @@ describe("startUiTelemetry privacy and collectors", () => {
     expect(document.listenerCount()).toBeGreaterThan(0);
   });
 
-  it("records uncaught errors and rejections with sanitized summaries and short-window dedupe", () => {
+  it("classifies real browser long-task attribution shapes and attributes late entries to the source route", () => {
+    const { router, clock, spans } = setupTelemetry({
+      routeId: "/_chat/settings/general",
+      pathname: "/_chat/settings/general",
+      supportedEntryTypes: ["longtask"],
+    });
+    const longTaskObserver = FakePerformanceObserver.instances.find(
+      (observer) => observer.observed[0]?.type === "longtask",
+    );
+    if (longTaskObserver === undefined) throw new Error("Expected longtask observer");
+    const nav: NavigationFixture = {
+      fromPathname: "/_chat/settings/general",
+      toPathname: "/welcome",
+      toMatch: { routeId: "/welcome" },
+    };
+    router.beginNavigation(nav);
+    clock.set(500);
+    router.resolveNavigation(nav);
+    clock.set(2_000);
+    longTaskObserver.emit([
+      {
+        name: "self",
+        startTime: 100,
+        duration: 150,
+        attribution: [{ name: "unknown", containerType: "window", containerSrc: "" }],
+      },
+      {
+        name: "unknown",
+        startTime: 200,
+        duration: 150,
+        attribution: [{ name: "unknown", containerType: "window", containerSrc: "" }],
+      },
+      {
+        name: "self",
+        startTime: 300,
+        duration: 150,
+        attribution: [{ name: "unknown", containerType: "iframe", containerSrc: "" }],
+      },
+      {
+        name: "cross-origin-descendant",
+        startTime: 400,
+        duration: 150,
+        attribution: [
+          {
+            name: "unknown",
+            containerType: "window",
+            containerSrc: "https://third-party.test/app.js",
+          },
+        ],
+      },
+    ]);
+    const longTaskSpans = spans.filter((span) => span.name === "ui.performance.long_task");
+    expect(longTaskSpans.map((span) => span.attributes.get("ui.long_task.attribution"))).toEqual([
+      "self",
+      "unknown",
+      "iframe",
+      "cross-origin",
+    ]);
+    for (const span of longTaskSpans) {
+      expect(span.attributes.get("ui.route")).toBe("/_chat/settings/general");
+    }
+  });
+
+  it("records uncaught errors and rejections with strict whitelisted summaries and dedupe", () => {
     const { window, clock, spans } = setupTelemetry({
       routeId: "/settings/general",
       pathname: "/settings/general",
     });
     const error = Object.assign(
       new Error(
-        "Failed https://app.example/cb?wsTicket=secret at /Users/alice/secret/app.ts Bearer abc.def sk-abcdef123456 user@example.com",
+        'Failed https://app.example/cb?wsTicket=secret at /Users/alice/secret/app.ts Authorization: Bearer abc.def.ghi {"password":"example-pass"} My secret note about project X sk-abcdef123456 user@example.com',
       ),
       { name: "TypeError" },
     );
@@ -1191,21 +1773,28 @@ describe("startUiTelemetry privacy and collectors", () => {
     expect(errorSpans).toHaveLength(1);
     const first = errorSpans[0];
     expect(first?.exit !== undefined && Exit.isFailure(first.exit)).toBe(true);
-    expect(attributesOf(first)).toMatchObject({
+    expect(attributesOf(first)).toEqual({
       "ui.error.kind": "error",
       "ui.error.name": "TypeError",
-      "ui.error.source": "app.def45678.js:12:34",
+      "ui.error.category": "type_error",
+      "ui.error.origin": "same_origin",
+      "ui.error.summary": "TypeError",
       "ui.route": "/settings/general",
     });
-    const summary = first?.attributes.get("ui.error.summary");
-    expect(typeof summary).toBe("string");
-    const serialized = serializeSpans(errorSpans);
+    const serialized = `${serializeSpans(errorSpans)} ${exitTextOf(first)}`;
     for (const secret of [
+      "Failed",
       "app.example",
       "wsTicket",
       "Users",
       "alice",
+      "Authorization",
       "Bearer",
+      "abc.def.ghi",
+      "password",
+      "example-pass",
+      "My secret note",
+      "project X",
       "sk-",
       "user@example.com",
     ]) {
@@ -1220,18 +1809,25 @@ describe("startUiTelemetry privacy and collectors", () => {
     expect(spans.filter((span) => span.name === "ui.error")).toHaveLength(2);
 
     window.emit("unhandledrejection", {
-      reason: new Error("Rejected at /home/alice/project with ghp_secretToken123"),
+      reason: new Error(
+        'Rejected at /home/alice/project with ghp_secretToken123 {"password":"example-pass"}',
+      ),
     });
     const rejectionSpan = spans.at(-1);
     expect(rejectionSpan?.name).toBe("ui.error");
     expect(rejectionSpan?.exit !== undefined && Exit.isFailure(rejectionSpan.exit)).toBe(true);
-    expect(attributesOf(rejectionSpan)).toMatchObject({
+    expect(attributesOf(rejectionSpan)).toEqual({
       "ui.error.kind": "unhandledrejection",
       "ui.error.name": "Error",
+      "ui.error.category": "unhandled_rejection",
+      "ui.error.summary": "Error",
+      "ui.route": "/settings/general",
     });
-    const rejectionSerialized = serializeSpans([rejectionSpan as RecordedSpan]);
+    const rejectionSerialized = `${serializeSpans([rejectionSpan as RecordedSpan])} ${exitTextOf(rejectionSpan)}`;
     expect(rejectionSerialized).not.toContain("alice");
     expect(rejectionSerialized).not.toContain("ghp_");
+    expect(rejectionSerialized).not.toContain("example-pass");
+    expect(rejectionSerialized).not.toContain("password");
 
     window.emit("unhandledrejection", {
       reason: "token=eyJhbGciOiJIUzI1NiJ9.payload.signature",
@@ -1240,8 +1836,48 @@ describe("startUiTelemetry privacy and collectors", () => {
     expect(attributesOf(stringRejection)).toMatchObject({
       "ui.error.kind": "unhandledrejection",
       "ui.error.name": "UnhandledRejection",
+      "ui.error.category": "unhandled_rejection",
+      "ui.error.summary": "UnhandledRejection",
     });
-    expect(serializeSpans([stringRejection as RecordedSpan])).not.toContain("eyJ");
+    expect(
+      `${serializeSpans([stringRejection as RecordedSpan])} ${exitTextOf(stringRejection)}`,
+    ).not.toContain("eyJ");
+  });
+
+  it("never leaks private error names or script filenames into ui.error spans or exits", () => {
+    const { window, spans } = setupTelemetry({
+      routeId: "/settings/general",
+      pathname: "/settings/general",
+    });
+    window.emit("error", {
+      error: Object.assign(new Error("secret body"), {
+        name: "ClientProjectApolloFailure",
+        _tag: "BearerAlphaError",
+      }),
+      message: "secret body",
+      filename: "https://app.example/client-project-private.js",
+      lineno: 1,
+      colno: 2,
+    });
+    const errorSpans = spans.filter((span) => span.name === "ui.error");
+    expect(errorSpans).toHaveLength(1);
+    expect(attributesOf(errorSpans[0])).toEqual({
+      "ui.error.kind": "error",
+      "ui.error.name": "Error",
+      "ui.error.category": "runtime_error",
+      "ui.error.origin": "same_origin",
+      "ui.error.summary": "Error",
+      "ui.route": "/settings/general",
+    });
+    const serialized = `${serializeSpans(errorSpans)} ${exitTextOf(errorSpans[0])} ${JSON.stringify(Object.fromEntries(errorSpans[0]?.attributes ?? []))}`;
+    for (const leak of [
+      "ClientProjectApolloFailure",
+      "BearerAlphaError",
+      "client-project-private.js",
+      "app.example",
+    ]) {
+      expect(serialized).not.toContain(leak);
+    }
   });
 
   it("does not write unrelated stores, validates tokens and removes every listener on dispose", () => {
@@ -1297,7 +1933,7 @@ describe("startUiTelemetry privacy and collectors", () => {
     expect(spans.at(-1)?.attributes.get("ui.action.category")).toBe("shortcut");
 
     expect(document.listenerCount()).toBe(2);
-    expect(window.listenerCount()).toBe(2);
+    expect(window.listenerCount()).toBe(3);
     expect(router.listenerCount("onBeforeLoad")).toBe(1);
     expect(router.listenerCount("onResolved")).toBe(1);
     expect(FakePerformanceObserver.instances).toHaveLength(2);

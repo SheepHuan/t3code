@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -9,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
+import * as CliError from "effect/cli/CliError";
 
 import { makeTraceSpanSummary, traceCommand } from "./trace.ts";
 
@@ -135,6 +137,13 @@ it("counts canonical exits authoritatively and groups services", () => {
         message: '{"~effect/Cause/Done":"~effect/Cause/Done","_tag":"Done"}',
       },
     }),
+    otlpSpan({
+      name: "legacy-interrupted-with-otel-error",
+      durationMs: 14,
+      endMs: 7_000,
+      attributes: { "effect.fiber.interrupted": true },
+      status: { code: "2", message: "otlp error" },
+    }),
   ].forEach(summarizer.addLine);
   const summary = summarizer.finish();
 
@@ -164,6 +173,13 @@ it("counts canonical exits authoritatively and groups services", () => {
     [byName.get("legacy-done")?.failures, byName.get("legacy-done")?.interrupted],
     [0, 0],
   );
+  assert.deepStrictEqual(
+    [
+      byName.get("legacy-interrupted-with-otel-error")?.failures,
+      byName.get("legacy-interrupted-with-otel-error")?.interrupted,
+    ],
+    [0, 1],
+  );
 });
 
 interface TraceSummaryJson {
@@ -187,6 +203,89 @@ interface TraceSummaryJson {
 }
 
 it.layer(NodeServices.layer)("trace summary CLI", (it) => {
+  const run = (args: ReadonlyArray<string>, env?: Record<string, string>) =>
+    Effect.gen(function* () {
+      yield* Command.runWith(traceCommand, { version: "0.0.0" })(args);
+      return (yield* TestConsole.logLines).join("\n");
+    }).pipe(
+      Effect.provide(
+        env === undefined
+          ? Layer.fresh(TestConsole.layer)
+          : Layer.merge(
+              Layer.fresh(TestConsole.layer),
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
+            ),
+      ),
+    );
+
+  it.effect("reads dev logs when only VITE_DEV_SERVER_URL is set", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-trace-dev-" });
+      const logsDir = path.join(home, ".t3", "dev", "logs");
+      yield* fs.makeDirectory(logsDir, { recursive: true });
+      const serverPath = path.join(logsDir, "server.trace.ndjson");
+      const clientPath = path.join(logsDir, "client.trace.ndjson");
+      yield* fs.writeFileString(serverPath, span("dev.server", 1, 1_000));
+      yield* fs.writeFileString(clientPath, span("dev.client", 2, 2_000));
+
+      const summary = (source: "client" | "all") =>
+        run(["summary", "--source", source, "--json"], {
+          VITE_DEV_SERVER_URL: "http://127.0.0.1:5733",
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.map((output) => JSON.parse(output) as TraceSummaryJson),
+        );
+
+      const client = yield* summary("client");
+      assert.include(client.traceFilePaths, clientPath);
+      assert.notInclude(client.traceFilePaths, serverPath);
+      assert.deepStrictEqual(
+        client.spans.map((entry) => entry.name),
+        ["dev.client"],
+      );
+
+      const all = yield* summary("all");
+      assert.include(all.traceFilePaths, serverPath);
+      assert.include(all.traceFilePaths, clientPath);
+      assert.deepStrictEqual(all.spans.map((entry) => entry.name).toSorted(), [
+        "dev.client",
+        "dev.server",
+      ]);
+    }),
+  );
+
+  it.effect("rejects hard links between current or rotated traces before summarizing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-trace-hardlink-" });
+      const logsDir = path.join(baseDir, "userdata", "logs");
+      yield* fs.makeDirectory(logsDir, { recursive: true });
+      const serverPath = path.join(logsDir, "server.trace.ndjson");
+      yield* fs.writeFileString(serverPath, span("server.current", 1, 2_000));
+      yield* fs.writeFileString(`${serverPath}.1`, span("server.previous", 1, 1_000));
+      const clientPath = path.join(logsDir, "client.trace.ndjson");
+      for (const [server, client] of [
+        [`${serverPath}.1`, clientPath],
+        [serverPath, `${clientPath}.1`],
+        [`${serverPath}.1`, `${clientPath}.1`],
+      ] as const) {
+        yield* fs.link(server, client);
+        for (const source of ["client", "all"]) {
+          const error = yield* run(
+            ["summary", "--base-dir", baseDir, "--source", source, "--json"],
+            {},
+          ).pipe(Effect.flip);
+          assert.instanceOf(error, CliError.UserError);
+          assert.include(String(error), "hard link");
+        }
+        yield* fs.remove(client);
+      }
+    }),
+  );
+
   it.effect("reads server, client, or both by --source and prints structured output", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -221,20 +320,6 @@ it.layer(NodeServices.layer)("trace summary CLI", (it) => {
           "",
         ].join("\n"),
       );
-      const run = (args: ReadonlyArray<string>, env?: Record<string, string>) =>
-        Effect.gen(function* () {
-          yield* Command.runWith(traceCommand, { version: "0.0.0" })(args);
-          return (yield* TestConsole.logLines).join("\n");
-        }).pipe(
-          Effect.provide(
-            env === undefined
-              ? Layer.fresh(TestConsole.layer)
-              : Layer.merge(
-                  Layer.fresh(TestConsole.layer),
-                  ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
-                ),
-          ),
-        );
       const runJson = (source: "server" | "client" | "all") =>
         run(["summary", "--base-dir", baseDir, "--source", source, "--json"]).pipe(
           Effect.map((output) => JSON.parse(output) as TraceSummaryJson),
