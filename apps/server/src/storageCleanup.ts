@@ -6020,27 +6020,6 @@ const make = Effect.gen(function* () {
             }
             return null;
           });
-          // A branch created for a worktree that never got a commit of its own is not merged
-          // work; a live thread keeps it so the branch can back a recreated checkout. Only
-          // worktrees created after this marker existed qualify; legacy ones wait for the
-          // branch to be recreated or the thread to archive.
-          const checkBranchHasNoOwnCommits = Effect.fnUntraced(function* (
-            branch: (typeof candidates)[number],
-            activeRelated: ReadonlyArray<CleanupThreadShell>,
-          ) {
-            if (activeRelated.length === 0) return null;
-            const startSha = yield* git.readConfigValue(
-              cwd,
-              worktreeStartShaConfigKey(branch.name),
-            );
-            if (startSha !== null && startSha === branch.sha)
-              return {
-                reason: "branch has no commits of its own",
-                wait: null,
-                waitPaths: null,
-              } satisfies LocalBranchBlock;
-            return null;
-          });
           const localBranchBlock = Effect.fnUntraced(function* (
             branch: (typeof candidates)[number],
           ) {
@@ -6101,8 +6080,7 @@ const make = Effect.gen(function* () {
               worktreeExists,
               checkWorktreeGitState: false,
             });
-            if (block !== null) return block;
-            return yield* checkBranchHasNoOwnCommits(branch, activeRelated);
+            return block;
           });
           const localBranchBlocks = new Map<string, LocalBranchBlock>();
           const eligibleUnmergedCandidates: Array<(typeof candidates)[number]> = [];
@@ -6838,8 +6816,18 @@ const make = Effect.gen(function* () {
                     : worktreeExists && latest.worktreePath !== worktreePath)
                 )
                   return "branch or checkout changed since check";
-                const noOwnCommits = yield* checkBranchHasNoOwnCommits(branch, activeRelated);
-                if (noOwnCommits !== null) return noOwnCommits.reason;
+                // A branch created for a worktree that never got a commit of its own is not merged
+                // work; a live thread keeps it so the branch can back a recreated checkout. Only
+                // worktrees created after this marker existed qualify; legacy ones wait for the
+                // branch to be recreated or the thread to archive.
+                if (activeRelated.length > 0) {
+                  const startSha = yield* git.readConfigValue(
+                    cwd,
+                    worktreeStartShaConfigKey(branch.name),
+                  );
+                  if (startSha !== null && startSha === branch.sha)
+                    return "branch has no commits of its own";
+                }
                 // Right before deletion, re-read references so a workspace created during this
                 // inspection still keeps its branch. This also refreshes the cache for later branches.
                 const freshReferences = yield* loadWorkspaceReferences(true);

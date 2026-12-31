@@ -13474,12 +13474,14 @@ it.effect(
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
         // An unrelated repository merge without headBranch preserves this repo's cache entry.
-        yield* TestClock.setTime(NOW_MS + 30 * 60_000);
+        // The merge triggers its own automatic sweep (past the 10-minute cooldown), then an
+        // explicit sweep past the next cooldown still serves the cache.
+        yield* TestClock.setTime(NOW_MS + 36 * 60_000);
         yield* Deferred.succeed(triggerOtherRepoMerge, undefined);
         yield* Deferred.await(otherRepoMergeDelivered);
         yield* fixture.service.drain;
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 35 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 47 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13491,19 +13493,19 @@ it.effect(
         // Disabling merged-branch cleanup removes the sweep's merged-PR listing, so the entry
         // falls back to its 15-minute expiresAt and re-queries instead of serving stale null for 6h.
         fixture.setSettings({ autoDeleteMergedBranches: false });
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 5 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 11 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
 
         // Re-enabling merged-branch cleanup refreshes the 6-hour entry once its 15m TTL passes.
         fixture.setSettings({ autoDeleteMergedBranches: true });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 20 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 30 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
 
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 45 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 5 * 60 * 60_000 + 50 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
@@ -13533,7 +13535,7 @@ it.effect(
           } as GitManager.GitBranchPullRequest,
         });
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 5 * 60_000);
+        yield* TestClock.setTime(NOW_MS + 6 * 60 * 60_000 + 10 * 60_000);
         yield* triggerAutomaticSweep;
         expect(fixture.branchPullRequestCalls().length).toBeGreaterThan(0);
         expect(yield* fs.exists(worktree)).toBe(false);
@@ -13690,19 +13692,24 @@ it.effect(
 
         // Sweep 2 within 15 minutes: cleanMergedBranches hits unmergedBranchPrCache (sweepPullRequests
         // stays empty) and cleanWorktrees hits unmergedWorktreePrCache for both branches (0 lookups).
+        // Both triggers arrive inside the 10-minute automatic sweep cooldown and coalesce; advancing
+        // past it executes the combined sweep for both projects while still inside the 15-minute TTL.
         fixture.clearBranchPullRequestCalls();
         yield* TestClock.setTime(NOW_MS + 5 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-1"));
         yield* TestClock.setTime(NOW_MS + 7 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-2"));
+        yield* TestClock.setTime(NOW_MS + 11 * 60_000);
+        yield* fixture.service.drain;
         expect(fixture.branchPullRequestCalls()).toHaveLength(0);
 
         // Past 15 minutes: both the open PR ("feature") and the non-main/master default branch
         // ("develop-feature", default branch "develop") expire and re-query in cleanWorktrees.
+        // Each trigger is spaced past the 10-minute automatic sweep cooldown.
         fixture.clearBranchPullRequestCalls();
-        yield* TestClock.setTime(NOW_MS + 20 * 60_000);
-        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
         yield* TestClock.setTime(NOW_MS + 22 * 60_000);
+        yield* triggerAutomaticSweep(ProjectId.make("project-1"));
+        yield* TestClock.setTime(NOW_MS + 33 * 60_000);
         yield* triggerAutomaticSweep(ProjectId.make("project-2"));
         expect(
           fixture
