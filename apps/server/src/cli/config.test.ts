@@ -820,8 +820,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           expect(String(error)).toContain("collides");
           expect(String(error)).toContain(traceFile);
         }
-        const platform = HostProcess.Platform.defaultValue();
-        if (platform === "darwin" || platform === "win32") {
+        if (HostProcess.Platform.defaultValue() === "darwin") {
           const caseAliasError = yield* resolveWithEnv({
             T3CODE_TRACE_FILE: customServerTrace,
             T3CODE_CLIENT_TRACE_FILE: customServerTrace.toUpperCase(),

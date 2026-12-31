@@ -127,15 +127,10 @@ interface TracePathInputs {
   };
 }
 
-const isCaseInsensitiveTracePlatform = (): boolean => {
-  const platform = HostProcess.Platform.defaultValue();
-  return platform === "darwin" || platform === "win32";
-};
-
 function normalizeTraceCollisionPath(
   filePath: string,
   path: Pick<TracePathInputs["path"], "resolve">,
-  caseInsensitive: boolean = isCaseInsensitiveTracePlatform(),
+  caseInsensitive: boolean,
 ): string {
   const resolved = path.resolve(filePath);
   return caseInsensitive ? resolved.toLowerCase() : resolved;
@@ -184,13 +179,13 @@ function ancestorMatchesRoot(
 /**
  * True when two trace paths are equal, one is a rotated backup/sidecar of the other, one lies
  * inside an ancestor directory of the other's root, or both share the same root file. Comparison
- * is case-insensitive on macOS and Windows.
+ * is case-insensitive by default on macOS.
  */
 export function tracePathsCollide(
   left: string,
   right: string,
   path: Pick<TracePathInputs["path"], "resolve" | "dirname" | "basename" | "join">,
-  caseInsensitive: boolean = isCaseInsensitiveTracePlatform(),
+  caseInsensitive: boolean = HostProcess.Platform.defaultValue() === "darwin",
 ): boolean {
   const normalizedLeft = normalizeTraceCollisionPath(left, path, caseInsensitive);
   const normalizedRight = normalizeTraceCollisionPath(right, path, caseInsensitive);
