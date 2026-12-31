@@ -140,6 +140,18 @@ function dispatchedLink(
     .find((link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key));
 }
 
+function stoppedWatchStartedAt(
+  result: Orchestrator.OrchestratorV2DispatchResult,
+  key: ThreadPullRequestKey,
+  before: ThreadPullRequestLink | undefined,
+) {
+  if (result.storedEvents.length === 0) return undefined;
+  const startedAt = dispatchedLink(result, key)?.endedWatch?.startedAt;
+  // Clearing a cancelled auto-merge outcome can emit an event without ending a watch.
+  if (before?.watch === undefined && startedAt === before?.endedWatch?.startedAt) return undefined;
+  return startedAt;
+}
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projects = yield* ProjectService.ProjectService;
@@ -158,44 +170,28 @@ const make = Effect.gen(function* () {
     {
       readonly call: number;
       readonly through: number;
-      readonly stoppedWatchStartedAt?: IsoDateTime | undefined;
+      readonly stoppedWatchStartedAt: IsoDateTime;
     }
   >();
-  // Conditional stops that have dispatched but not yet finished, so a later start can wait for
-  // one that stopped its watch and retry after the engine rejects the stale read.
-  const inFlightConditionalStops = new Map<
-    string,
-    Set<{ readonly call: number; readonly done: Deferred.Deferred<void> }>
-  >();
+  const inFlightStops = new Map<string, Map<number, Deferred.Deferred<void>>>();
 
-  const beginStop = (callKey: string, call: number, startedAt: IsoDateTime | undefined) => {
-    stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
-    if ((lastStop.get(callKey)?.call ?? 0) <= call) {
-      lastStop.set(callKey, {
-        call,
-        through: Infinity,
-        ...(startedAt === undefined ? {} : { stoppedWatchStartedAt: startedAt }),
-      });
+  const beginStop = (callKey: string, call: number, conditional: boolean) => {
+    if (!conditional) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
+    let entries = inFlightStops.get(callKey);
+    if (entries === undefined) {
+      entries = new Map();
+      inFlightStops.set(callKey, entries);
     }
+    entries.set(call, Deferred.makeUnsafe<void>());
   };
 
-  const updateStop = (
+  const recordCommittedStop = (
     callKey: string,
     call: number,
-    before: ThreadPullRequestLink | undefined,
-    result: Orchestrator.OrchestratorV2DispatchResult,
-    key: ThreadPullRequestKey,
+    stoppedWatchStartedAt: IsoDateTime,
   ) => {
-    const current = lastStop.get(callKey);
-    if (current?.call !== call) return;
-    const startedAt = dispatchedLink(result, key)?.endedWatch?.startedAt;
-    if (
-      result.storedEvents.length === 0 ||
-      (before?.watch === undefined && startedAt === before?.endedWatch?.startedAt)
-    ) {
-      lastStop.delete(callKey);
-    } else if (startedAt !== undefined) {
-      lastStop.set(callKey, { ...current, stoppedWatchStartedAt: startedAt });
+    if ((lastStop.get(callKey)?.call ?? 0) <= call) {
+      lastStop.set(callKey, { call, through: lastCall, stoppedWatchStartedAt });
     }
   };
 
@@ -204,6 +200,11 @@ const make = Effect.gen(function* () {
     if (stopping !== undefined) {
       const current = lastStop.get(stopping);
       if (current?.call === call) lastStop.set(stopping, { ...current, through: lastCall });
+      const entries = inFlightStops.get(stopping);
+      const done = entries?.get(call);
+      entries?.delete(call);
+      if (entries?.size === 0) inFlightStops.delete(stopping);
+      if (done !== undefined) Deferred.doneUnsafe(done, Effect.void);
     }
     const oldest = Math.min(...inFlight);
     for (const [key, stop] of stoppedBy) if (stop < oldest) stoppedBy.delete(key);
@@ -247,25 +248,7 @@ const make = Effect.gen(function* () {
     const call = ++lastCall;
     inFlight.add(call);
     let stopping: string | undefined;
-    let conditionalStop:
-      | {
-          readonly key: string;
-          readonly entry: { readonly call: number; readonly done: Deferred.Deferred<void> };
-        }
-      | undefined;
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        finishCall(call, stopping);
-        if (conditionalStop !== undefined) {
-          const entries = inFlightConditionalStops.get(conditionalStop.key);
-          entries?.delete(conditionalStop.entry);
-          if (entries !== undefined && entries.size === 0) {
-            inFlightConditionalStops.delete(conditionalStop.key);
-          }
-          Deferred.doneUnsafe(conditionalStop.entry.done, Effect.void);
-        }
-      }),
-    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => finishCall(call, stopping)));
     const thread = yield* requireThread(input.threadId);
     const initialProjectId = input.projectId ?? thread.projectId;
     const summaryBinding =
@@ -446,20 +429,9 @@ const make = Effect.gen(function* () {
             earlierStop.stoppedWatchStartedAt === before.watch.startedAt
           ? before.watch.startedAt
           : (before?.endedWatch?.startedAt ?? null);
-    if (!watching && !isConditionalStop) {
+    if (!watching) {
       stopping = callKey;
-      beginStop(callKey, call, before?.watch?.startedAt);
-    }
-    if (isConditionalStop) {
-      const stopDone = Deferred.makeUnsafe<void>();
-      const entry = { call, done: stopDone };
-      let entries = inFlightConditionalStops.get(callKey);
-      if (entries === undefined) {
-        entries = new Set();
-        inFlightConditionalStops.set(callKey, entries);
-      }
-      entries.add(entry);
-      conditionalStop = { key: callKey, entry };
+      beginStop(callKey, call, isConditionalStop);
     }
     const dispatchWatch = Effect.fn("PullRequestWatchService.dispatchWatch")(
       function* (expectedEndedWatchForDispatch: IsoDateTime | null) {
@@ -502,18 +474,9 @@ const make = Effect.gen(function* () {
       ),
     );
     const dispatchResult = yield* dispatchWatch(expectedEndedWatch);
-    if (
-      isConditionalStop &&
-      before?.watch !== undefined &&
-      dispatchResult.storedEvents.length > 0 &&
-      (lastStop.get(callKey)?.call ?? 0) <= call
-    ) {
-      const stoppedWatchStartedAt =
-        dispatchedLink(dispatchResult, key)?.endedWatch?.startedAt ?? before.watch.startedAt;
-      stopping = callKey;
-      lastStop.set(callKey, { call, through: lastCall, stoppedWatchStartedAt });
-    } else if (!watching && !isConditionalStop) {
-      updateStop(callKey, call, before, dispatchResult, key);
+    if (!watching) {
+      const startedAt = stoppedWatchStartedAt(dispatchResult, key, before);
+      if (startedAt !== undefined) recordCommittedStop(callKey, call, startedAt);
     }
     let after = yield* requireThread(thread.id);
     if (
@@ -526,11 +489,8 @@ const make = Effect.gen(function* () {
     ) {
       // A client can stop a watch even after renewal commits. Retry only if an earlier stop
       // from this service ended the same watch.
-      const pendingStops = [...(inFlightConditionalStops.get(callKey) ?? [])].filter(
-        (entry) => entry.call < call,
-      );
-      for (const entry of pendingStops) {
-        yield* Deferred.await(entry.done);
+      for (const [stopCall, done] of inFlightStops.get(callKey) ?? []) {
+        if (stopCall < call) yield* Deferred.await(done);
       }
       const committedStop = lastStop.get(callKey);
       if (
@@ -586,11 +546,7 @@ const make = Effect.gen(function* () {
     const call = ++lastCall;
     inFlight.add(call);
     let stopping: string | undefined;
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        finishCall(call, stopping);
-      }),
-    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => finishCall(call, stopping)));
 
     const thread = yield* engine.getThreadShell(input.threadId).pipe(
       Effect.mapError(
@@ -757,7 +713,7 @@ const make = Effect.gen(function* () {
 
     if (!input.enabled) {
       stopping = callKey;
-      beginStop(callKey, call, before?.watch?.startedAt);
+      beginStop(callKey, call, false);
       if (
         before !== undefined &&
         (before.watch !== undefined || isRewatchableAutoMergeCancellation(before))
@@ -784,7 +740,8 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
-        updateStop(callKey, call, before, dispatchResult, key);
+        const startedAt = stoppedWatchStartedAt(dispatchResult, key, before);
+        if (startedAt !== undefined) recordCommittedStop(callKey, call, startedAt);
       }
       return {
         status: "cancelled" as const,

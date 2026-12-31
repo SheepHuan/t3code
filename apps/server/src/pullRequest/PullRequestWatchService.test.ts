@@ -2202,7 +2202,11 @@ describe("PullRequestWatchService", () => {
         yield* Deferred.succeed(renewRelease, undefined);
         const renewed = yield* Fiber.join(renewFiber);
         expect(renewed).toMatchObject({ number: 7, watching: true, wasWatching: true });
-        expect(yield* Ref.get(harness.commands)).toHaveLength(stopKind === "conditional" ? 3 : 2);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { watching: false },
+          { watching: true, expectedEndedWatch: null },
+          { watching: true, expectedEndedWatch: seededWatch!.startedAt },
+        ]);
         const persisted = (yield* harness.getThread())?.pullRequests?.find(
           (candidate) => candidate.number === 7,
         );
@@ -2323,32 +2327,29 @@ describe("PullRequestWatchService", () => {
       ),
   );
 
-  it.effect(
-    "an externally stopped watch is not resurrected when a conditional stop becomes a no-op",
-    () =>
+  it.effect.each(["conditional stop", "plain stop", "auto-merge cancellation"] as const)(
+    "an external stop prevents renewal when the pending %s becomes a no-op",
+    (stopKind) =>
       Effect.scoped(
         Effect.gen(function* () {
           const stopEntered = yield* Deferred.make<void>();
           const stopRelease = yield* Deferred.make<void>();
           const renewEntered = yield* Deferred.make<void>();
           const renewRelease = yield* Deferred.make<void>();
+          const target = { repository: "t3tools/t3code", number: 7 };
+          const eventCounts: number[] = [];
           const harness = yield* makeHarness({
+            onDispatchResult: (result) => eventCounts.push(result.storedEvents.length),
             thread: makeThread([makeLink(7, { headBranch: "feature" })]),
             beforeDispatch: (command) => {
               if (command.type !== "thread.pull-request.watch") return Effect.void;
-              if (!command.watching && command.expectedWatchStartedAt !== undefined) {
-                return Effect.gen(function* () {
-                  yield* Deferred.succeed(stopEntered, undefined);
-                  yield* Deferred.await(stopRelease);
-                });
-              }
-              if (command.watching && command.expectedEndedWatch === null) {
-                return Effect.gen(function* () {
-                  yield* Deferred.succeed(renewEntered, undefined);
-                  yield* Deferred.await(renewRelease);
-                });
-              }
-              return Effect.void;
+              return command.watching
+                ? Deferred.succeed(renewEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(renewRelease)),
+                  )
+                : Deferred.succeed(stopEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(stopRelease)),
+                  );
             },
           });
           yield* harness.dispatch({
@@ -2356,8 +2357,7 @@ describe("PullRequestWatchService", () => {
             commandId: CommandId.make("seed-watch-before-race"),
             threadId: THREAD_ID,
             host: "github.com",
-            repository: "t3tools/t3code",
-            number: 7,
+            ...target,
             watching: true,
             link: { url: "https://github.com/t3tools/t3code/pull/7", source: "manual" },
           });
@@ -2367,43 +2367,52 @@ describe("PullRequestWatchService", () => {
           expect(seededWatch).toBeDefined();
 
           const stopFiber = yield* Effect.forkChild(
-            harness.setWatching(
-              false,
-              { repository: "t3tools/t3code", number: 7 },
-              { expectedWatchStartedAt: seededWatch!.startedAt },
-            ),
+            Effect.gen(function* () {
+              if (stopKind === "auto-merge cancellation") {
+                return yield* harness.setAutoMergeSettle({ enabled: false, ...target });
+              }
+              return yield* harness.setWatching(
+                false,
+                target,
+                stopKind === "conditional stop"
+                  ? { expectedWatchStartedAt: seededWatch!.startedAt }
+                  : {},
+              );
+            }),
           );
           yield* Deferred.await(stopEntered);
 
           const renewFiber = yield* Effect.forkChild(
-            harness.setWatching(
-              true,
-              { repository: "t3tools/t3code", number: 7 },
-              { until: "merged" },
-            ),
+            harness.setWatching(true, target, { until: "merged" }),
           );
           yield* Deferred.await(renewEntered);
 
-          // An external client stops the watch before the conditional stop is dispatched.
+          // Both service calls have read the active watch when the external stop commits.
           yield* harness.dispatch({
             type: "thread.pull-request.watch",
-            commandId: CommandId.make("external-stop-before-conditional-stop"),
+            commandId: CommandId.make("external-stop-before-service-stop"),
             threadId: THREAD_ID,
             host: "github.com",
-            repository: "t3tools/t3code",
-            number: 7,
+            ...target,
             watching: false,
           });
 
-          // The conditional stop now finds no watch left and is a no-op (0 events).
           yield* Deferred.succeed(stopRelease, undefined);
-          const noopStop = yield* Fiber.join(stopFiber);
-          expect(noopStop).toMatchObject({ number: 7, watching: false, wasWatching: true });
+          expect(yield* Fiber.join(stopFiber)).toMatchObject(
+            stopKind === "auto-merge cancellation"
+              ? { number: 7, status: "cancelled" }
+              : { number: 7, watching: false, wasWatching: true },
+          );
+          expect(eventCounts).toEqual([0]);
 
           // The renewal must respect the external stop instead of reviving the watch.
           yield* Deferred.succeed(renewRelease, undefined);
           const renewed = yield* Fiber.join(renewFiber);
           expect(renewed).toMatchObject({ number: 7, watching: false, wasWatching: true });
+          expect(yield* Ref.get(harness.commands)).toMatchObject([
+            { watching: false },
+            { watching: true, expectedEndedWatch: null },
+          ]);
           const persisted = (yield* harness.getThread())?.pullRequests?.find(
             (candidate) => candidate.number === 7,
           );
