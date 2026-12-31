@@ -326,6 +326,25 @@ const make = Effect.gen(function* () {
     const row = rows[0];
     return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
   });
+  const snapshotCheckoutRoots = Effect.fn("ManagedWorktrees.snapshotCheckoutRoots")(function* () {
+    const rows = yield* sql<{
+      readonly checkout_root: string;
+    }>`
+        SELECT DISTINCT json_extract(r.value, '$.identity.checkoutRoot') AS checkout_root
+        FROM managed_worktree_snapshots AS s,
+          json_each(
+            CASE WHEN json_valid(s.payload_json) THEN s.payload_json ELSE '{}' END,
+            '$.resources'
+          ) AS r
+        WHERE json_valid(s.payload_json)
+          AND json_type(s.payload_json, '$.resources') = 'array'
+          AND r.type = 'object'
+          AND json_type(r.value, '$.identity') = 'object'
+          AND json_type(r.value, '$.identity.checkoutRoot') = 'text'
+          AND trim(json_extract(r.value, '$.identity.checkoutRoot')) <> ''
+      `.pipe(NodeSqliteClient.readOnly);
+    return rows.map((row) => row.checkout_root);
+  });
   const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (options?: {
     readonly includeProjectThreads?: boolean;
     readonly liveOnly?: boolean;
@@ -2061,6 +2080,24 @@ const make = Effect.gen(function* () {
   ) {
     let saved = yield* findSnapshotForThread(input.threadId);
     if (!saved) {
+      const [targetThread] = yield* readThreadsByIds(new Set([input.threadId]));
+      const targetPaths = targetThread ? threadPaths(targetThread) : [];
+      if (targetPaths.length === 0) return;
+      const snapshotRoots = yield* snapshotCheckoutRoots();
+      if (snapshotRoots.length === 0) return;
+      const uniquePaths = [...new Set([...targetPaths, ...snapshotRoots])];
+      const resolvedPaths = yield* Effect.forEach(uniquePaths, canonical, { concurrency: 16 });
+      const resolvedByPath = new Map(
+        uniquePaths.map((raw, index) => [raw, resolvedPaths[index]!] as const),
+      );
+      const canonicalTargetPaths = targetPaths.map((entry) => resolvedByPath.get(entry)!);
+      const canonicalSnapshotRoots = snapshotRoots.map((entry) => resolvedByPath.get(entry)!);
+      const mayShareGroup = canonicalTargetPaths.some((targetPath) =>
+        canonicalSnapshotRoots.some(
+          (root) => targetPath === root || contains(root, targetPath) || contains(targetPath, root),
+        ),
+      );
+      if (!mayShareGroup) return;
       const candidateGroups = yield* inventory({
         include: (entry) => entry.threads.some((thread) => thread.id === input.threadId),
       });

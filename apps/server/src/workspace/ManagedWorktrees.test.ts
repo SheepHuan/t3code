@@ -2279,6 +2279,68 @@ it.live(
 );
 
 it.live(
+  "restore skips inventory when a thread has no snapshots or only snapshots with unrelated checkout paths",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, sql, temp, thread } = context;
+      const spans: Array<string> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name.startsWith("ManagedWorktrees.")) {
+              spans.push(span.name);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+
+        spans.length = 0;
+        const unrelatedRoot = path.join(temp, "unrelated-checkout");
+        const payload = JSON.stringify({
+          id: "unrelated-snapshot-group",
+          threads: [],
+          resources: [
+            {
+              identity: {
+                checkoutRoot: unrelatedRoot,
+                gitDir: path.join(unrelatedRoot, ".git"),
+                commonDir: path.join(unrelatedRoot, ".git"),
+                gitDirIdentity: "unrelated",
+                commonDirIdentity: "unrelated",
+              },
+              branch: null,
+              commit: "unrelated",
+              ref: "refs/heads/unrelated",
+              removed: true,
+            },
+          ],
+        });
+        yield* sql`
+          INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+          VALUES (${"unrelated-snapshot-group"}, ${payload})
+        `;
+
+        yield* service.restore({ threadId: thread.id }).pipe(Effect.withTracer(tracer));
+        assert.include(spans, "ManagedWorktrees.snapshotCheckoutRoots");
+        assert.notInclude(spans, "ManagedWorktrees.inventory");
+        assert.notInclude(spans, "ManagedWorktrees.readThreadPathIndex");
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
   "restore and targeted list query snapshots on reader connections without decoding unrelated snapshots",
   () =>
     Effect.gen(function* () {
