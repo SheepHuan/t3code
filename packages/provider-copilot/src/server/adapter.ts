@@ -701,17 +701,29 @@ function liveTokenUsage(
         };
   const stepUpdatedAt = step === undefined ? undefined : DateTime.formatIso(step.updatedAt);
   if (state.context !== undefined) {
-    const updatedAt =
+    if (
+      step !== undefined &&
       stepUpdatedAt !== undefined &&
-      Date.parse(stepUpdatedAt) >= Date.parse(state.context.updatedAt)
-        ? stepUpdatedAt
-        : state.context.updatedAt;
+      Date.parse(stepUpdatedAt) > Date.parse(state.context.updatedAt)
+    ) {
+      return {
+        usedTokens: step.inputTokens + step.outputTokens,
+        maxTokens:
+          step.maxTokens ??
+          state.context.maxTokens ??
+          positiveInteger(copilotContextWindow(turn.input.modelSelection, models)) ??
+          null,
+        ...stepFields,
+        ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
+        ...(liveGeneration === undefined ? {} : liveGeneration),
+        updatedAt: stepUpdatedAt,
+      };
+    }
     return {
       ...state.context,
       ...stepFields,
       ...(turnOutputTokens > 0 ? { turnOutputTokens } : {}),
       ...(liveGeneration === undefined ? {} : liveGeneration),
-      updatedAt,
     };
   }
   if (step === undefined || stepUpdatedAt === undefined) return undefined;
@@ -1666,20 +1678,41 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             return;
           case "assistant.message_delta":
           case "assistant.reasoning_delta":
-            if (!isProvisionalFusion(event) && event.data.deltaContent.length > 0) {
+            if (
+              !turn.compacting &&
+              turn.compaction === undefined &&
+              !isProvisionalFusion(event) &&
+              event.data.deltaContent.length > 0
+            ) {
               if (turn.generation.stepClosed) reopenGenerationBurst(turn.generation);
               recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
             }
             break;
           case "assistant.streaming_delta":
-            if (!isProvisionalFusion(event) && event.data.totalResponseSizeBytes > 0) {
+            if (
+              !turn.compacting &&
+              turn.compaction === undefined &&
+              !isProvisionalFusion(event) &&
+              event.data.totalResponseSizeBytes > 0
+            ) {
+              if (turn.generation.stepClosed) reopenGenerationBurst(turn.generation);
+              recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
+            }
+            return;
+          case "assistant.tool_call_delta":
+            if (
+              !turn.compacting &&
+              turn.compaction === undefined &&
+              !isProvisionalFusion(event) &&
+              event.data.inputDelta.length > 0
+            ) {
               if (turn.generation.stepClosed) reopenGenerationBurst(turn.generation);
               recordGenerationOutput(turn.generation, yield* Clock.currentTimeMillis);
             }
             return;
           case "assistant.message":
           case "assistant.reasoning":
-            if (!isProvisionalFusion(event)) {
+            if (!turn.compacting && turn.compaction === undefined && !isProvisionalFusion(event)) {
               extendGenerationStep(turn.generation, yield* Clock.currentTimeMillis);
             }
             break;
@@ -1752,16 +1785,19 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           case "session.todos_changed":
             return yield* readTodos(state, turn);
           case "session.compaction_start": {
+            resetGenerationStep(turn.generation);
             if (turn.compacting && !event.ephemeral)
               turn.nativeTurnId = `${EVENT_TURN_PREFIX}${event.id}`;
             turn.compaction = { id: event.id, startedAt: yield* DateTime.now };
             return yield* projection.emitCompaction(turn.lane, turn.compaction, "running");
           }
           case "session.compaction_complete": {
+            resetGenerationStep(turn.generation);
             const { compaction } = turn;
             if (compaction === undefined) return;
             turn.compaction = undefined;
             const { success, outcome } = event.data;
+            if (success) state.context = undefined;
             return yield* projection.emitCompaction(
               turn.lane,
               compaction,

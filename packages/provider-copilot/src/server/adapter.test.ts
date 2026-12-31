@@ -1192,6 +1192,158 @@ describe("CopilotAdapter", () => {
         ),
     );
 
+    it.effect(
+      "uses fresh step token totals instead of stale context after earlier usage_info or compaction, and excludes provisional Fusion and compaction calls",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            let promptMessage: CopilotMessageOptions | undefined;
+            const { copilot, harness, thread } = yield* open({
+              onSend: (session, message) => {
+                promptMessage = message;
+                if (message.prompt === "Fill context") {
+                  session.readPrompt(message);
+                  session.emit("session.usage_info", {
+                    currentTokens: 195_000,
+                    tokenLimit: 200_000,
+                    messagesLength: 4,
+                  });
+                  session.say("Filled");
+                  session.idle();
+                }
+              },
+            });
+
+            // Turn 1 sets state.context to 195_000 at t=0.
+            yield* thread.turn("Fill context");
+            yield* TestClock.adjust("10 seconds");
+
+            // Turn 2 receives assistant.usage strictly after state.context without compaction or
+            // new session.usage_info: must use fresh step totals (12_200), not stale 195_000.
+            const turnWithoutUsageInfo = yield* thread.startTurn("Newer step without usage_info");
+            assert.isDefined(promptMessage);
+            copilot.session.readPrompt(promptMessage);
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 12_000,
+              outputTokens: 200,
+              duration: 2_500,
+              outputTtftMs: 500,
+            });
+            const fresherLive = yield* harness.awaitEventOf(
+              "provider_turn.updated",
+              (event) =>
+                event.providerTurn.status === "running" &&
+                event.providerTurn.tokenUsage?.turnOutputTokens === 200,
+            );
+            assert.equal(fresherLive.providerTurn.tokenUsage?.usedTokens, 12_200);
+            assert.equal(fresherLive.providerTurn.tokenUsage?.maxTokens, 200_000);
+            copilot.session.idle();
+            assert.equal((yield* turnWithoutUsageInfo.awaitTerminal()).status, "completed");
+
+            // Turn 3 runs provisional Fusion + compaction + tool_call_delta and receives
+            // assistant.usage without a new session.usage_info.
+            const turn2 = yield* thread.startTurn("After context change");
+            assert.isDefined(promptMessage);
+            copilot.session.readPrompt(promptMessage);
+
+            // Provisional Fusion draft and compaction call must not enter generation speed.
+            copilot.session.emit(
+              "assistant.message_delta",
+              {
+                messageId: "m-fusion",
+                deltaContent: "draft",
+                fusion: { fusionId: "f-1", pattern: "parallel" },
+              },
+              { ephemeral: true },
+            );
+            yield* TestClock.adjust("4 seconds");
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 5_000,
+              outputTokens: 50,
+              duration: 4_500,
+              outputTtftMs: 500,
+              fusion: { fusionId: "f-1", pattern: "parallel" },
+            });
+            copilot.session.emit("session.compaction_start", {});
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 190_000,
+              outputTokens: 400,
+              duration: 3_000,
+              outputTtftMs: 200,
+              interactionType: "conversation-compaction",
+            });
+            copilot.session.emit("session.compaction_complete", {
+              success: true,
+              postCompactionTokens: 20_000,
+            });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) =>
+                event.turnItem.type === "compaction" && event.turnItem.status === "completed",
+            );
+
+            // Real tool-call streaming step measured via assistant.tool_call_delta over 1.5s.
+            copilot.session.emit("assistant.tool_call_delta", {
+              toolCallId: "tc-delta",
+              toolName: "view",
+              inputDelta: '{"path":',
+            });
+            yield* TestClock.adjust("1500 millis");
+            copilot.session.emit("assistant.tool_call_delta", {
+              toolCallId: "tc-delta",
+              toolName: "view",
+              inputDelta: '"README.md"}',
+            });
+            copilot.session.emit("tool.execution_start", {
+              toolCallId: "tc-delta",
+              toolName: "view",
+              arguments: { path: "README.md" },
+            });
+            yield* harness.awaitEventOf(
+              "turn_item.updated",
+              (event) =>
+                event.turnItem.type === "dynamic_tool" && event.turnItem.status === "running",
+            );
+            copilot.session.emit("assistant.usage", {
+              model: "gpt-5.4",
+              inputTokens: 21_000,
+              outputTokens: 150,
+            });
+            const live = yield* harness.awaitEventOf(
+              "provider_turn.updated",
+              (event) =>
+                event.providerTurn.status === "running" &&
+                event.providerTurn.tokenUsage?.turnGenerationOutputTokens === 150,
+            );
+            // Must use fresh post-compaction step totals (21_150), NOT stale 195_000!
+            assert.equal(live.providerTurn.tokenUsage?.usedTokens, 21_150);
+            assert.equal(live.providerTurn.tokenUsage?.turnGenerationDurationMs, 1_500);
+            assert.equal(live.providerTurn.tokenUsage?.turnGenerationOutputTokens, 150);
+
+            copilot.session.emit("tool.execution_complete", {
+              toolCallId: "tc-delta",
+              success: true,
+              result: { content: "ok" },
+            });
+            copilot.session.idle();
+            assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+
+            const turn2Id = yield* turn2.providerTurnId;
+            const completed = harness
+              .providerTurns()
+              .findLast((entry) => entry.id === turn2Id && entry.status === "completed");
+            assert.deepInclude(completed?.turnTokenUsage, {
+              usageStatus: "complete",
+              generationOutputTokens: 150,
+              generationDurationMs: 1_500,
+            });
+          }),
+        ),
+    );
+
     it.effect("reopens a thread after /init suppress without sending a model prompt", () =>
       Effect.scoped(
         Effect.gen(function* () {
