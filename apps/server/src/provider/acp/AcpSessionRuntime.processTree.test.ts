@@ -351,45 +351,58 @@ describe("terminatePosixOwnedProcessTree", () => {
   );
 
   it.live(
-    "does not leak ELECTRON_RUN_AS_NODE into ACP sessions when extending the server environment",
+    "does not leak ELECTRON_RUN_AS_NODE into ACP sessions when extending or omitting env",
     () =>
       Effect.gen(function* () {
         yield* Effect.acquireRelease(
           Effect.sync(() => replaceRunAsNodeEnv("1")),
           (previous) => Effect.sync(() => replaceRunAsNodeEnv(previous)),
         );
-        let stderrBuffer = "";
-        const seen = yield* Deferred.make<string>();
-        const scope = yield* Scope.make();
-        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-        yield* AcpSessionRuntime.make({
-          cwd: process.cwd(),
-          clientInfo: { name: "t3-test", version: "0.0.0" },
-          onStderr: (chunk) =>
-            Effect.suspend(() => {
-              stderrBuffer += chunk;
-              const lineEnd = stderrBuffer.indexOf("\n");
-              return lineEnd === -1
-                ? Effect.void
-                : Deferred.succeed(seen, stderrBuffer.slice(0, lineEnd)).pipe(Effect.asVoid);
-            }),
-          spawn: {
-            command: "/bin/sh",
-            args: [
-              "-c",
-              'printf "RUN_AS_NODE=%s\\n" "${ELECTRON_RUN_AS_NODE+set:$ELECTRON_RUN_AS_NODE}" >&2; exec sleep 60',
-            ],
-            shell: false,
-          },
-        }).pipe(
-          Effect.provideService(Scope.Scope, scope),
-          Effect.provideService(
-            SecureRandom.SecureRandom,
-            SecureRandom.make((size) => new Uint8Array(size).fill(8)),
-          ),
-        );
+        const probe = Effect.fnUntraced(function* (spawnOptions: {
+          readonly extendEnv?: boolean;
+          readonly hostEnv?: NodeJS.ProcessEnv;
+        }) {
+          let stderrBuffer = "";
+          const seen = yield* Deferred.make<string>();
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtime = AcpSessionRuntime.make({
+            cwd: process.cwd(),
+            clientInfo: { name: "t3-test", version: "0.0.0" },
+            onStderr: (chunk) =>
+              Effect.suspend(() => {
+                stderrBuffer += chunk;
+                const lineEnd = stderrBuffer.indexOf("\n");
+                return lineEnd === -1
+                  ? Effect.void
+                  : Deferred.succeed(seen, stderrBuffer.slice(0, lineEnd)).pipe(Effect.asVoid);
+              }),
+            spawn: {
+              command: "/bin/sh",
+              args: [
+                "-c",
+                'printf "RUN_AS_NODE=%s\\n" "${ELECTRON_RUN_AS_NODE+set:$ELECTRON_RUN_AS_NODE}" >&2; exec sleep 60',
+              ],
+              shell: false,
+              ...(spawnOptions.extendEnv === undefined
+                ? {}
+                : { extendEnv: spawnOptions.extendEnv }),
+            },
+          }).pipe(
+            Effect.provideService(Scope.Scope, scope),
+            Effect.provideService(
+              SecureRandom.SecureRandom,
+              SecureRandom.make((size) => new Uint8Array(size).fill(8)),
+            ),
+          );
+          yield* spawnOptions.hostEnv === undefined
+            ? runtime
+            : runtime.pipe(Effect.provideService(HostProcess.Environment, spawnOptions.hostEnv));
+          return yield* Deferred.await(seen);
+        });
 
-        expect(yield* Deferred.await(seen)).toBe("RUN_AS_NODE=");
+        expect(yield* probe({ hostEnv: { PATH: "/usr/bin:/bin" } })).toBe("RUN_AS_NODE=");
+        expect(yield* probe({ extendEnv: false })).toBe("RUN_AS_NODE=");
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -1400,22 +1400,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           shell: false,
         };
   const extendEnv = spawnExtendsEnv(options.spawn);
-  const hostEnvironment = yield* HostProcess.Environment;
-  // Desktop runs its server with ELECTRON_RUN_AS_NODE=1; extending process.env without clearing it
-  // would leak the flag into non-cgroup ACP sessions (macOS) and break Electron apps they launch.
-  const stripInheritedRunAsNode =
-    extendEnv &&
-    hostEnvironment.ELECTRON_RUN_AS_NODE !== undefined &&
-    !(options.spawn.env !== undefined && "ELECTRON_RUN_AS_NODE" in options.spawn.env);
+  const preserveExplicitRunAsNode =
+    options.spawn.env !== undefined && "ELECTRON_RUN_AS_NODE" in options.spawn.env;
+  // Desktop runs its server with ELECTRON_RUN_AS_NODE=1; always construct an explicit env so
+  // extending process.env clears it and extendEnv:false with omitted env never falls back to it.
   const spawnEnvironment =
     linuxCgroupLease === undefined
-      ? options.spawn.env || scopedLaunch?.env || stripInheritedRunAsNode
-        ? {
-            ...(stripInheritedRunAsNode ? { ELECTRON_RUN_AS_NODE: undefined } : {}),
-            ...options.spawn.env,
-            ...scopedLaunch?.env,
-          }
-        : undefined
+      ? {
+          ...(extendEnv && !preserveExplicitRunAsNode ? { ELECTRON_RUN_AS_NODE: undefined } : {}),
+          ...options.spawn.env,
+          ...scopedLaunch?.env,
+        }
       : {
           ...options.spawn.env,
           ELECTRON_RUN_AS_NODE: "1",
@@ -1425,7 +1420,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     .spawn(
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
-        ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
+        env: spawnEnvironment,
         extendEnv,
         ...(options.ownDetachedProcessGroup === undefined
           ? {}

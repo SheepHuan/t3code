@@ -174,6 +174,44 @@ describe("mergeProviderInstanceEnvironment", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "preserves live host updates and dynamic PATH getters while masking ELECTRON_RUN_AS_NODE",
+    () =>
+      Effect.gen(function* () {
+        const backing: NodeJS.ProcessEnv = {
+          PATH: "/usr/bin:/bin",
+          ELECTRON_RUN_AS_NODE: "1",
+          T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
+        };
+        const policyHost: NodeJS.ProcessEnv = { ...backing };
+        delete policyHost.PATH;
+        Object.defineProperty(policyHost, "PATH", {
+          enumerable: true,
+          configurable: true,
+          get: () => backing.PATH,
+        });
+
+        const mergedDirect = yield* mergeProviderInstanceEnvironment(undefined, backing);
+        const mergedPolicy = yield* mergeProviderInstanceEnvironment(undefined, policyHost);
+
+        backing.PATH = "/opt/homebrew/bin:/usr/bin:/bin";
+        backing.SSH_AUTH_SOCK = "/tmp/agent.sock";
+        delete backing.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING;
+
+        expect(mergedDirect.PATH).toBe("/opt/homebrew/bin:/usr/bin:/bin");
+        expect(mergedDirect.SSH_AUTH_SOCK).toBe("/tmp/agent.sock");
+        expect("T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING" in mergedDirect).toBe(false);
+        expect(mergedDirect.ELECTRON_RUN_AS_NODE).toBeUndefined();
+        expect("ELECTRON_RUN_AS_NODE" in mergedDirect).toBe(true);
+        expect(mergedDirect).toEqual({
+          PATH: "/opt/homebrew/bin:/usr/bin:/bin",
+          SSH_AUTH_SOCK: "/tmp/agent.sock",
+        });
+        expect(mergedPolicy.PATH).toBe("/opt/homebrew/bin:/usr/bin:/bin");
+        expect(mergedPolicy.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      }),
+  );
+
   it.effect("keeps POSIX environment names case-sensitive", () =>
     Effect.gen(function* () {
       expect(
