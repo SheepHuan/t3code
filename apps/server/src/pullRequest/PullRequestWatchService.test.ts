@@ -2133,89 +2133,6 @@ describe("PullRequestWatchService", () => {
     ),
   );
 
-  it.effect.each(["conditional", "plain"] as const)("renews behind a %s stop", (stopKind) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const stopEntered = yield* Deferred.make<void>();
-        const stopRelease = yield* Deferred.make<void>();
-        const renewEntered = yield* Deferred.make<void>();
-        const renewRelease = yield* Deferred.make<void>();
-        const harness = yield* makeHarness({
-          thread: makeThread([makeLink(7, { headBranch: "feature" })]),
-          beforeDispatch: (command) => {
-            if (command.type !== "thread.pull-request.watch") return Effect.void;
-            if (!command.watching) {
-              return Effect.gen(function* () {
-                yield* Deferred.succeed(stopEntered, undefined);
-                yield* Deferred.await(stopRelease);
-              });
-            }
-            return Effect.gen(function* () {
-              yield* Deferred.succeed(renewEntered, undefined);
-              yield* Deferred.await(renewRelease);
-            });
-          },
-        });
-        yield* harness.dispatch({
-          type: "thread.pull-request.watch",
-          commandId: CommandId.make("seed-renew-watch"),
-          threadId: THREAD_ID,
-          host: "github.com",
-          repository: "t3tools/t3code",
-          number: 7,
-          watching: true,
-          link: { url: "https://github.com/t3tools/t3code/pull/7", source: "manual" },
-        });
-        const seededWatch = (yield* harness.getThread())?.pullRequests?.find(
-          (candidate) => candidate.number === 7,
-        )?.watch;
-        expect(seededWatch).toBeDefined();
-
-        const stopFiber = yield* Effect.forkChild(
-          harness.setWatching(
-            false,
-            { repository: "t3tools/t3code", number: 7 },
-            stopKind === "conditional"
-              ? {
-                  expectedWatchStartedAt: seededWatch!.startedAt,
-                  expectedWatchRequestedAt: seededWatch!.requestedAt ?? seededWatch!.startedAt,
-                  skipIfAutoMerge: true,
-                }
-              : {},
-          ),
-        );
-        yield* Deferred.await(stopEntered);
-
-        const renewFiber = yield* Effect.forkChild(
-          harness.setWatching(
-            true,
-            { repository: "t3tools/t3code", number: 7 },
-            { until: "merged" },
-          ),
-        );
-        yield* Deferred.await(renewEntered);
-
-        yield* Deferred.succeed(stopRelease, undefined);
-        const stopped = yield* Fiber.join(stopFiber);
-        expect(stopped).toMatchObject({ number: 7, watching: false, wasWatching: true });
-
-        yield* Deferred.succeed(renewRelease, undefined);
-        const renewed = yield* Fiber.join(renewFiber);
-        expect(renewed).toMatchObject({ number: 7, watching: true, wasWatching: true });
-        expect(yield* Ref.get(harness.commands)).toMatchObject([
-          { watching: false },
-          { watching: true, expectedEndedWatch: null },
-          { watching: true, expectedEndedWatch: seededWatch!.startedAt },
-        ]);
-        const persisted = (yield* harness.getThread())?.pullRequests?.find(
-          (candidate) => candidate.number === 7,
-        );
-        expect(persisted?.watch !== undefined).toBe(true);
-        expect(persisted?.watch?.until).toBe("merged");
-      }),
-    ),
-  );
-
   it.effect(
     "an explicit renewal does not bypass an external stop when the conditional stop was skipped",
     () =>
@@ -2327,9 +2244,18 @@ describe("PullRequestWatchService", () => {
       ),
   );
 
-  it.effect.each(["conditional stop", "plain stop", "auto-merge cancellation"] as const)(
-    "an external stop prevents renewal when the pending %s becomes a no-op",
-    (stopKind) =>
+  it.effect.each([
+    { stopKind: "conditional stop", endedBy: "service" },
+    { stopKind: "plain stop", endedBy: "service" },
+    { stopKind: "auto-merge cancellation", endedBy: "service" },
+    { stopKind: "conditional stop", endedBy: "client" },
+    { stopKind: "plain stop", endedBy: "client" },
+    { stopKind: "auto-merge cancellation", endedBy: "client" },
+    { stopKind: "plain stop", endedBy: "failed checks" },
+    { stopKind: "auto-merge cancellation", endedBy: "failed checks" },
+  ] as const)(
+    "renewal behind $stopKind when the watch ends via $endedBy",
+    ({ stopKind, endedBy }) =>
       Effect.scoped(
         Effect.gen(function* () {
           const stopEntered = yield* Deferred.make<void>();
@@ -2337,9 +2263,9 @@ describe("PullRequestWatchService", () => {
           const renewEntered = yield* Deferred.make<void>();
           const renewRelease = yield* Deferred.make<void>();
           const target = { repository: "t3tools/t3code", number: 7 };
-          const eventCounts: number[] = [];
+          const results: Orchestrator.OrchestratorV2DispatchResult[] = [];
           const harness = yield* makeHarness({
-            onDispatchResult: (result) => eventCounts.push(result.storedEvents.length),
+            onDispatchResult: (result) => results.push(result),
             thread: makeThread([makeLink(7, { headBranch: "feature" })]),
             beforeDispatch: (command) => {
               if (command.type !== "thread.pull-request.watch") return Effect.void;
@@ -2359,6 +2285,9 @@ describe("PullRequestWatchService", () => {
             host: "github.com",
             ...target,
             watching: true,
+            ...(endedBy === "failed checks" || stopKind === "auto-merge cancellation"
+              ? { autoMerge: { settleOnMerge: true, armedAt: DateTime.formatIso(NOW) } }
+              : {}),
             link: { url: "https://github.com/t3tools/t3code/pull/7", source: "manual" },
           });
           const seededWatch = (yield* harness.getThread())?.pullRequests?.find(
@@ -2375,7 +2304,11 @@ describe("PullRequestWatchService", () => {
                 false,
                 target,
                 stopKind === "conditional stop"
-                  ? { expectedWatchStartedAt: seededWatch!.startedAt }
+                  ? {
+                      expectedWatchStartedAt: seededWatch!.startedAt,
+                      expectedWatchRequestedAt: seededWatch!.requestedAt ?? seededWatch!.startedAt,
+                      skipIfAutoMerge: true,
+                    }
                   : {},
               );
             }),
@@ -2387,15 +2320,41 @@ describe("PullRequestWatchService", () => {
           );
           yield* Deferred.await(renewEntered);
 
-          // Both service calls have read the active watch when the external stop commits.
-          yield* harness.dispatch({
-            type: "thread.pull-request.watch",
-            commandId: CommandId.make("external-stop-before-service-stop"),
-            threadId: THREAD_ID,
-            host: "github.com",
-            ...target,
-            watching: false,
-          });
+          // Both calls have read the active watch. The reactor or a client can end it first.
+          if (endedBy === "failed checks") {
+            yield* harness.dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("checks-failed-before-service-stop"),
+              threadId: THREAD_ID,
+              host: "github.com",
+              ...target,
+              startedAt: seededWatch!.startedAt,
+              watch: null,
+              autoMergeOutcome: {
+                status: "cancelled",
+                at: DateTime.formatIso(NOW),
+                reason: "checks-failed",
+              },
+            });
+            expect((yield* harness.getThread())?.pullRequests?.[0]?.autoMergeOutcome).toMatchObject(
+              { reason: "checks-failed" },
+            );
+          } else if (endedBy === "client") {
+            const stop = {
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make("external-stop-before-service-stop"),
+              threadId: THREAD_ID,
+              host: "github.com",
+              ...target,
+              watching: false,
+            } as const;
+            expect((yield* harness.dispatch(stop)).stoppedWatchStartedAt).toBe(
+              seededWatch!.startedAt,
+            );
+            const replay = yield* harness.dispatch(stop);
+            expect(replay.replayed).toBe(true);
+            expect(replay.stoppedWatchStartedAt).toBeUndefined();
+          }
 
           yield* Deferred.succeed(stopRelease, undefined);
           expect(yield* Fiber.join(stopFiber)).toMatchObject(
@@ -2403,21 +2362,30 @@ describe("PullRequestWatchService", () => {
               ? { number: 7, status: "cancelled" }
               : { number: 7, watching: false, wasWatching: true },
           );
-          expect(eventCounts).toEqual([0]);
+          const retry = endedBy === "service";
+          expect(results[0]?.storedEvents).toHaveLength(endedBy === "client" ? 0 : 1);
+          expect(results[0]?.stoppedWatchStartedAt).toBe(
+            retry ? seededWatch!.startedAt : undefined,
+          );
 
-          // The renewal must respect the external stop instead of reviving the watch.
           yield* Deferred.succeed(renewRelease, undefined);
           const renewed = yield* Fiber.join(renewFiber);
-          expect(renewed).toMatchObject({ number: 7, watching: false, wasWatching: true });
+          expect(renewed).toMatchObject({ number: 7, watching: retry, wasWatching: true });
           expect(yield* Ref.get(harness.commands)).toMatchObject([
             { watching: false },
             { watching: true, expectedEndedWatch: null },
+            ...(retry ? [{ watching: true, expectedEndedWatch: seededWatch!.startedAt }] : []),
           ]);
           const persisted = (yield* harness.getThread())?.pullRequests?.find(
             (candidate) => candidate.number === 7,
           );
-          expect(persisted?.watch).toBeUndefined();
-          expect(persisted?.endedWatch?.startedAt).toBe(seededWatch!.startedAt);
+          expect(persisted?.autoMergeOutcome).toBeUndefined();
+          if (retry) {
+            expect(persisted?.watch?.until).toBe("merged");
+          } else {
+            expect(persisted?.watch).toBeUndefined();
+            expect(persisted?.endedWatch?.startedAt).toBe(seededWatch!.startedAt);
+          }
         }),
       ),
   );

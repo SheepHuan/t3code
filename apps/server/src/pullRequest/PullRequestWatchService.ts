@@ -12,7 +12,6 @@ import {
   type PullRequestUnavailableError,
   type PullRequestWatchUntil,
   type ThreadPullRequestKey,
-  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { findArmedAutoMergePullRequest } from "@t3tools/shared/threadPullRequests";
@@ -140,18 +139,6 @@ function dispatchedLink(
     .find((link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key));
 }
 
-function stoppedWatchStartedAt(
-  result: Orchestrator.OrchestratorV2DispatchResult,
-  key: ThreadPullRequestKey,
-  before: ThreadPullRequestLink | undefined,
-) {
-  if (result.storedEvents.length === 0) return undefined;
-  const startedAt = dispatchedLink(result, key)?.endedWatch?.startedAt;
-  // Clearing a cancelled auto-merge outcome can emit an event without ending a watch.
-  if (before?.watch === undefined && startedAt === before?.endedWatch?.startedAt) return undefined;
-  return startedAt;
-}
-
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projects = yield* ProjectService.ProjectService;
@@ -188,9 +175,9 @@ const make = Effect.gen(function* () {
   const recordCommittedStop = (
     callKey: string,
     call: number,
-    stoppedWatchStartedAt: IsoDateTime,
+    { stoppedWatchStartedAt }: Orchestrator.OrchestratorV2DispatchResult,
   ) => {
-    if ((lastStop.get(callKey)?.call ?? 0) <= call) {
+    if (stoppedWatchStartedAt !== undefined && (lastStop.get(callKey)?.call ?? 0) <= call) {
       lastStop.set(callKey, { call, through: lastCall, stoppedWatchStartedAt });
     }
   };
@@ -474,10 +461,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const dispatchResult = yield* dispatchWatch(expectedEndedWatch);
-    if (!watching) {
-      const startedAt = stoppedWatchStartedAt(dispatchResult, key, before);
-      if (startedAt !== undefined) recordCommittedStop(callKey, call, startedAt);
-    }
+    if (!watching) recordCommittedStop(callKey, call, dispatchResult);
     let after = yield* requireThread(thread.id);
     if (
       watching &&
@@ -740,8 +724,7 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
-        const startedAt = stoppedWatchStartedAt(dispatchResult, key, before);
-        if (startedAt !== undefined) recordCommittedStop(callKey, call, startedAt);
+        recordCommittedStop(callKey, call, dispatchResult);
       }
       return {
         status: "cancelled" as const,
