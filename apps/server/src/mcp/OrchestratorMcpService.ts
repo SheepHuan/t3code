@@ -1,5 +1,6 @@
 import {
   type BotMemoryId,
+  type BranchNamingOptions,
   createDefaultProviderDelegationProfile,
   delegationProfileSlug,
   type DelegationProfile,
@@ -8,10 +9,13 @@ import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subage
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   CommandId,
+  type DelegatedTaskContextForkRequest,
+  type DelegatedTaskContextSource,
   type DelegatedTaskFallbackAttribution,
   EnvironmentId,
   linkOriginIsFenced,
   ProviderDriverKind,
+  ProviderInstanceId,
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
@@ -27,6 +31,8 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
+  type ProjectWorkspaceConfig,
+  type ProjectWorkspaceRoot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -82,6 +88,8 @@ import {
   type ScheduledTaskUpsertInput,
   scheduledTaskEffectiveSendMode,
   scheduledTaskThreadMode,
+  threadRequiresMultipleRoots,
+  type WorkspaceRootId,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings as ServerSettingsValues,
@@ -96,6 +104,7 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
+import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
@@ -208,6 +217,16 @@ import {
   withoutAgentModePicks,
 } from "./delegatedTaskModes.ts";
 import {
+  authorizeDelegatedContextSource,
+  composeRemoteDelegatedPrompt,
+  validateDelegatedContextInput,
+} from "./delegatedTaskContext.ts";
+import {
+  DELEGATED_CONTEXT_BUDGET_REFUSAL,
+  formatRemoteDelegatedContextBlock,
+  type DelegatedContextSnapshot,
+} from "../orchestration-v2/ContextHandoffService.ts";
+import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -228,7 +247,10 @@ import * as PeerModelCatalogService from "../peer/PeerModelCatalogService.ts";
 import * as PeerRouteDecisionStore from "../peer/PeerRouteDecisionStore.ts";
 import { resolveMatchingRepoEnvironments } from "../peer/PeerRepoMatching.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
-import { prepareRemoteWorkspaceContext } from "../peer/RemoteWorkspaceContextGuard.ts";
+import {
+  prepareRemoteWorkspaceContext,
+  REMOTE_LAUNCH_MESSAGE_MAX_CHARS,
+} from "../peer/RemoteWorkspaceContextGuard.ts";
 import {
   type LocalModelCandidate,
   VirtualModelFallbackCooldownStore,
@@ -363,6 +385,21 @@ export class OrchestratorMcpService extends Context.Service<
 >()("t3/mcp/OrchestratorMcpService") {}
 
 export const isThreadManagementError = Schema.is(ThreadManagementService.ThreadManagementError);
+
+const requiresMultiRepoWorktreeIsolation = (
+  thread: Pick<OrchestrationV2AppThread, "workspace" | "workspaceConfiguration">,
+  projectWorkspaceConfig: ProjectWorkspaceConfig | null | undefined,
+): boolean =>
+  (thread.workspace?.resources.length ?? 0) >= 2 ||
+  threadRequiresMultipleRoots(thread, projectWorkspaceConfig);
+
+const isMultiRootWorkspace = (
+  thread: Pick<OrchestrationV2AppThread, "workspace" | "workspaceConfiguration">,
+  projectWorkspaceConfig: ProjectWorkspaceConfig | null | undefined,
+): boolean =>
+  ((thread.workspaceConfiguration ?? projectWorkspaceConfig)?.roots.length ?? 0) >= 2 ||
+  (thread.workspace?.resources.length ?? 0) >= 2 ||
+  (thread.workspace?.bindings.length ?? 0) >= 2;
 
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
@@ -754,6 +791,21 @@ interface ResolvedMcpDelegationProfile {
   readonly environmentId?: EnvironmentId;
   readonly modelSelection?: ModelSelection;
   readonly inheritsParentModel: boolean;
+}
+
+function matchDelegationProfile(
+  settings: ServerSettingsValues,
+  parentInstanceId: ProviderInstanceId,
+  profile: string,
+): ResolvedMcpDelegationProfile | undefined {
+  const mcpProfiles = collectMcpDelegationProfiles(settings, parentInstanceId);
+  const requested = profile.toLowerCase();
+  return (
+    mcpProfiles.find((entry) => entry.id === profile) ??
+    mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
+    mcpProfiles.find((entry) => delegationProfileSlug(entry).toLowerCase() === requested) ??
+    mcpProfiles.find((entry) => entry.name.toLowerCase() === requested)
+  );
 }
 
 /**
@@ -2571,6 +2623,104 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         );
 
+  const resolveRepoCheckoutBaseRef = Effect.fn(
+    "OrchestratorMcpService.delegateTask.resolveRepoCheckoutBaseRef",
+  )(function* (input: {
+    readonly cwd: string;
+    readonly sourceCwd: string;
+    readonly repositoryLabel: string;
+    readonly notFoundMessage: string;
+    readonly branchNaming?: BranchNamingOptions;
+    readonly allowSharedFallback: boolean;
+  }) {
+    const base = yield* gitDriver
+      .resolveCommit({
+        cwd: input.cwd,
+        revision: "HEAD",
+      })
+      .pipe(Effect.mapError(() => failure("invalid_request", input.notFoundMessage)));
+    if (input.cwd !== input.sourceCwd) {
+      yield* gitDriver
+        .resolveCommit({
+          cwd: input.sourceCwd,
+          revision: base.commitSha,
+        })
+        .pipe(
+          Effect.mapError(() =>
+            failure(
+              "invalid_request",
+              input.allowSharedFallback
+                ? `Isolation "worktree" creates the child checkout for repository "${input.repositoryLabel}", which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`
+                : `Isolation "worktree" creates the child checkout for repository "${input.repositoryLabel}", which does not contain the parent checkout's commit. Align the repository's source checkout with the parent commit and retry with isolation "worktree".`,
+            ),
+          ),
+        );
+    }
+    const currentBranch = yield* gitDriver
+      .execute({
+        operation: "OrchestratorMcpService.delegateTask.currentBranch",
+        cwd: input.cwd,
+        args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        allowNonZeroExit: true,
+        timeoutMs: 10_000,
+      })
+      .pipe(
+        Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+        Effect.orElseSucceed(() => null),
+      );
+    const branchAtBase =
+      currentBranch !== null &&
+      !isTemporaryWorktreeBranch(currentBranch, input.branchNaming) &&
+      (yield* gitDriver
+        .resolveCommit({
+          cwd: input.sourceCwd,
+          revision: `refs/heads/${currentBranch}`,
+        })
+        .pipe(
+          Effect.map((resolved) => resolved.commitSha === base.commitSha),
+          Effect.orElseSucceed(() => false),
+        ));
+    return branchAtBase && currentBranch !== null ? currentBranch : base.commitSha;
+  });
+
+  const resolveRootBaseRef = Effect.fn("OrchestratorMcpService.delegateTask.resolveRootBaseRef")(
+    function* (input: {
+      readonly root: ProjectWorkspaceRoot;
+      readonly branchNaming: BranchNamingOptions;
+      readonly notFoundMessage: string;
+    }) {
+      const configuredBaseRef = input.root.defaultBaseRef?.trim();
+      if (
+        configuredBaseRef !== undefined &&
+        configuredBaseRef.length > 0 &&
+        configuredBaseRef !== "HEAD"
+      ) {
+        yield* gitDriver
+          .resolveCommit({
+            cwd: input.root.sourcePath,
+            revision: configuredBaseRef,
+          })
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `Unable to resolve default base ref "${configuredBaseRef}" for repository "${input.root.alias}".`,
+              ),
+            ),
+          );
+        return configuredBaseRef;
+      }
+      return yield* resolveRepoCheckoutBaseRef({
+        cwd: input.root.sourcePath,
+        sourceCwd: input.root.sourcePath,
+        repositoryLabel: input.root.alias,
+        notFoundMessage: input.notFoundMessage,
+        branchNaming: input.branchNaming,
+        allowSharedFallback: false,
+      });
+    },
+  );
+
   const scanWorkspace = (instanceId: ServerProvider["instanceId"], cwd: string, fresh = false) =>
     projects
       .workspaceScanDirectory(cwd)
@@ -3358,6 +3508,7 @@ const make = Effect.gen(function* () {
       ...(task.attachedLocalDiff === undefined
         ? {}
         : { attachedLocalDiff: task.attachedLocalDiff }),
+      ...(task.contextSource === undefined ? {} : { contextSource: task.contextSource }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) ||
@@ -3563,6 +3714,7 @@ const make = Effect.gen(function* () {
       ...(task.attachedLocalDiff === undefined
         ? {}
         : { attachedLocalDiff: task.attachedLocalDiff }),
+      ...(task.contextSource === undefined ? {} : { contextSource: task.contextSource }),
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 
@@ -4668,6 +4820,42 @@ const make = Effect.gen(function* () {
 
       let createdLocalTaskId: NodeId | undefined;
 
+      const resolveDelegatedContext = Effect.fn("OrchestratorMcpService.resolveDelegatedContext")(
+        function* (
+          contextInput: OrchestratorMcpDelegateTaskInput,
+          targetProjectId: ProjectId,
+          protectedBotThreadId: ThreadId | null | undefined,
+        ): Effect.fn.Return<DelegatedTaskContextForkRequest | undefined, OrchestratorMcpFailure> {
+          const validated = yield* validateDelegatedContextInput(contextInput);
+          if (validated.mode === "fresh") return undefined;
+          const sourceThreadId =
+            validated.mode === "fork_parent" ? parent.thread.id : validated.sourceThreadId;
+          const sourceShell = yield* threadManagement
+            .getThreadShell(sourceThreadId)
+            .pipe(Effect.mapError(threadManagementFailure));
+          if (sourceShell === null || sourceShell.deletedAt !== null) {
+            return yield* threadNotFound(
+              threadManagement,
+              scope,
+              sourceThreadId,
+              `Context source thread ${sourceThreadId} was not found.`,
+            );
+          }
+          yield* authorizeDelegatedContextSource({
+            scope,
+            parentThread: parent.thread,
+            targetProjectId,
+            sourceShell,
+            protectedBotThreadId,
+          });
+          return {
+            mode: validated.mode,
+            sourceThreadId,
+            maxTokens: validated.maxTokens,
+          } satisfies DelegatedTaskContextForkRequest;
+        },
+      );
+
       const dispatchPhase: Effect.Effect<DispatchedDelegation, OrchestratorMcpFailure> = Effect.gen(
         function* () {
           const isRetryOfLocalDelegation =
@@ -4676,6 +4864,11 @@ const make = Effect.gen(function* () {
             input.clientRequestId !== undefined &&
             !isRetryOfLocalDelegation &&
             (yield* threadManagement.hasReceipt(remoteCommandId));
+
+          if (!isRetryOfLocalDelegation) {
+            // Reject invalid context combinations before routing, probes, or any target work.
+            yield* validateDelegatedContextInput(input);
+          }
 
           if (isRetryOfRemoteDelegation) {
             const expectedRemoteTaskId = IdAllocator.derive.delegatedTaskNode({
@@ -4732,28 +4925,117 @@ const make = Effect.gen(function* () {
                   readonly attachedLocalDiff?:
                     | import("@t3tools/contracts").DelegatedTaskAttachedLocalDiff
                     | undefined;
+                  readonly contextSource?: DelegatedTaskContextSource | undefined;
                 }
               | undefined;
           }) {
-            const workspacePrep =
-              params.replayPayload !== undefined
-                ? {
-                    remotePrompt:
-                      params.replayPayload.remotePrompt ?? taskPrompt(params.effectiveInput),
-                    attachedLocalDiff: params.replayPayload.attachedLocalDiff,
-                  }
-                : yield* prepareRemoteWorkspaceContext({
-                    parentThreadId: scope.thread.threadId,
-                    parentThread: parent.thread,
-                    sourceProjectId: params.sourceProjectId,
-                    targetEnvironmentLabel: params.environmentLabel,
-                    basePrompt: taskPrompt(params.effectiveInput),
-                    workspaceContextMode: params.effectiveInput.workspaceContextMode,
-                    toolName: "delegate_task",
-                  }).pipe(
-                    Effect.provideService(ProjectService.ProjectService, projects),
-                    Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+            const baseTaskPrompt = taskPrompt(params.effectiveInput);
+            if (baseTaskPrompt.length > REMOTE_LAUNCH_MESSAGE_MAX_CHARS) {
+              return yield* failure(
+                "invalid_request",
+                'Prompt leaves no room within the 120,000-character remote message limit. Shorten the prompt or retry with workspaceContextMode: "remote-repo-only".',
+              );
+            }
+            let workspacePrep: {
+              readonly remotePrompt: string;
+              readonly attachedLocalDiff?:
+                | import("@t3tools/contracts").DelegatedTaskAttachedLocalDiff
+                | undefined;
+            };
+            let remoteContextSource: DelegatedTaskContextSource | undefined;
+            if (params.replayPayload !== undefined) {
+              remoteContextSource = params.replayPayload.contextSource;
+              workspacePrep = {
+                remotePrompt: params.replayPayload.remotePrompt ?? baseTaskPrompt,
+                attachedLocalDiff: params.replayPayload.attachedLocalDiff,
+              };
+            } else {
+              // Resolve and authorize the context source before dirty-checkout checks.
+              const contextFork = yield* resolveDelegatedContext(
+                params.effectiveInput,
+                params.sourceProjectId,
+                scope.botThreadId ?? settings.botThreadId,
+              );
+              let snapshot: DelegatedContextSnapshot | undefined;
+              let reserveChars = 0;
+              if (contextFork !== undefined) {
+                snapshot = yield* threadManagement
+                  .prepareDelegatedContextSnapshot({
+                    mode: contextFork.mode,
+                    sourceThreadId: contextFork.sourceThreadId,
+                    projectId: params.sourceProjectId,
+                    requestedMaxTokens: contextFork.maxTokens,
+                    remoteEnvironmentId: scope.environmentId,
+                  })
+                  .pipe(
+                    Effect.mapError((error) =>
+                      error._tag === "ThreadManagementThreadNotFoundError"
+                        ? failure(
+                            "thread_not_found",
+                            `Context source thread ${contextFork.sourceThreadId} was not found.`,
+                          )
+                        : threadManagementFailure(error),
+                    ),
                   );
+                if (snapshot.hasEligibleSourceItems && !snapshot.hasContent) {
+                  return yield* failure("invalid_request", DELEGATED_CONTEXT_BUDGET_REFUSAL);
+                }
+                const actualSnapshotChars = snapshot.hasContent
+                  ? formatRemoteDelegatedContextBlock(snapshot, REMOTE_LAUNCH_MESSAGE_MAX_CHARS)
+                      .block.length
+                  : 0;
+                if (snapshot.hasEligibleSourceItems && actualSnapshotChars === 0) {
+                  return yield* failure(
+                    "invalid_request",
+                    'Prompt leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot. Shorten the prompt, lower contextMaxTokens, or retry with contextMode: "fresh".',
+                  );
+                }
+                const availableForAdditions = Math.max(
+                  0,
+                  REMOTE_LAUNCH_MESSAGE_MAX_CHARS - baseTaskPrompt.length - 2,
+                );
+                reserveChars =
+                  actualSnapshotChars === 0
+                    ? 0
+                    : Math.min(actualSnapshotChars + 2, Math.floor(availableForAdditions / 2));
+              }
+              workspacePrep = yield* prepareRemoteWorkspaceContext({
+                parentThreadId: scope.thread.threadId,
+                parentThread: parent.thread,
+                sourceProjectId: params.sourceProjectId,
+                targetEnvironmentLabel: params.environmentLabel,
+                basePrompt: baseTaskPrompt,
+                ...(reserveChars > 0 ? { reserveChars } : {}),
+                workspaceContextMode: params.effectiveInput.workspaceContextMode,
+                toolName: "delegate_task",
+              }).pipe(
+                Effect.provideService(ProjectService.ProjectService, projects),
+                Effect.provideService(GitVcsDriver.GitVcsDriver, gitDriver),
+              );
+              if (contextFork !== undefined && snapshot !== undefined) {
+                const composed = composeRemoteDelegatedPrompt({
+                  basePrompt: workspacePrep.remotePrompt,
+                  snapshot,
+                });
+                if (
+                  (snapshot.hasEligibleSourceItems || snapshot.hasContent) &&
+                  composed.contextSource === undefined
+                ) {
+                  return yield* failure(
+                    "invalid_request",
+                    'Prompt leaves no room within the 120,000-character remote message limit to attach the requested forked context snapshot. Shorten the prompt, lower contextMaxTokens, or retry with contextMode: "fresh".',
+                  );
+                }
+                workspacePrep = { ...workspacePrep, remotePrompt: composed.prompt };
+                remoteContextSource = composed.contextSource;
+              }
+            }
+            if (workspacePrep.remotePrompt.length > REMOTE_LAUNCH_MESSAGE_MAX_CHARS) {
+              return yield* failure(
+                "invalid_request",
+                'Prompt leaves no room within the 120,000-character remote message limit. Shorten the prompt or retry with workspaceContextMode: "remote-repo-only".',
+              );
+            }
 
             // Pin durably ONLY after workspace checks pass and immediately before sending to the peer.
             if (params.replayPayload === undefined && input.clientRequestId !== undefined) {
@@ -4780,10 +5062,16 @@ const make = Effect.gen(function* () {
                 ...(params.fallbackAttribution === undefined
                   ? {}
                   : { fallbackAttribution: params.fallbackAttribution }),
-                ...(workspacePrep.attachedLocalDiff === undefined
+                ...(remoteContextSource === undefined
+                  ? {}
+                  : { contextSource: remoteContextSource }),
+                ...(workspacePrep.attachedLocalDiff === undefined &&
+                remoteContextSource === undefined
                   ? {}
                   : {
-                      attachedLocalDiff: workspacePrep.attachedLocalDiff,
+                      ...(workspacePrep.attachedLocalDiff === undefined
+                        ? {}
+                        : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
                       remotePrompt: workspacePrep.remotePrompt,
                     }),
               });
@@ -4809,6 +5097,9 @@ const make = Effect.gen(function* () {
                 ...(workspacePrep.attachedLocalDiff === undefined
                   ? {}
                   : { attachedLocalDiff: workspacePrep.attachedLocalDiff }),
+                ...(remoteContextSource === undefined
+                  ? {}
+                  : { contextSource: remoteContextSource }),
               },
             );
             return { kind: "remote" as const, taskId, initialRunStatus };
@@ -4819,37 +5110,92 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", "Unable to read server settings."),
             ),
           );
-          const providers = yield* loadProviders;
-          const quotaSources = yield* loadUsageLimitSources;
-          const now = DateTime.toEpochMillis(yield* DateTime.now);
-          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-          const callerIsLinked =
-            scope.client?.linked === true ||
-            (parent.thread.linkOrigin !== undefined &&
-              linkOriginIsFenced(parent.thread.linkOrigin));
-
-          let profile: ResolvedMcpDelegationProfile | undefined;
-          let profileRemoteEnvironmentId: EnvironmentId | undefined;
+          const branchNamingForProject = (projectId: ProjectId): BranchNamingOptions => {
+            const projectSettings = resolveProjectSettings(settings, projectId).settings;
+            return {
+              mode: projectSettings.branchNamingMode,
+              prefix: projectSettings.branchNamePrefix,
+              instructions: projectSettings.branchNameInstructions,
+            };
+          };
           const explicitTargetEnvId =
             input.target === undefined
               ? undefined
               : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          const pinnedDecision =
+            input.clientRequestId !== undefined
+              ? yield* peerRouteDecisions.get(decisionKey)
+              : undefined;
+          const guardProfileMatch =
+            input.profile === undefined
+              ? undefined
+              : matchDelegationProfile(
+                  settings,
+                  parent.thread.modelSelection.instanceId,
+                  input.profile,
+                );
+          const guardProfileRemoteEnvironmentId =
+            guardProfileMatch === undefined
+              ? undefined
+              : PeerForwarding.remoteTarget(callerScope, guardProfileMatch.environmentId);
+          const parentProject = yield* projects.getById(parent.thread.projectId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+          const isSameProjectRequest =
+            (input.target?.projectId ?? parent.thread.projectId) === parent.thread.projectId;
+          const callerIsLinked =
+            scope.client?.linked === true ||
+            (parent.thread.linkOrigin !== undefined &&
+              linkOriginIsFenced(parent.thread.linkOrigin));
+          const requestedModelForGuard =
+            input.target?.model ?? guardProfileMatch?.modelSelection?.model;
+          const hasCandidatePeers =
+            !callerIsLinked &&
+            scope.linkedEnvironments !== false &&
+            Option.isSome(peerModelCatalog) &&
+            (Option.isNone(peerLinks)
+              ? true
+              : yield* peerLinks.value.names.pipe(
+                  Effect.map((entries) => entries.length > 0),
+                  Effect.orElseSucceed(() => true),
+                ));
+          const mayAutoRouteRemote =
+            pinnedDecision === undefined &&
+            requestedModelForGuard !== undefined &&
+            hasCandidatePeers;
+          if (
+            !isRetryOfLocalDelegation &&
+            pinnedDecision?.kind !== "remote" &&
+            explicitTargetEnvId === undefined &&
+            guardProfileRemoteEnvironmentId === undefined &&
+            isSameProjectRequest &&
+            input.isolation !== "worktree" &&
+            !mayAutoRouteRemote &&
+            (input.profile === undefined || guardProfileMatch !== undefined) &&
+            requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.",
+            );
+          }
+          const providers = yield* loadProviders;
+          const quotaSources = yield* loadUsageLimitSources;
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+
+          let profile: ResolvedMcpDelegationProfile | undefined;
+          let profileRemoteEnvironmentId: EnvironmentId | undefined;
 
           if (input.profile !== undefined) {
-            const mcpProfiles = collectMcpDelegationProfiles(
-              settings,
-              parent.thread.modelSelection.instanceId,
-            );
-            const requested = input.profile.toLowerCase();
-            const matched =
-              mcpProfiles.find((entry) => entry.id === input.profile) ??
-              mcpProfiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
-              mcpProfiles.find(
-                (entry) => delegationProfileSlug(entry).toLowerCase() === requested,
-              ) ??
-              mcpProfiles.find((entry) => entry.name.toLowerCase() === requested);
+            const matched = guardProfileMatch;
             if (matched === undefined) {
               if (!isRetryOfLocalDelegation) {
+                const mcpProfiles = collectMcpDelegationProfiles(
+                  settings,
+                  parent.thread.modelSelection.instanceId,
+                );
                 const available = mcpProfiles.filter(
                   (entry) =>
                     entry.environmentId !== undefined ||
@@ -4971,11 +5317,6 @@ const make = Effect.gen(function* () {
             }
           }
 
-          const pinnedDecision =
-            input.clientRequestId !== undefined
-              ? yield* peerRouteDecisions.get(decisionKey)
-              : undefined;
-
           const effectiveExplicitEnvId =
             input.target === undefined
               ? undefined
@@ -5057,6 +5398,7 @@ const make = Effect.gen(function* () {
               replayPayload: {
                 remotePrompt: pinnedDecision.remotePrompt,
                 attachedLocalDiff: pinnedDecision.attachedLocalDiff,
+                contextSource: pinnedDecision.contextSource,
               },
             });
           } else if (pinnedDecision?.kind === "local") {
@@ -5107,6 +5449,13 @@ const make = Effect.gen(function* () {
             readonly localCandidates: ReadonlyArray<LocalModelCandidate>;
             readonly fallbackProjectId: ProjectId;
           }) {
+            if (
+              failed.fallbackProjectId === parent.thread.projectId &&
+              input.isolation !== "worktree" &&
+              requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+            ) {
+              return false;
+            }
             const resolvedFallback = resolveProviderUnavailableFallback({
               settings,
               projectId: failed.fallbackProjectId,
@@ -5372,6 +5721,26 @@ const make = Effect.gen(function* () {
           const isCrossProject = targetProjectId !== parent.thread.projectId;
           const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
           const isRetryOfAcceptedDelegation = isRetryOfLocalDelegation;
+          if (
+            !isRetryOfAcceptedDelegation &&
+            !isCrossProject &&
+            input.isolation !== "worktree" &&
+            requiresMultiRepoWorktreeIsolation(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            return yield* failure(
+              "invalid_request",
+              "Delegate multi-repository work with worktree isolation so the child receives a complete independent repository group.",
+            );
+          }
+          // Resolve and authorize the context source before worktree, quota, or bot-memory prep,
+          // and outside the uninterruptible dispatch region so bad requests fail fast.
+          const delegatedContext = isRetryOfAcceptedDelegation
+            ? undefined
+            : yield* resolveDelegatedContext(
+                input,
+                targetProjectId,
+                scope.botThreadId ?? settings.botThreadId,
+              );
           const targetCwd =
             targetProject !== undefined
               ? targetProject.workspaceRoot
@@ -5460,7 +5829,33 @@ const make = Effect.gen(function* () {
           );
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
           if (isCrossProject) {
+            const targetRoots = targetProject?.workspaceConfig?.roots ?? [];
             if (
+              input.isolation === "worktree" &&
+              !isRetryOfAcceptedDelegation &&
+              targetRoots.length >= 2
+            ) {
+              const branchNaming = branchNamingForProject(targetProjectId);
+              const baseRefByRootId: Record<WorkspaceRootId, string> = {} as Record<
+                WorkspaceRootId,
+                string
+              >;
+              for (const root of targetRoots) {
+                if (!root.defaultSelected) continue;
+                baseRefByRootId[root.id] = yield* resolveRootBaseRef({
+                  root,
+                  branchNaming,
+                  notFoundMessage: "Unable to resolve the target project checkout commit.",
+                });
+              }
+              const baseRefs = Object.values(baseRefByRootId);
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: baseRefs[0] ?? "HEAD",
+                ...(baseRefs.length > 0 ? { baseRefByRootId } : {}),
+                startFromOrigin: false,
+              };
+            } else if (
               input.isolation === "worktree" &&
               !isRetryOfAcceptedDelegation &&
               (yield* threadLaunch.isNonGitProject(targetProjectId))
@@ -5534,6 +5929,65 @@ const make = Effect.gen(function* () {
           } else if (
             input.isolation === "worktree" &&
             !isRetryOfAcceptedDelegation &&
+            isMultiRootWorkspace(parent.thread, parentProject?.workspaceConfig)
+          ) {
+            const effectiveWorkspaceConfig =
+              parent.thread.workspaceConfiguration ?? parentProject?.workspaceConfig;
+            if (effectiveWorkspaceConfig === undefined) {
+              return yield* failure(
+                "invalid_request",
+                "Unable to prepare a multi-repository worktree because the project workspace configuration is unavailable.",
+              );
+            }
+            const branchNaming = branchNamingForProject(parent.thread.projectId);
+            const allowSharedFallback = !requiresMultiRepoWorktreeIsolation(
+              parent.thread,
+              parentProject?.workspaceConfig,
+            );
+            const baseRefByRootId: Record<WorkspaceRootId, string> = {} as Record<
+              WorkspaceRootId,
+              string
+            >;
+            if (parent.thread.workspace !== undefined) {
+              for (const binding of parent.thread.workspace.bindings) {
+                const resource = parent.thread.workspace.resources.find(
+                  (entry) => entry.id === binding.resourceId,
+                );
+                const checkoutCwd = resource?.checkoutRoot ?? binding.executionPath;
+                const configRoot = effectiveWorkspaceConfig.roots.find(
+                  (root) => root.id === binding.rootId,
+                );
+                const sourceCwd = configRoot?.sourcePath ?? binding.sourcePathAtBind;
+                baseRefByRootId[binding.rootId] = yield* resolveRepoCheckoutBaseRef({
+                  cwd: checkoutCwd,
+                  sourceCwd,
+                  repositoryLabel: configRoot?.alias ?? binding.alias,
+                  notFoundMessage: "Unable to resolve the parent checkout commit.",
+                  branchNaming,
+                  allowSharedFallback,
+                });
+              }
+            }
+            for (const root of effectiveWorkspaceConfig.roots.filter(
+              (root) => root.defaultSelected,
+            )) {
+              if (baseRefByRootId[root.id] !== undefined) continue;
+              baseRefByRootId[root.id] = yield* resolveRootBaseRef({
+                root,
+                branchNaming,
+                notFoundMessage: "Unable to resolve the parent checkout commit.",
+              });
+            }
+            const baseRefs = Object.values(baseRefByRootId);
+            workspaceStrategy = {
+              type: "worktree",
+              baseRef: baseRefs[0] ?? "HEAD",
+              ...(baseRefs.length > 0 ? { baseRefByRootId } : {}),
+              startFromOrigin: false,
+            };
+          } else if (
+            input.isolation === "worktree" &&
+            !isRetryOfAcceptedDelegation &&
             (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
           ) {
             const repositories = yield* threadLaunch
@@ -5563,7 +6017,7 @@ const make = Effect.gen(function* () {
                   : { repositories }),
             };
           } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-            const project = yield* requireProject(parent.thread.projectId);
+            const project = parentProject ?? (yield* requireProject(parent.thread.projectId));
             const base = yield* gitDriver
               .resolveCommit({
                 cwd: parent.thread.worktreePath ?? project.workspaceRoot,
@@ -5661,6 +6115,9 @@ const make = Effect.gen(function* () {
               packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
             }
           }
+          const sharedReadOnly =
+            (input.role === "research" || input.role === "review") &&
+            input.isolation !== "worktree";
           // The command commits the child's preparing run, which only this call prepares, so a
           // caller that goes away must not stop it between dispatch and prepareRun.
           return yield* Effect.uninterruptible(
@@ -5683,18 +6140,25 @@ const make = Effect.gen(function* () {
                   runtimeMode,
                   interactionMode,
                   ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  ...(sharedReadOnly ? { sharedReadOnly: true } : {}),
                   ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
+                  ...(delegatedContext === undefined ? {} : { contextFork: delegatedContext }),
                   completionWake: input.mode === "wait" ? "settled_only" : "always",
                 })
                 .pipe(
-                  Effect.mapError((error) =>
-                    error._tag === "ThreadManagementProviderInstanceDisabledError"
-                      ? threadManagementFailure(error)
-                      : failure(
-                          "orchestration_error",
-                          `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                        ),
-                  ),
+                  Effect.mapError((error) => {
+                    if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+                      return threadManagementFailure(error);
+                    }
+                    const detail = userFacingDispatchErrorMessage(error) ?? errorMessage(error);
+                    if (detail.includes(DELEGATED_CONTEXT_BUDGET_REFUSAL)) {
+                      return failure("invalid_request", detail);
+                    }
+                    return failure(
+                      "orchestration_error",
+                      `Unable to create delegated task: ${detail}`,
+                    );
+                  }),
                 );
               const taskEvent = result.storedEvents.find(
                 (stored) =>

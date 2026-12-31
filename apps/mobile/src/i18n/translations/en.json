@@ -830,6 +830,9 @@
   "126d8b835b452613": "Trusted Noise pairing link",
   "126fbad19fa72d64": "Old file has no newline at end of file.",
   "127bb80fd8485e4f": "Could not update repository tags",
+  "51662f298a073af6": "No selection yet",
+  "ee9699d46b0a5e90": "Unavailable server",
+  "ea110ab9237eaf7c": "Unavailable repository",
   "127d03b4d22e1c7e": ["The last attempt failed: ", ["reason"]],
   "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
   "128f0ff976464016": "does not equal",
@@ -3081,6 +3084,91 @@
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "85781d6546426524": ["Local diff attached (", ["count"], " files, truncated)"],
   "9257a93aaf06c07c": ["Local diff attached (", ["count"], " files)"],
+  "6e1ef476e3817764": [
+    "Inherited parent context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "6b892ab77c86436c": [
+    "Inherited parent context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "98dfd5da0189e248": [
+    "Context from \"",
+    ["title"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "d3bf114feed36239": [
+    "Context from \"",
+    ["title"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "86c585ce95c3c8f5": [
+    "Inherited thread context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "8cf74cd6fa4c0f96": [
+    "Inherited thread context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "39e76df76fa76fda": "Inherited parent context",
+  "ec7a855d589e31a3": ["Context from ", ["title"]],
+  "5a76c0c8d0edcd0d": "Inherited thread context",
   "3c857a9759c68dc6": "Regenerating…",
   "3c85d83c78b8d9d5": "Only test files changed",
   "3cb3a5eca2baac54": "Resumed auto-retry",
@@ -3418,6 +3506,7 @@
     ]
   ],
   "432b9348e3be0d06": "The server could not prepare triage.",
+  "4fbeaee0617e74c6": "This environment has no projects yet.",
   "43411429dcf45859": "Take control",
   "434454a0d31e8eab": "Failed to start",
   "4349281c5fbbf97e": "Couldn't save the reaction",
@@ -6011,6 +6100,8 @@
       "v": "v"
     }
   ],
+  "eb9a57c97a973d8c": "Without this project",
+  "d29c5e9fbac21b8a": "Projects only",
   "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
   "744985ab3a0d1e4e": "Cancel",
   "744a9a7c84032115": "Cancel a queued run",
@@ -7770,6 +7861,10 @@
   "92aea06216a52d30": "Restart and reclaim",
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92beda1a69c0e207": "New thread default",
+  "25a1866d2a2d1651": "Preference selection",
+  "88aee07d4c74f196": "Fixed preferences",
+  "a102299309acd198": "Last selection",
+  "7a0ce9030a8bdf36": "Clear last selection",
   "6b4dc5995f227572": "Preferred server",
   "aae66cfa9680ba02": "Follow default",
   "a1d3aa660a94d7cc": "Default repositories",
@@ -8328,6 +8423,9 @@
     ]
   ],
   "99f5c34487ae495c": "No matching single repositories.",
+  "51e394bf67497a2c": ["Run on ", ["server"]],
+  "bd9f8df241111bfc": ["Remember last selection for #", ["tag"]],
+  "5d48cc4533cba440": "Choose a tag",
   "9a0aa0b29b94b524": "Turn off the agents' own copy",
   "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
   "9a26c77caf8469e4": "No active agents",
@@ -10932,6 +11030,7 @@
     ]
   ],
   "ccd37f629ce74639": "Default: No repository",
+  "7b8a36e9f822be31": "Remember last selection",
   "ccd81a802354be9d": [
     [
       "count",

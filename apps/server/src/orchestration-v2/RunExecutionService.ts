@@ -1315,7 +1315,8 @@ export const layer: Layer.Layer<
       // Side chats and read-only shared delegations share the parent's worktree; a snapshot would capture the parent's edits.
       if (
         input.appThread.lineage.sideChat === true ||
-        input.appThread.lineage.readOnlyWorkspace === true
+        input.appThread.lineage.readOnlyWorkspace === true ||
+        input.appThread.lineage.sharedReadOnly === true
       )
         return;
       yield* checkpointService
