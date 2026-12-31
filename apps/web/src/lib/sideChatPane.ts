@@ -4,11 +4,13 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import type {
+  EnvironmentId,
   OrchestrationV2AppThread,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   ScopedThreadRef,
   SideThreadOpenTarget,
+  ThreadId,
 } from "@t3tools/contracts";
 
 import type { ToolCallDiffTarget } from "../diffPanelStore";
@@ -100,6 +102,47 @@ export function matchesPanelSubagent(
   );
 }
 
+export interface OpenRelatedThreadOptions {
+  /**
+   * When true, `intent` carries only the user's click/menu preference without declaring the target
+   * to be a known subagent, so linked/missing/side-target checks still run.
+   */
+  readonly verifyTarget?: boolean;
+}
+
+export type OpenRelatedThreadFn = (
+  threadId: ThreadId,
+  environmentId?: EnvironmentId,
+  intent?: SideThreadOpenIntent,
+  options?: OpenRelatedThreadOptions,
+) => void;
+
+/** Calls a generic related-thread opener while preserving modifier/menu intent without skipping checks. */
+export function openRelatedThreadWithIntent(
+  onOpenThread: OpenRelatedThreadFn,
+  ref: ScopedThreadRef,
+  intent: SideThreadOpenIntent,
+): void {
+  if (intent === "primary") {
+    onOpenThread(ref.threadId, ref.environmentId);
+    return;
+  }
+  onOpenThread(ref.threadId, ref.environmentId, intent, { verifyTarget: true });
+}
+
+/** Whether `panelRef`'s right panel can host a linked read-only tab for `targetRef`. */
+export function canOpenLinkedThreadInPanel(
+  targetRef: ScopedThreadRef,
+  panelRef: ScopedThreadRef | null,
+): panelRef is ScopedThreadRef {
+  if (panelRef === null) return false;
+  const host = rightPanelHostRef(panelRef);
+  return (
+    (host.environmentId !== targetRef.environmentId || host.threadId !== targetRef.threadId) &&
+    !isThreadPoppedOut(host)
+  );
+}
+
 /**
  * Whether `panelRef`'s right panel can show `threadRef` as a tab: any connected thread other than
  * the one the panel belongs to. A thread pop-out shows one conversation, so its panel takes none.
@@ -108,14 +151,8 @@ export function canOpenThreadInPanel(
   threadRef: ScopedThreadRef,
   panelRef: ScopedThreadRef | null,
 ): panelRef is ScopedThreadRef {
-  if (panelRef === null) return false;
+  if (!canOpenLinkedThreadInPanel(threadRef, panelRef)) return false;
   const host = rightPanelHostRef(panelRef);
-  if (
-    (host.environmentId === threadRef.environmentId && host.threadId === threadRef.threadId) ||
-    isThreadPoppedOut(host)
-  ) {
-    return false;
-  }
   if (host.environmentId !== threadRef.environmentId) {
     const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
     if (
@@ -166,7 +203,7 @@ export function openLinkedThreadRead(input: {
   const place = resolveSideThreadOpenTarget({
     preference: getClientSettings().sideThreadOpenTarget,
     intent: input.intent,
-    panelAvailable: panelRef !== null && !isThreadPoppedOut(rightPanelHostRef(panelRef)),
+    panelAvailable: canOpenLinkedThreadInPanel(target, panelRef),
   });
   if (place === "panel" && panelRef !== null) {
     useRightPanelStore.getState().openLinkedThread(panelRef, target);

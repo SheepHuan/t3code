@@ -9,6 +9,7 @@ import { act, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { ThreadContextChip } from "../ThreadContextChip";
 import { MarkdownThreadLink } from "./MarkdownThreadLink";
 
 const HERE = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("here"));
@@ -83,10 +84,24 @@ vi.mock(import("../../state/environments"), () => ({
   ],
   useConnectedEnvironmentIds: () => state.connected as never,
 }));
-vi.mock(import("../../state/peerLinks"), () => ({
-  useLinkedEnvironments: ((environmentId: string | null) =>
-    environmentId === null ? new Map() : state.linked) as never,
-}));
+vi.mock(import("../../state/peerLinks"), async () => {
+  const { AsyncResult: EffectAsyncResult, Atom: EffectAtom } = await import("effect/reactivity");
+  return {
+    useLinkedEnvironments: ((environmentId: string | null) =>
+      environmentId === null ? new Map() : state.linked) as never,
+    peerLinkEnvironment: {
+      names: () =>
+        EffectAtom.make(() =>
+          EffectAsyncResult.success({
+            links: [...state.linked.entries()].map(([environmentId, label]) => ({
+              environmentId,
+              label,
+            })),
+          }),
+        ),
+    } as never,
+  };
+});
 vi.mock(import("../ProjectFavicon"), () => ({
   ProjectFavicon: () => (
     <span role="img" aria-label="Essays project icon">
@@ -420,4 +435,92 @@ it("navigates to main view when a child thread links back to its direct parent",
     expect(screen.router?.state.location.pathname).toBe("/remote/older-thread"),
   );
   expect(panel().surfaces).toEqual([]);
+});
+
+it("navigates to linked main view when a delegated child links back to an unconnected linked parent", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment");
+  const linkedEnv = EnvironmentId.make("linked-vm");
+  const parentThreadId = ThreadId.make("parent-there");
+  state.linked = new Map([[linkedEnv, "fs-17"]]);
+  const hereWire = {
+    environmentId,
+    id: HERE.threadId,
+    title: "Delegated child",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: HERE.threadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    delegatedFrom: {
+      environmentId: linkedEnv,
+      threadId: parentThreadId,
+      title: "Linked parent",
+    },
+  };
+  state.here = { ...hereWire, source: hereWire };
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        threadRef={HERE}
+        link={{ environmentId: linkedEnv, threadId: parentThreadId }}
+        label="Linked parent"
+      />
+    </RegistryContext>,
+  );
+  const chip = screen.getByRole("button", { name: "Thread, Linked parent" });
+  await chip.click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/linked/environment/${linkedEnv}/${parentThreadId}`,
+    ),
+  );
+  expect(panel().surfaces).toEqual([]);
+});
+
+it("opens a peer-linked cross-environment ThreadContextChip as a read-only panel tab, and main view with modifier", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const linkedEnv = EnvironmentId.make("linked-vm");
+  const linkedThreadId = ThreadId.make("worker-there");
+  state.linked = new Map([[linkedEnv, "fs-17"]]);
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <ThreadContextChip
+        record={{
+          environmentId: linkedEnv,
+          threadId: linkedThreadId,
+          title: "Remote worker",
+        }}
+        panelRef={HERE}
+      />
+    </RegistryContext>,
+  );
+  const chip = screen.getByRole("link", { name: "Thread, Remote worker" });
+  await chip.click();
+  const surface = linkedThreadSurface({
+    viaEnvironmentId: HERE.environmentId,
+    environmentId: linkedEnv,
+    threadId: linkedThreadId,
+    label: "fs-17",
+    title: "Remote worker",
+  });
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: surface.id,
+    surfaces: [surface],
+  });
+  expect(screen.router?.state.location.pathname).toBe("/");
+
+  await chip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(
+      `/linked/environment/${linkedEnv}/${linkedThreadId}`,
+    ),
+  );
 });

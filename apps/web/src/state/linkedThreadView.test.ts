@@ -1,5 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { linkedThreadSurface } from "../linkedThreadSurface";
@@ -8,12 +9,15 @@ import {
   threadSurfaceId,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useConnectLinkedEnvironment } from "./linkedThreadView";
 
 const pairing = vi.hoisted(() => ({
   navigate: vi.fn(),
   finish: vi.fn(),
-  openSideThread: vi.fn(),
+  presentationsAtom: null as unknown as Atom.Writable<
+    ReadonlyMap<EnvironmentId, { readonly connection: { readonly phase: string } }>
+  >,
 }));
 
 vi.mock("@effect/atom-react", () => ({
@@ -32,6 +36,19 @@ vi.mock("../connection/onboarding", () => ({
 vi.mock("./peerLinks", () => ({
   peerLinkEnvironment: { pairClient: { permissionAtom: vi.fn() } },
 }));
+vi.mock("./presentation", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  pairing.presentationsAtom = EffectAtom.keepAlive(
+    EffectAtom.make<
+      ReadonlyMap<EnvironmentId, { readonly connection: { readonly phase: string } }>
+    >(new Map()),
+  );
+  return {
+    environmentPresentations: {
+      presentationsAtom: pairing.presentationsAtom,
+    },
+  };
+});
 vi.mock("./use-atom-command", () => ({
   useAtomCommand: (command: unknown) => {
     if (command === "connect") return pairing.finish;
@@ -50,21 +67,8 @@ vi.mock("./use-atom-command", () => ({
 }));
 vi.mock("./environments", () => ({}));
 vi.mock("./query", () => ({}));
-vi.mock("../lib/sideChatPane", () => ({
-  openSideThread: (options: {
-    readonly threadRef: ReturnType<typeof scopeThreadRef>;
-    readonly panelRef: ReturnType<typeof scopeThreadRef> | null;
-    readonly intent?: string;
-  }) => {
-    pairing.openSideThread(options);
-    if (options.panelRef !== null && options.intent === "panel") {
-      useRightPanelStore
-        .getState()
-        .openThread(options.panelRef, options.threadRef.threadId, options.threadRef.environmentId);
-      return "panel";
-    }
-    return "main";
-  },
+vi.mock("../hooks/useSettings", () => ({
+  getClientSettings: () => ({ sideThreadOpenTarget: "panel" }),
 }));
 
 const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-A"));
@@ -75,26 +79,23 @@ describe("useConnectLinkedEnvironment", () => {
     {
       choice: "switches tabs",
       act: () => useRightPanelStore.getState().activateSurface(ref, "diff"),
-      openSideCalls: 0,
       activeSurfaceId: "diff",
       isOpen: true,
     },
     {
       choice: "hides the panel",
       act: () => useRightPanelStore.getState().close(ref),
-      openSideCalls: 0,
       activeSurfaceId: "diff",
       isOpen: false,
     },
     {
       choice: "keeps the linked tab selected",
-      openSideCalls: 1,
       activeSurfaceId: threadSurfaceId(ref, remoteRef),
       isOpen: true,
     },
   ])(
-    "respects the panel when the user $choice during pairing",
-    async ({ act, openSideCalls, activeSurfaceId, isOpen }) => {
+    "waits for connection readiness and respects the panel when the user $choice during pairing",
+    async ({ act, activeSurfaceId, isOpen }) => {
       const surface = linkedThreadSurface({
         viaEnvironmentId: ref.environmentId,
         environmentId: remoteRef.environmentId,
@@ -103,13 +104,19 @@ describe("useConnectLinkedEnvironment", () => {
         title: null,
       });
       useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+      appAtomRegistry.set(
+        pairing.presentationsAtom,
+        new Map([
+          [ref.environmentId, { connection: { phase: "connected" } }],
+          [remoteRef.environmentId, { connection: { phase: "connecting" } }],
+        ]),
+      );
       const store = useRightPanelStore.getState();
       store.open(ref, "diff");
       store.openLinkedThread(ref, surface);
       const requested = Promise.withResolvers<void>();
       const response = Promise.withResolvers<{ _tag: "Success" }>();
       pairing.navigate.mockClear();
-      pairing.openSideThread.mockClear();
       pairing.finish.mockImplementationOnce(() => {
         requested.resolve();
         return response.promise;
@@ -117,12 +124,29 @@ describe("useConnectLinkedEnvironment", () => {
 
       const result = useConnectLinkedEnvironment(ref, surface).connect();
       await requested.promise;
-      act?.();
       response.resolve({ _tag: "Success" });
+      await Promise.resolve();
+      await Promise.resolve();
+      // While the newly registered environment is still connecting, keep the read-only tab intact.
+      expect(pairing.navigate).not.toHaveBeenCalled();
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref),
+      ).toMatchObject({
+        activeSurfaceId: surface.id,
+        isOpen: true,
+      });
+
+      act?.();
+      appAtomRegistry.set(
+        pairing.presentationsAtom,
+        new Map([
+          [ref.environmentId, { connection: { phase: "connected" } }],
+          [remoteRef.environmentId, { connection: { phase: "connected" } }],
+        ]),
+      );
 
       expect(await result).toEqual({ type: "connected" });
       expect(pairing.navigate).not.toHaveBeenCalled();
-      expect(pairing.openSideThread).toHaveBeenCalledTimes(openSideCalls);
       const panelState = selectThreadRightPanelState(
         useRightPanelStore.getState().byThreadKey,
         ref,

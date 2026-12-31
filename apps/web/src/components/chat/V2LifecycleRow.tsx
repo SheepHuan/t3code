@@ -78,6 +78,7 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
+import type { OpenRelatedThreadFn } from "../../lib/sideChatPane";
 import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
@@ -95,11 +96,7 @@ export function V2LifecycleRow(props: {
   readonly onRetryWorkspacePreparation?: (() => void) | undefined;
   /** The thread whose agent stopped the run, when a person did not. */
   readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
-  readonly onOpenThread: (
-    threadId: ThreadId,
-    environmentId?: EnvironmentId,
-    intent?: SideThreadOpenIntent,
-  ) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
 }) {
   const t = useUiTranslation();
   const { item } = props;
@@ -415,11 +412,7 @@ export function SubagentNotificationLink(props: {
   readonly outcome: OrchestrationV2Notification["outcome"];
   readonly createdAt: string;
   readonly timestampFormat: TimestampFormat;
-  readonly onOpenThread: (
-    threadId: ThreadId,
-    environmentId?: EnvironmentId,
-    intent?: SideThreadOpenIntent,
-  ) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
   readonly fallback: ReactNode;
 }) {
   const gt = useGT();
@@ -528,11 +521,7 @@ function SubagentTimelineLink(props: {
   readonly threadId: ThreadId | null;
   /** The thread in a linked environment that runs this task, when it runs there. */
   readonly remote?: OrchestrationV2RemoteTaskChild | undefined;
-  readonly onOpenThread: (
-    threadId: ThreadId,
-    environmentId?: EnvironmentId,
-    intent?: SideThreadOpenIntent,
-  ) => void;
+  readonly onOpenThread: OpenRelatedThreadFn;
   readonly event?: {
     readonly status: OrchestrationV2TurnItem["status"] | null;
     readonly label: string;

@@ -17,6 +17,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { TurnItemSource } from "../components/chat/timelineRowContext";
 import {
+  rightPanelHostRef,
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
@@ -24,12 +25,15 @@ import {
 import { connectPairing, reachesEnvironment } from "../connection/onboarding";
 import { openLinkedThreadRead, openSideThread } from "../lib/sideChatPane";
 import type { LinkedThreadSurface } from "../linkedThreadSurface";
+import { useThreadPopout } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useEnvironment, readEnvironment } from "./environments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { peerLinkEnvironment, useLinkedEnvironments } from "./peerLinks";
+import { environmentPresentations } from "./presentation";
 import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
+import { waitForAtomValue } from "./waitForAtomValue";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 
 /**
@@ -80,10 +84,12 @@ export function useLinkedThreadOpener(
 } | null {
   const navigate = useNavigate();
   const viaEnvironmentId = panelRef.environmentId;
+  const hostPopout = useThreadPopout(rightPanelHostRef(panelRef));
   const own = useEnvironment(thread?.environmentId ?? null);
   const mode = useLinkedThreadOpen(viaEnvironmentId, thread?.environmentId ?? null);
   if (thread === undefined) return null;
-  const panelAvailable = mode === "linked" || own?.connection.phase === "connected";
+  const panelAvailable =
+    hostPopout === undefined && (mode === "linked" || own?.connection.phase === "connected");
   return {
     mode,
     panelAvailable,
@@ -124,6 +130,32 @@ export function useLinkedThreadOpener(
   };
 }
 
+/** Reads the cached peer-link label from `viaEnvironmentId` to `environmentId`, or null if absent. */
+export function readPeerLinkLabel(
+  viaEnvironmentId: EnvironmentId,
+  environmentId: EnvironmentId,
+): string | null {
+  if (typeof peerLinkEnvironment?.names !== "function") return null;
+  const names = AsyncResult.getOrElse(
+    appAtomRegistry.get(peerLinkEnvironment.names({ environmentId: viaEnvironmentId, input: {} })),
+    () => null,
+  );
+  return names?.links.find((link) => link.environmentId === environmentId)?.label ?? null;
+}
+
+/** Whether `targetRef` lives on another environment this client is not directly connected to. */
+export function isUnconnectedCrossEnvTarget(
+  targetRef: ScopedThreadRef,
+  panelRef: ScopedThreadRef | null | undefined,
+): panelRef is ScopedThreadRef {
+  if (panelRef == null || targetRef.environmentId === panelRef.environmentId) return false;
+  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+  if (presentations.size > 0) {
+    return presentations.get(targetRef.environmentId)?.connection.phase !== "connected";
+  }
+  return readPeerLinkLabel(panelRef.environmentId, targetRef.environmentId) !== null;
+}
+
 /** Reads the cached label of a linked environment without triggering a network request. */
 export function readLinkedEnvironmentLabel(
   viaEnvironmentId: EnvironmentId,
@@ -131,11 +163,7 @@ export function readLinkedEnvironmentLabel(
 ): string | null {
   const own = readEnvironment(environmentId);
   if (own?.label) return own.label;
-  const names = AsyncResult.getOrElse(
-    appAtomRegistry.get(peerLinkEnvironment.names({ environmentId: viaEnvironmentId, input: {} })),
-    () => null,
-  );
-  return names?.links.find((link) => link.environmentId === environmentId)?.label ?? null;
+  return readPeerLinkLabel(viaEnvironmentId, environmentId);
 }
 
 /**
@@ -265,6 +293,26 @@ const linkedEnvironmentConnectAtom = Atom.family((key: string) =>
   ),
 );
 
+const LINKED_ENVIRONMENT_CONNECT_WAIT_MS = 5_000;
+
+function waitForEnvironmentConnected(
+  environmentId: EnvironmentId,
+  timeoutMs = LINKED_ENVIRONMENT_CONNECT_WAIT_MS,
+): Promise<boolean> {
+  return waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentPresentations.presentationsAtom,
+    predicate: (presentations) => {
+      if (presentations.size === 0) return true;
+      const phase = presentations.get(environmentId)?.connection.phase;
+      return (
+        phase === "connected" || phase === "error" || phase === "unsupported" || phase === "offline"
+      );
+    },
+    timeoutMs,
+  });
+}
+
 /**
  * Connects this client to the environment `surface`'s thread lives in. One step when the linking
  * environment can get a pairing for this client: the thread then opens there, in place of the
@@ -338,7 +386,16 @@ export function useConnectLinkedEnvironment(
         });
         return result._tag === "Success";
       },
-    }).finally(stopWatchingTab);
+    })
+      .then(async (result) => {
+        // Pairing registers and enables the environment before the WebSocket finishes connecting;
+        // wait while keeping the read-only tab visible so the in-place panel upgrade sees `connected`.
+        if (result.type === "connected" && panelRef !== null && !tabClosed) {
+          await waitForEnvironmentConnected(surface.environmentId);
+        }
+        return result;
+      })
+      .finally(stopWatchingTab);
     if (outcome.type === "unreachable") {
       setState({ phase: "unreachable", label: outcome.label });
       return outcome;

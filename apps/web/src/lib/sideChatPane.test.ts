@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -6,7 +6,13 @@ import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanel
 import { selectThreadRightPanelState } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
-import { canOpenThreadInPanel, openSideThread, resolveThreadOpenRoute } from "./sideChatPane";
+import { useThreadPopoutStore } from "../threadPopoutStore";
+import {
+  canOpenLinkedThreadInPanel,
+  canOpenThreadInPanel,
+  openSideThread,
+  resolveThreadOpenRoute,
+} from "./sideChatPane";
 
 const environmentId = EnvironmentId.make("environment:test");
 const mainRef = scopeThreadRef(environmentId, ThreadId.make("main"));
@@ -87,4 +93,15 @@ it("opens a side thread beside the thread the click was in, or in its place", ()
   expect(canOpenThreadInPanel(offlineRef, mainRef)).toBe(false);
   expect(open({ threadRef: offlineRef, panelRef: mainRef, intent: "primary" })).toBe("main");
   expect(navigated.at(-1)).toEqual(offlineRef);
+
+  // A popped-out thread never opens connected or linked tabs in a side panel.
+  useThreadPopoutStore.setState({
+    popouts: [{ key: scopedThreadKey(mainRef) } as never],
+  });
+  try {
+    expect(canOpenThreadInPanel(elsewhere, mainRef)).toBe(false);
+    expect(canOpenLinkedThreadInPanel(offlineRef, mainRef)).toBe(false);
+  } finally {
+    useThreadPopoutStore.setState({ popouts: [] });
+  }
 });

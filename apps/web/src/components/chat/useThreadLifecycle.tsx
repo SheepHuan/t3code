@@ -112,6 +112,7 @@ import {
   openLinkedThreadRead,
   openSideThread,
   resolveThreadOpenRoute,
+  type OpenRelatedThreadOptions,
 } from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
@@ -522,13 +523,16 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const openRelatedThreadGenerationRef = useRef(0);
   const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
   // A task delegated to a linked environment opens there; the default is this thread's own.
-  // `intent` comes from the rows that open a subagent, and says the thread is one. Without it the
-  // link leads to any thread, such as where a message came from, which may be out of reach or gone.
+  // `intent` without `verifyTarget` comes from rows that open a known subagent; otherwise linked,
+  // missing, and side-target checks run while still honoring the click/menu `intent`.
   const onOpenRelatedThread = async (
     threadId: ThreadId,
     threadEnvironmentId: EnvironmentId = environmentId,
     intent?: SideThreadOpenIntent,
+    options?: OpenRelatedThreadOptions,
   ) => {
+    const knownSideTarget = intent !== undefined && options?.verifyTarget !== true;
+    const openIntent: SideThreadOpenIntent = intent ?? "primary";
     const generation = ++openRelatedThreadGenerationRef.current;
     const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
     const location = router.latestLocation;
@@ -536,7 +540,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       generation !== openRelatedThreadGenerationRef.current ||
       currentRouteThreadKeyRef.current !== routeThreadKey ||
       router.latestLocation !== location;
-    if (intent === undefined) {
+    if (!knownSideTarget) {
       const open = await readLinkedThreadOpen(environmentId, threadEnvironmentId);
       if (superseded()) return;
       // Work from there took a link from there to here, which never promised one back.
@@ -565,7 +569,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
                 threadEnvironmentId,
               title: null,
             },
-            intent: intent ?? "primary",
+            intent: openIntent,
             navigate,
           });
           return;
@@ -593,7 +597,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     let missing =
       shell === null ? !shellOmitsChildren && isEnvironmentLive() : shell.deletedAt != null;
     // Shells leave archived threads out too, so any thread they lack is asked for.
-    if (shell === null && intent === undefined && isEnvironmentLive()) {
+    if (shell === null && !knownSideTarget && isEnvironmentLive()) {
       const titles = await readThreadTitles({
         environmentId: threadEnvironmentId,
         input: { threadIds: [threadId] },
@@ -618,11 +622,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       activeThreadRef !== null &&
       (isDirectParentThread(threadRef, activeThreadRef, activeThread) ||
         isDirectParentThread(threadRef, activeThreadRef, activeThreadShell));
-    if ((intent !== undefined || isSideTarget) && !isDirectParent) {
+    if ((knownSideTarget || isSideTarget) && !isDirectParent) {
       openSideThread({
         threadRef,
         panelRef: activeThreadRef,
-        intent: intent ?? "primary",
+        intent: openIntent,
         navigate: (ref) =>
           void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
       });

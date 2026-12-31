@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { sideThreadKindOf, type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   effectiveBotName,
@@ -19,21 +19,17 @@ import { use } from "react";
 
 import { SideThreadsOpenContext, useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import {
-  canOpenThreadInPanel,
-  isDirectParentThread,
-  matchesPanelSubagent,
-  openSideThread,
-  resolveThreadOpenRoute,
-} from "~/lib/sideChatPane";
+import { canOpenLinkedReadInPanel, isSubagentSidePanelTarget } from "~/lib/relatedThreadPanel";
+import { openLinkedThreadRead, openSideThread, resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { readThreadShell, useProject } from "~/state/entities";
 import {
-  readThreadProjectionThread,
-  readThreadShell,
-  readThreadSubagents,
-  useProject,
-} from "~/state/entities";
+  isUnconnectedCrossEnvTarget,
+  readLinkedEnvironmentLabel,
+  readLinkedThreadOpen,
+  readPeerLinkLabel,
+} from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -80,21 +76,6 @@ const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.title.trim();
 const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.projectId;
-
-function isSubagentChipTarget(
-  threadRef: ScopedThreadRef,
-  panelRef: ScopedThreadRef | null | undefined,
-  shell: EnvironmentThreadShell | null,
-): panelRef is ScopedThreadRef {
-  if (panelRef == null || !canOpenThreadInPanel(threadRef, panelRef)) return false;
-  const panelMeta = readThreadShell(panelRef) ?? readThreadProjectionThread(panelRef);
-  if (isDirectParentThread(threadRef, panelRef, panelMeta)) return false;
-  const targetMeta = shell?.source ?? shell ?? readThreadProjectionThread(threadRef);
-  const kind = sideThreadKindOf(targetMeta);
-  if (kind === "subagent" || kind === "provider-subagent") return true;
-  if (targetMeta !== null) return false;
-  return matchesPanelSubagent(threadRef, panelRef, readThreadSubagents(panelRef));
-}
 
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
@@ -146,7 +127,44 @@ export function ThreadContextChip(props: {
         }),
     });
   };
+  const openLinkedChip = (intent: SideThreadOpenIntent) => {
+    const panelRef = props.panelRef;
+    if (!panelRef) return;
+    const openViaLink = (label: string) => {
+      openLinkedThreadRead({
+        panelRef: canOpenLinkedReadInPanel(threadRef, panelRef) ? panelRef : null,
+        target: {
+          viaEnvironmentId: panelRef.environmentId,
+          ...threadRef,
+          label,
+          title,
+        },
+        intent,
+        navigate,
+      });
+    };
+    const cachedLabel = readPeerLinkLabel(panelRef.environmentId, environmentId);
+    if (cachedLabel !== null) {
+      openViaLink(cachedLabel);
+      return;
+    }
+    void readLinkedThreadOpen(panelRef.environmentId, environmentId).then((open) => {
+      if (open === "linked") {
+        openViaLink(
+          readLinkedEnvironmentLabel(panelRef.environmentId, environmentId) ?? environmentId,
+        );
+        return;
+      }
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(threadRef),
+      });
+    });
+  };
   const subagentTrigger = trigger(openSubagentChip);
+  const linkedTrigger = trigger(openLinkedChip, {
+    panel: () => canOpenLinkedReadInPanel(threadRef, props.panelRef),
+  });
   const linkRender =
     isBot && botIdentity?.botEnabled === true ? (
       <Link to="/bot" search={{ env: environmentId }} draggable={false} />
@@ -176,53 +194,72 @@ export function ThreadContextChip(props: {
             });
             return;
           }
-          if (
-            !canOpenSideThreads ||
-            event.button !== 0 ||
-            event.shiftKey ||
-            event.altKey ||
-            !isSubagentChipTarget(threadRef, props.panelRef, shell)
-          ) {
+          if (!canOpenSideThreads || event.button !== 0 || event.shiftKey || event.altKey) {
+            return;
+          }
+          if (isUnconnectedCrossEnvTarget(threadRef, props.panelRef)) {
+            event.preventDefault();
+            linkedTrigger.onClick?.(event);
+            return;
+          }
+          if (!isSubagentSidePanelTarget(threadRef, props.panelRef, shell)) {
             return;
           }
           event.preventDefault();
           subagentTrigger.onClick?.(event);
         }}
         onMouseDown={(event) => {
+          if (!canOpenSideThreads || event.button !== 1) return;
           if (
-            !canOpenSideThreads ||
-            event.button !== 1 ||
-            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
+            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
           ) {
+            linkedTrigger.onMouseDown?.(event);
+            return;
+          }
+          if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
             return;
           }
           subagentTrigger.onMouseDown?.(event);
         }}
         onAuxClick={(event) => {
+          if (!canOpenSideThreads || event.button !== 1) return;
           if (
-            !canOpenSideThreads ||
-            event.button !== 1 ||
-            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
+            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
           ) {
+            linkedTrigger.onAuxClick?.(event);
+            return;
+          }
+          if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
             return;
           }
           subagentTrigger.onAuxClick?.(event);
         }}
         onKeyDown={(event) => {
+          if (!canOpenSideThreads || event.key !== "Enter") return;
           if (
-            !canOpenSideThreads ||
-            event.key !== "Enter" ||
-            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
+            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
           ) {
+            linkedTrigger.onKeyDown?.(event);
+            return;
+          }
+          if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
             return;
           }
           subagentTrigger.onKeyDown?.(event);
         }}
         onContextMenu={(event) => {
+          if (!canOpenSideThreads) return;
           if (
-            !canOpenSideThreads ||
-            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+            isUnconnectedCrossEnvTarget(threadRef, props.panelRef) &&
+            readPeerLinkLabel(props.panelRef.environmentId, environmentId) !== null
           ) {
+            linkedTrigger.onContextMenu?.(event);
+            return;
+          }
+          if (!isSubagentSidePanelTarget(threadRef, props.panelRef, readThreadShell(threadRef))) {
             return;
           }
           subagentTrigger.onContextMenu?.(event);

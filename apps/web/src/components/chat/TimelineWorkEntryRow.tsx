@@ -60,22 +60,12 @@ import {
   XIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { sideThreadKindOf, type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
-import {
-  canOpenThreadInPanel,
-  isDirectParentThread,
-  matchesPanelSubagent,
-  openLinkedThreadRead,
-  openSideThread,
-} from "../../lib/sideChatPane";
+import { canOpenLinkedReadInPanel, isSubagentSidePanelTarget } from "../../lib/relatedThreadPanel";
+import { openLinkedThreadRead, openSideThread } from "../../lib/sideChatPane";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import {
-  readThreadProjectionThread,
-  readThreadShell,
-  readThreadSubagents,
-} from "../../state/entities";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
 import { useThreadTitle } from "../../state/threadTitles";
@@ -199,30 +189,6 @@ export function threadReadLabel(
   };
 }
 
-function isLinkedPanelReadTarget(
-  targetRef: ScopedThreadRef,
-  panelRef: ScopedThreadRef | null | undefined,
-): panelRef is ScopedThreadRef {
-  if (panelRef == null) return false;
-  const panelMeta = readThreadShell(panelRef) ?? readThreadProjectionThread(panelRef);
-  return !isDirectParentThread(targetRef, panelRef, panelMeta);
-}
-
-function isSubagentReadTarget(
-  targetRef: ScopedThreadRef,
-  panelRef: ScopedThreadRef | null | undefined,
-): panelRef is ScopedThreadRef {
-  if (panelRef == null || !canOpenThreadInPanel(targetRef, panelRef)) return false;
-  const panelMeta = readThreadShell(panelRef) ?? readThreadProjectionThread(panelRef);
-  if (isDirectParentThread(targetRef, panelRef, panelMeta)) return false;
-  const shell = readThreadShell(targetRef);
-  const targetMeta = shell?.source ?? shell ?? readThreadProjectionThread(targetRef);
-  const kind = sideThreadKindOf(targetMeta);
-  if (kind === "subagent" || kind === "provider-subagent") return true;
-  if (targetMeta !== null) return false;
-  return matchesPanelSubagent(targetRef, panelRef, readThreadSubagents(panelRef));
-}
-
 export function ThreadReadLabel({
   label,
   linked,
@@ -245,7 +211,7 @@ export function ThreadReadLabel({
   const linkedTrigger = trigger(
     (intent) => {
       openLinkedThreadRead({
-        panelRef,
+        panelRef: canOpenLinkedReadInPanel(targetRef, panelRef) ? panelRef : null,
         target: {
           viaEnvironmentId: label.sourceEnvironmentId,
           ...targetRef,
@@ -256,7 +222,7 @@ export function ThreadReadLabel({
         navigate,
       });
     },
-    { panel: panelRef !== null },
+    { panel: () => canOpenLinkedReadInPanel(targetRef, panelRef) },
   );
   const subagentTrigger = trigger((intent) => {
     if (!panelRef) return;
@@ -295,7 +261,7 @@ export function ThreadReadLabel({
         stopRowToggle(event);
         if (
           !canOpenSideThreads ||
-          !isLinkedPanelReadTarget(targetRef, panelRef) ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
           event.button !== 0 ||
           event.shiftKey ||
           event.altKey
@@ -308,7 +274,7 @@ export function ThreadReadLabel({
       onMouseDown={(event) => {
         if (
           !canOpenSideThreads ||
-          !isLinkedPanelReadTarget(targetRef, panelRef) ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
           event.button !== 1
         )
           return;
@@ -317,7 +283,7 @@ export function ThreadReadLabel({
       onAuxClick={(event) => {
         if (
           !canOpenSideThreads ||
-          !isLinkedPanelReadTarget(targetRef, panelRef) ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
           event.button !== 1
         )
           return;
@@ -328,14 +294,14 @@ export function ThreadReadLabel({
         stopRowToggle(event);
         if (
           !canOpenSideThreads ||
-          !isLinkedPanelReadTarget(targetRef, panelRef) ||
+          !canOpenLinkedReadInPanel(targetRef, panelRef) ||
           event.key !== "Enter"
         )
           return;
         linkedTrigger.onKeyDown?.(event);
       }}
       onContextMenu={(event) => {
-        if (!canOpenSideThreads || !isLinkedPanelReadTarget(targetRef, panelRef)) return;
+        if (!canOpenSideThreads || !canOpenLinkedReadInPanel(targetRef, panelRef)) return;
         linkedTrigger.onContextMenu?.(event);
       }}
     />
@@ -351,7 +317,7 @@ export function ThreadReadLabel({
           event.button !== 0 ||
           event.shiftKey ||
           event.altKey ||
-          !isSubagentReadTarget(targetRef, panelRef)
+          !isSubagentSidePanelTarget(targetRef, panelRef)
         ) {
           return;
         }
@@ -362,7 +328,7 @@ export function ThreadReadLabel({
         if (
           !canOpenSideThreads ||
           event.button !== 1 ||
-          !isSubagentReadTarget(targetRef, panelRef)
+          !isSubagentSidePanelTarget(targetRef, panelRef)
         ) {
           return;
         }
@@ -372,7 +338,7 @@ export function ThreadReadLabel({
         if (
           !canOpenSideThreads ||
           event.button !== 1 ||
-          !isSubagentReadTarget(targetRef, panelRef)
+          !isSubagentSidePanelTarget(targetRef, panelRef)
         ) {
           return;
         }
@@ -384,14 +350,14 @@ export function ThreadReadLabel({
         if (
           !canOpenSideThreads ||
           event.key !== "Enter" ||
-          !isSubagentReadTarget(targetRef, panelRef)
+          !isSubagentSidePanelTarget(targetRef, panelRef)
         ) {
           return;
         }
         subagentTrigger.onKeyDown?.(event);
       }}
       onContextMenu={(event) => {
-        if (!canOpenSideThreads || !isSubagentReadTarget(targetRef, panelRef)) return;
+        if (!canOpenSideThreads || !isSubagentSidePanelTarget(targetRef, panelRef)) return;
         subagentTrigger.onContextMenu?.(event);
       }}
     />
