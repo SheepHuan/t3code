@@ -103,12 +103,14 @@ import { decodeInboxState } from "../assistant/botPersistedSchemas.ts";
 import * as BotWatchdogService from "../assistant/BotWatchdogService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1147,6 +1149,8 @@ describe("readBotDiagnostics", () => {
             Layer.succeed(ThreadIssueService.ThreadIssueService, {} as never),
             Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
             Layer.succeed(TextGeneration.TextGeneration, {} as never),
+            Layer.succeed(CheckpointService.CheckpointServiceV2, {} as never),
+            Layer.succeed(VcsProcess.VcsProcess, {} as never),
           ),
         ),
         Layer.provide(DocumentText.layer),
@@ -1295,6 +1299,8 @@ describe("readBotDiagnostics", () => {
               Layer.succeed(ThreadIssueService.ThreadIssueService, {} as never),
               Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
               Layer.succeed(TextGeneration.TextGeneration, {} as never),
+              Layer.succeed(CheckpointService.CheckpointServiceV2, {} as never),
+              Layer.succeed(VcsProcess.VcsProcess, {} as never),
             ),
           ),
           Layer.provide(DocumentText.layer),

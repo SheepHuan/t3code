@@ -14898,6 +14898,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        if (
+          thread.verificationRun &&
+          thread.verificationRun.runId !== (yield* VerificationDispatchRun) &&
+          (yield* verificationActive(thread))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The active verification run owns this thread.",
+          });
+        }
         if (runs.length === 0) answerModel = command.modelSelection;
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
