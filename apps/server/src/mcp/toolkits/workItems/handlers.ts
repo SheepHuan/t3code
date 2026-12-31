@@ -135,6 +135,21 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
       return yield* service.list({ ...input, projectId }).pipe(Effect.mapError(unavailable));
     }),
   ),
+  work_item_verification_status: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { caller } = yield* readCaller();
+      const service = yield* WorkItems.WorkItemService;
+      const item = yield* service.get(input.id).pipe(Effect.mapError(unavailable));
+      if (caller && caller.projectId !== item.projectId)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "The task does not belong to this project.",
+        });
+      if (!item.verification) return null;
+      const { status, attemptCount, latestReasonCode, stale } = item.verification;
+      return { status, attemptCount, latestReasonCode, stale };
+    }),
+  ),
   work_item_get: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const context = yield* readCaller();

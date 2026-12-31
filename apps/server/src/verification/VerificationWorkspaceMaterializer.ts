@@ -62,7 +62,7 @@ const make = Effect.gen(function* () {
   const vcs = yield* VcsProcess.VcsProcess;
   const checkpoints = yield* CheckpointService.CheckpointServiceV2;
   const parent = path.join(config.stateDir, "verification", "checks");
-  const logs = path.join(config.logsDir, "verification");
+  const logs = path.join(config.baseDir, "verification-logs");
   const live = new Set<string>();
   const failure = (cause: unknown) =>
     isVerificationError(cause)

@@ -361,7 +361,7 @@ it.effect(
       expect(
         (yield* Effect.flip(store.transitionRun({ ...cas, expectedVersion: paused.version }))).code,
       ).toBe("conflict");
-      expect(yield* store.listActiveRunsForRecovery()).toEqual([]);
+      expect(yield* store.listActiveRunsForRecovery()).toEqual([paused]);
       expect((yield* Effect.flip(store.createRun(second))).code).toBe("conflict");
       const stopping = yield* store.transitionRun({
         ...cas,

@@ -174,6 +174,7 @@ export type VerificationSpec = typeof VerificationSpec.Type;
 
 export const VerificationCheckResult = Schema.Struct({
   checkId: CheckId,
+  skipped: Schema.optionalKey(Schema.Literal(true)),
   passed: Schema.Boolean,
   exitCode: Schema.NullOr(Schema.Int),
   timedOut: Schema.Boolean,

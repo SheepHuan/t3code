@@ -158,8 +158,8 @@ it.live(
         yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
       ).toEqual([]);
       const log = path.join(
-        (yield* ServerConfig.ServerConfig).logsDir,
-        "verification",
+        (yield* ServerConfig.ServerConfig).baseDir,
+        "verification-logs",
         "abandoned",
       );
       yield* fs.makeDirectory(log, { recursive: true });

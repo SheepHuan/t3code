@@ -58,7 +58,7 @@ export function decideVerificationAttempt(input: {
 export function formatReworkFeedback(
   attempt: Pick<VerificationAttempt, "reasonCode" | "checks" | "violatedPaths">,
 ) {
-  const failures = attempt.checks.filter((check) => !check.passed);
+  const failures = attempt.checks.filter((check) => !check.passed && !check.skipped);
   const lines = [
     `Verification failed: ${attempt.reasonCode ?? "unknown"}`,
     ...failures.map(

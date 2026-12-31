@@ -1,3 +1,12 @@
+import * as Option from "effect/Option";
+import * as Verification from "../verification/VerificationService.ts";
+import * as Approvals from "../verification/VerificationCommandApprovals.ts";
+import * as Materializer from "../verification/VerificationWorkspaceMaterializer.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProjectFile from "../project/T3ProjectFileLoader.ts";
+import * as SetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as RepositoryIdentity from "../project/RepositoryIdentityResolver.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -5316,4 +5325,314 @@ it.effect(
       );
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
+);
+it.live(
+  "reworks false greens in isolation, rechecks the original baseline and retires stale evidence",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = root + "/project";
+      const agent = root + "/executor";
+      const service = yield* WorkItems.WorkItemService;
+      const store = yield* VerificationStore.VerificationStore;
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const project = yield* projects
+        .get(projectId)
+        .pipe(Effect.orDie, Effect.map(Option.getOrThrow));
+      yield* fs.makeDirectory(cwd);
+      yield* verificationGit(cwd, ["init"]);
+      yield* fs.writeFileString(cwd + "/old.test.ts", "original");
+      yield* verificationGit(cwd, ["add", "."]);
+      yield* verificationGit(cwd, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "base",
+      ]);
+      yield* verificationGit(cwd, ["worktree", "add", "--detach", agent, "HEAD"]);
+      const { item } = yield* create(service);
+      let current = projection(ThreadId.make("placeholder"));
+      const messages: string[] = [];
+      const running = yield* Deferred.make<void>();
+      const runner = yield* ProcessRunner.make();
+      const setupTracker = yield* SetupTracker.WorktreeSetupTracker;
+      const dependencies = Layer.mergeAll(
+        Layer.succeed(ProjectStore.ProjectStoreV2, {
+          ...projects,
+          get: () => Effect.succeedSome({ ...project, workspaceRoot: cwd }),
+        }),
+        Layer.succeed(Approvals.VerificationCommandApprovals, {
+          isApproved: () => Effect.succeed(true),
+        }),
+        Layer.succeed(ThreadLaunch.ThreadLaunchService, {
+          ...(yield* ThreadLaunch.ThreadLaunchService),
+          launch: (input) =>
+            Effect.gen(function* () {
+              const threadId = input.threadId!;
+              yield* setupTracker.begin({
+                threadId,
+                branch: null,
+                baseRef: null,
+                stages: [],
+                fiber: null,
+              });
+              yield* setupTracker.finish(threadId, "done");
+              const base = projection(threadId);
+              current = {
+                ...base,
+                thread: {
+                  ...base.thread,
+                  worktreePath: agent,
+                  verificationRun: input.verificationRun!,
+                },
+                runs: [],
+              };
+              return { threadId, projection: current, resumed: false };
+            }),
+        }),
+        Layer.succeed(ThreadManagement.ThreadManagementService, {
+          ...(yield* ThreadManagement.ThreadManagementService),
+          getThreadProjection: () => Effect.succeed(current),
+          getThreadShell: () => Effect.succeed(threadShellFromProjection(current)),
+          getThreadEventSequence: () => Effect.succeed(0),
+          sendToThread: (input) =>
+            Effect.gen(function* () {
+              messages.push(input.text);
+              const id = RunId.make("owned-" + messages.length);
+              const checkpointId = CheckpointId.make("end-" + id);
+              const run = {
+                ...projection(input.threadId).runs[0]!,
+                id,
+                userMessageId: input.messageId,
+                status: "completed" as const,
+                checkpointId,
+              };
+              yield* fs.writeFileString(
+                agent + "/new.test.ts",
+                messages.length === 1 ? "empty" : "passed",
+              );
+              current = {
+                ...current,
+                runs: [...current.runs, run],
+                checkpoints: [
+                  {
+                    id: checkpointId,
+                    threadId: input.threadId,
+                    scopeId: CheckpointScopeId.make("root"),
+                    runId: id,
+                    nodeId: NodeId.make("root"),
+                    parentCheckpointId: null,
+                    ordinalWithinScope: 1,
+                    appRunOrdinal: 1,
+                    ref: CheckpointRef.make("refs/test"),
+                    status: "ready",
+                    files: [],
+                    capturedAt: DateTime.makeUnsafe(now),
+                  },
+                ],
+              };
+              return {
+                run,
+                message: {
+                  id: input.messageId,
+                  threadId: input.threadId,
+                  runId: id,
+                  nodeId: null,
+                  role: "user",
+                  text: input.text,
+                  attachments: [],
+                  streaming: false,
+                  createdBy: input.createdBy,
+                  creationSource: input.creationSource,
+                  createdAt: DateTime.makeUnsafe(now),
+                  updatedAt: DateTime.makeUnsafe(now),
+                },
+                delivery: "started",
+                turnItem: null,
+                dispatch: { sequence: 1, storedEvents: [] },
+              } satisfies ThreadManagement.ThreadManagementSendResult;
+            }).pipe(Effect.orDie),
+          waitForThread: (input) =>
+            Effect.succeed({
+              threadId: input.threadId,
+              run: current.runs.find((r) => r.id === input.runId) ?? null,
+              timedOut: false,
+            }),
+          interruptThread: () => Effect.succeed({ type: "no_active_run" }),
+          stopDelegatedTasks: () => Effect.void,
+        }),
+        RepositoryIdentity.layer,
+        ProjectFile.layer,
+        ManagedPolicy.layerTest(),
+        Layer.succeed(ProcessRunner.ProcessRunner, {
+          run: (input) =>
+            runner.run({
+              ...input,
+              onStdoutChunk: (chunk) => {
+                input.onStdoutChunk?.(chunk);
+                if (new TextDecoder().decode(chunk).includes("running"))
+                  Deferred.doneUnsafe(running, Effect.void);
+              },
+            }),
+        }),
+        Materializer.layer,
+      );
+      yield* Effect.gen(function* () {
+        const verification = yield* Verification.VerificationService;
+        const settled = Effect.fn("test.settled")(function* (runId: VerificationRunId) {
+          return (yield* verification.subscribeRun({ runId }).pipe(
+            Stream.filter(({ run }) =>
+              ["passed", "failed", "paused", "cancelled"].includes(run.status),
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          )).run;
+        });
+        const spec = {
+          ...verificationInput(item, "loop").spec,
+          repositories: [
+            {
+              repoKey: "app",
+              repoIdentity: { kind: "local" as const, canonicalId: cwd + "/.git" },
+            },
+          ],
+          checks: [
+            {
+              id: "test",
+              name: "Tests",
+              repoKey: "app",
+              timeoutSeconds: 10,
+              command: `touch artifact; case "$(cat new.test.ts)" in
+                  cancel) echo running; exec sleep 30 ;;
+                  blocked) exit 127 ;;
+                  drift) echo changed > "${agent}/new.test.ts"; echo OK ;;
+                  passed) echo OK ;;
+                  *) echo '0 tests'; head -c 2300000 /dev/zero; echo OK ;;
+                esac`,
+              outputGuards: { mustContain: ["OK"], mustNotContain: ["0 tests"] },
+            },
+          ],
+        };
+        const started = yield* verification.start({
+          commandId: command("loop"),
+          workItemId: item.id,
+          specRevision: 1,
+          spec,
+          participant,
+        });
+        const result = yield* settled(started.run.id);
+        assert.deepEqual([result.status, result.latestReasonCode], ["passed", null]);
+        assert.equal(messages.length, 2);
+        assert.include(messages[1]!, "output_guard_failed");
+        const { attempts } = yield* verification.listAttempts({ runId: result.id });
+        assert.equal(attempts[0]?.decision, "rework");
+        assert.equal(attempts[0]?.checks[0]?.exitCode, 0);
+        const log = yield* verification.getAttemptLog({
+          attemptId: attempts[0]!.id,
+          checkId: "test",
+          limit: 7,
+        });
+        assert.deepEqual(log, { text: "0 tests", nextOffset: 7 });
+        assert.isFalse(yield* fs.exists(agent + "/artifact"));
+        assert.equal((yield* service.get(item.id)).status, "in_review");
+        const again = yield* verification.reverify({
+          parentRunId: result.id,
+          commandId: command("again"),
+        });
+        const refreshed = yield* settled(again.run.id);
+        assert.equal(refreshed.status, "passed");
+        assert.equal(refreshed.baselineBundleSha, result.baselineBundleSha);
+        yield* fs.writeFileString(agent + "/new.test.ts", "blocked");
+        const retry = yield* verification.reverify({
+          parentRunId: refreshed.id,
+          commandId: command("blocked-test"),
+        });
+        const blocked = yield* settled(retry.run.id);
+        assert.equal(blocked.latestReasonCode, "environment_blocked");
+        assert.equal(blocked.consecutiveCodeFailures, 0);
+        yield* fs.writeFileString(agent + "/new.test.ts", "drift");
+        yield* verification.resume({
+          runId: blocked.id,
+          expectedVersion: blocked.version,
+          action: "resume",
+        });
+        const drift = yield* settled(blocked.id);
+        assert.equal(drift.latestReasonCode, "workspace_changed");
+        const cancelled = yield* verification.cancel({
+          runId: drift.id,
+          expectedVersion: drift.version,
+          action: "stop",
+        });
+        assert.equal(cancelled.run.status, "cancelled");
+        yield* fs.writeFileString(agent + "/new.test.ts", "cancel");
+        const active = yield* verification.reverify({
+          parentRunId: refreshed.id,
+          commandId: command("live-cancel"),
+        });
+        const runId = active.run.id;
+        yield* Deferred.await(running);
+        const live = yield* verification.getRun({ runId });
+        const stopped = yield* verification.cancel({
+          runId,
+          expectedVersion: live.run.version,
+          action: "stop",
+        });
+        assert.equal(stopped.run.status, "cancelled");
+        const [partial] = (yield* verification.listAttempts({ runId })).attempts;
+        assert.include(
+          (yield* verification.getAttemptLog({ attemptId: partial!.id, checkId: "test" })).text,
+          "running",
+        );
+        const sql = yield* SqlClient.SqlClient;
+        assert.isEmpty(
+          yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+        );
+        yield* fs.writeFileString(agent + "/new.test.ts", "empty");
+        const failed = yield* verification.reverify({
+          parentRunId: refreshed.id,
+          commandId: command("failed"),
+        });
+        assert.equal((yield* settled(failed.run.id)).status, "failed");
+        assert.equal((yield* service.get(item.id)).status, "in_review");
+        assert.equal((yield* store.getRun(refreshed.id))?.staleReason, "workspace_changed");
+        assert.equal(messages.length, 2);
+        yield* service.mutate({
+          ...createInput("edit-verified"),
+          type: "update",
+          id: item.id,
+          expectedVersion: (yield* service.get(item.id)).version,
+          description: "changed",
+        });
+        assert.equal(
+          (yield* Effect.flip(
+            verification.reverify({ parentRunId: refreshed.id, commandId: command("stale") }),
+          )).code,
+          "conflict",
+        );
+        const recoveryItem = (yield* create(service, "recovery")).item;
+        const queued = yield* service.beginVerification(verificationInput(recoveryItem, "crashed"));
+        yield* store.transitionRun({
+          runId: queued.id,
+          expectedStatus: "queued",
+          expectedVersion: queued.version,
+          patch: { status: "checking" },
+        });
+        const stopping = yield* service.beginVerification(
+          verificationInput((yield* create(service, "stop")).item, "stop"),
+        );
+        yield* service.requestVerificationStop({
+          runId: stopping.id,
+          expectedVersion: stopping.version,
+        });
+        yield* verification.recover;
+        const paused = yield* settled(queued.id);
+        assert.equal(paused.latestReasonCode, "crash_during_check");
+        assert.equal(paused.consecutiveCodeFailures, 0);
+        assert.equal((yield* settled(stopping.id)).status, "cancelled");
+      }).pipe(Effect.provide(Verification.layer.pipe(Layer.provide(dependencies))));
+    }).pipe(Effect.provide(Layer.merge(SetupTracker.layer, setup().layer)), Effect.scoped),
 );

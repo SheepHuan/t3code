@@ -1,3 +1,7 @@
+import * as VerificationService from "../verification/VerificationService.ts";
+import * as VerificationWorkspaceMaterializer from "../verification/VerificationWorkspaceMaterializer.ts";
+import * as VerificationCommandApprovals from "../verification/VerificationCommandApprovals.ts";
+import * as VerificationStore from "../verification/VerificationStore.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as WorkspaceRecovery from "../workspace/WorkspaceRecovery.ts";
@@ -556,6 +560,22 @@ export const layerProduction = Layer.mergeAll(
   layerThreadImportProvided,
   layerScheduledTaskProvided,
   layerWorkItemsProvided,
+  VerificationService.layer.pipe(
+    Layer.provide(VerificationWorkspaceMaterializer.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        VerificationCommandApprovals.layer,
+        VerificationStore.layer,
+        layerWorkItemsProvided,
+        layerCheckpointServiceProvided,
+        layerThreadLaunchProvided,
+        layerThreadManagementProvided,
+        layerWorkspaceResolver,
+        ProjectStore.layer,
+        ProcessRunner.layer,
+      ),
+    ),
+  ),
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

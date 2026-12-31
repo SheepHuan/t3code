@@ -235,7 +235,7 @@ const make = Effect.gen(function* () {
           executor_thread_id AS threadId, spec_revision AS specRevision, status, attempt_count AS attemptCount,
           latest_reason_code AS latestReasonCode, verified_attempt_id AS verifiedAttemptId,
           verified_bundle_sha AS verifiedBundleSha, stale_reason AS staleReason, updated_at AS updatedAt,
-          json_extract(frozen_spec_json, '$.budget.maxAttempts') AS maxAttempts,
+          CASE WHEN mode = 'verify_only' THEN 1 ELSE json_extract(frozen_spec_json, '$.budget.maxAttempts') END AS maxAttempts,
           json_array_length(frozen_spec_json, '$.repositories') AS repoCount, stale_reason IS NOT NULL AS stale
         FROM verification_runs WHERE rowid IN (
           SELECT (SELECT rowid FROM verification_runs WHERE work_item_id = requested.value
@@ -253,7 +253,7 @@ const make = Effect.gen(function* () {
     listActiveRunsForRecovery: Effect.fn("VerificationStore.listActiveRunsForRecovery")(
       function* () {
         const rows =
-          yield* sql`SELECT * FROM verification_runs WHERE status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','stopping')`;
+          yield* sql`SELECT * FROM verification_runs WHERE status IN ('queued','preparing','agent_running','checkpoint_wait','checking','finalizing','paused','stopping')`;
         return yield* Effect.forEach(rows, (row) => decodeRun(row));
       },
       Effect.mapError(failed),
