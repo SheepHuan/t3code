@@ -119,7 +119,7 @@ const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   maintenance: msg("Storage & maintenance"),
 };
 
-const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
+const BASE_PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   threads: [
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
@@ -462,6 +462,22 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.every((target) => writableEnvironments.has(target.environment.environmentId));
   const savingSelection = pendingTargets !== null && scopeKey(pendingTargets) === targetsKey;
   const displayTargets = pendingWrites > 0 && savingSelection ? pendingTargets : targets;
+  const PAGE_PROJECT_KEYS =
+    props.page === "worktrees" && projectSelected
+      ? {
+          ...BASE_PAGE_PROJECT_KEYS,
+          worktrees: BASE_PAGE_PROJECT_KEYS.worktrees.filter(
+            (key) =>
+              !managedSettingReason(targets, [key], m) &&
+              (key !== "worktreeCleanup" ||
+                targets.every(
+                  ({ environment }) =>
+                    environment.serverConfig.environment.capabilities.projectWorktreeCleanup ===
+                    true,
+                )),
+          ),
+        }
+      : BASE_PAGE_PROJECT_KEYS;
   const hasConnectedSelection = targets.length > 0;
   const reference = displayTargets[0] ?? null;
   const uniform = <K extends keyof ServerSettings>(key: K) =>
@@ -473,18 +489,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       ({ environment }) =>
         environment.serverConfig.environment.capabilities.worktreesDirectory === true,
     );
-  const resetKeys =
-    props.page === "worktrees" && projectSelected
-      ? PAGE_PROJECT_KEYS.worktrees.filter(
-          (key) =>
-            !managedSettingReason(targets, [key], m) &&
-            (key !== "worktreeCleanup" ||
-              targets.every(
-                ({ environment }) =>
-                  environment.serverConfig.environment.capabilities.projectWorktreeCleanup === true,
-              )),
-        )
-      : PAGE_PROJECT_KEYS[props.page];
   // `uniform` folds a real null into "mixed"; nullable keys need the distinction.
   const isMixed = (key: keyof ServerSettings) =>
     reference === null ||
@@ -555,15 +559,15 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       });
   };
   const clearProjectOverrides = () => {
+    if (props.page === "worktrees" && !canWriteSettings) return;
     if (
       writeInFlight.current ||
-      !canWriteSettings ||
       !targets.every((target) =>
         readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
       )
     )
       return;
-    const writes = planMobileScopedSettingsClear(targets, resetKeys);
+    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[props.page]);
     if (writes.length === 0) return;
     discardNaming.current?.();
     setClearingOverrides(true);
@@ -718,7 +722,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
               <SettingsProjectOverridesSection
                 projectLabel={selectedProject?.label ?? t("Unavailable project")}
                 hasOverrides={targets.some((target) =>
-                  resetKeys.some((key) => target.sources[key] === "project"),
+                  PAGE_PROJECT_KEYS[props.page].some((key) => target.sources[key] === "project"),
                 )}
                 pending={pendingWrites > 0}
                 disabled={!canWriteSettings}
