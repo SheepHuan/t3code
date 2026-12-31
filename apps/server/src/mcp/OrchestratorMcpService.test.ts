@@ -5650,6 +5650,148 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("marks research and review shared delegations as sharedReadOnly", () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("codex");
+      const cases = [
+        {
+          name: "research-shared",
+          input: { role: "research" as const, isolation: "shared" as const },
+          expected: true,
+        },
+        {
+          name: "research-default-isolation",
+          input: { role: "research" as const },
+          expected: true,
+        },
+        {
+          name: "review-shared",
+          input: { role: "review" as const, isolation: "shared" as const },
+          expected: true,
+        },
+        { name: "review-default-isolation", input: { role: "review" as const }, expected: true },
+        {
+          name: "implementation-shared",
+          input: { role: "implementation" as const, isolation: "shared" as const },
+          expected: false,
+        },
+        {
+          name: "general-shared",
+          input: { role: "general" as const, isolation: "shared" as const },
+          expected: false,
+        },
+        { name: "no-role-shared", input: { isolation: "shared" as const }, expected: false },
+        {
+          name: "research-worktree",
+          input: { role: "research" as const, isolation: "worktree" as const },
+          expected: false,
+        },
+      ] as const;
+      for (const testCase of cases) {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          driver,
+          providerInstanceId: codexInstanceId,
+          childThreadId,
+          prompt: "Check the diff.",
+          model: "gpt-5.4",
+          status: "running",
+        });
+        let delegated = false;
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, {
+            task: "Check the diff.",
+            ...testCase.input,
+            mode: "async",
+            clientRequestId: `delegate-shared-read-only-${testCase.name}`,
+          });
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 1, testCase.name);
+          const request = commands[0] as {
+            readonly type: string;
+            readonly sharedReadOnly?: boolean;
+          };
+          assert.equal(request.type, "delegated_task.request", testCase.name);
+          assert.equal(request.sharedReadOnly, testCase.expected ? true : undefined, testCase.name);
+          assert.equal("sharedReadOnly" in request, testCase.expected, testCase.name);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers: [
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver,
+                  model: "gpt-5.4",
+                }),
+              ],
+              adapterInstanceIds: [codexInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(delegated ? [task as never] : [])
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          delegated = true;
+                        }),
+                      ),
+                      Effect.as({
+                        sequence: 1,
+                        storedEvents: [subagentUpdatedEvent(1, task)],
+                      }),
+                    ),
+                }),
+              wrapThreadLaunch: (real) =>
+                ThreadLaunchService.ThreadLaunchService.of({
+                  ...real,
+                  isNonGitProject: () => Effect.succeed(false),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: () =>
+                    Effect.succeedSome(
+                      makeProject({
+                        id: projectId,
+                        title: "parent",
+                        workspaceRoot: "/repo/parent",
+                      }),
+                    ),
+                }),
+              wrapGit: (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
+                  execute: () =>
+                    Effect.succeed({
+                      exitCode: 0 as never,
+                      stdout: "main\n",
+                      stderr: "",
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                    }),
+                }),
+            }),
+          ),
+        );
+      }
+    }),
+  );
+
   describe("scheduled tasks at modes above the caller's", () => {
     const projectId = ProjectId.make("project:scheduled");
     const boundThreadId = ThreadId.make("thread:scheduled-bound");

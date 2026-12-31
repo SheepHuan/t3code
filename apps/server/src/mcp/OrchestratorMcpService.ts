@@ -5642,6 +5642,9 @@ const make = Effect.gen(function* () {
               packedAutoHandoff = { memoryIds: packed.memoryIds, handoffId };
             }
           }
+          const sharedReadOnly =
+            (input.role === "research" || input.role === "review") &&
+            input.isolation !== "worktree";
           // The command commits the child's preparing run, which only this call prepares, so a
           // caller that goes away must not stop it between dispatch and prepareRun.
           return yield* Effect.uninterruptible(
@@ -5664,6 +5667,7 @@ const make = Effect.gen(function* () {
                   runtimeMode,
                   interactionMode,
                   ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                  ...(sharedReadOnly ? { sharedReadOnly: true } : {}),
                   ...(fallbackAttribution === undefined ? {} : { fallbackAttribution }),
                   completionWake: input.mode === "wait" ? "settled_only" : "always",
                 })

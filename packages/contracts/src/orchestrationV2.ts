@@ -294,6 +294,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   sideChatContextThreadId: Schema.optional(ThreadId),
   // Retained for historical shared-workspace delegated threads so they stay read-only after upgrade.
   readOnlyWorkspace: Schema.optional(Schema.Boolean),
+  // Shared-read delegation (research/review): shares repository read access with other readers while staying exclusive with writers.
+  sharedReadOnly: Schema.optional(Schema.Boolean),
   isolatedWorkspace: Schema.optional(Schema.Boolean),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
@@ -4314,6 +4316,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    sharedReadOnly: Schema.optional(Schema.Boolean),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
