@@ -191,7 +191,7 @@ export const make = Effect.gen(function* () {
       refs: [`refs/t3/verification/${run.id}/${hash}/attempt-${sequence}`],
     });
   });
-  const prepare = Effect.fn("VerificationExecutor.prepare")(
+  const prepareWorkspace = Effect.fn("VerificationExecutor.prepareWorkspace")(
     function* (run: StoredRun, item: WorkItem) {
       const { threadId, launchCommandId, participant } = run;
       if (!threadId || !launchCommandId || !participant)
@@ -242,14 +242,24 @@ export const make = Effect.gen(function* () {
       const hostBindings = [
         { ...run.frozenSpec.repositories[0]!, cwd: identity.checkoutRoot, identity },
       ];
-      yield* clearUnrecordedRef(run, identity.checkoutRoot, 0);
+      return { hostBindings };
+    },
+    withGit,
+    Effect.mapError(blocked),
+  );
+
+  const captureBaseline = Effect.fn("VerificationExecutor.captureBaseline")(
+    function* (run: StoredRun) {
+      const hostBindings = run.hostBindings;
+      const binding = hostBindings?.[0];
+      if (!hostBindings || !binding) return yield* failure("environment_blocked");
+      yield* clearUnrecordedRef(run, binding.identity.commonDir, 0);
       const baselineManifest = yield* checkpoints.captureVerificationManifest({
         repositories: hostBindings,
         runId: run.id,
         sequence: 0,
       });
       return {
-        hostBindings,
         baselineManifest,
         baselineBundleSha: baselineManifest.baselineBundleSha,
       };
@@ -546,6 +556,18 @@ export const make = Effect.gen(function* () {
     Effect.mapError((cause) => failure("checkpoint_unavailable", cause)),
   );
 
+  const assertThreadIdle = Effect.fn("VerificationExecutor.assertThreadIdle")(function* (
+    threadId: NonNullable<StoredRun["threadId"]>,
+  ) {
+    const projection = yield* threads.getThreadProjection(threadId).pipe(Effect.mapError(blocked));
+    if (hasActiveProjectionWork(projection)) {
+      return yield* new VerificationError({
+        code: "conflict",
+        message: "Execution session is currently active. Wait for it to finish before reverifying.",
+      });
+    }
+  });
+
   const capture = Effect.fn("VerificationExecutor.capture")(function* (
     run: StoredRun,
     attempt: VerificationAttempt,
@@ -555,6 +577,12 @@ export const make = Effect.gen(function* () {
     if (run.mode === "agent_loop") {
       if (!threadId || !executorRunId) return yield* failure("checkpoint_unavailable");
       yield* waitCheckpoint(threadId, executorRunId);
+    } else {
+      if (!threadId) return yield* failure("executor_interfered");
+      const projection = yield* threads
+        .getThreadProjection(threadId)
+        .pipe(Effect.mapError(() => failure("executor_interfered")));
+      if (hasActiveProjectionWork(projection)) return yield* failure("executor_interfered");
     }
     const commonDir = hostBindings[0].identity.commonDir;
     if (!attempt.manifest) yield* clearUnrecordedRef(run, commonDir, attempt.sequence);
@@ -606,7 +634,9 @@ export const make = Effect.gen(function* () {
   return {
     inspectProject,
     admit,
-    prepare,
+    prepareWorkspace,
+    captureBaseline,
+    assertThreadIdle,
     dispatch,
     wait,
     interrupt,

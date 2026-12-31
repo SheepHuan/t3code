@@ -21014,6 +21014,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.delete" ||
       command.type === "thread.archive" ||
       command.type === "thread.settle" ||
+      command.type === "thread.auto-settle" ||
       command.type === "thread.handoff.update" ||
       command.type === "thread.project.adopt-folder" ||
       command.type === "thread.merge_back" ||
@@ -21022,9 +21023,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.interaction-mode.set" ||
       command.type === "thread.runtime-mode.set" ||
       command.type === "thread.model-selection.set" ||
+      command.type === "thread.tool-overrides.set" ||
       command.type === "provider.switch" ||
+      command.type === "provider-session.detach" ||
       (command.type === "thread.metadata.update" &&
-        (command.worktreePath !== undefined || command.branch !== undefined))
+        (command.worktreePath !== undefined ||
+          command.branch !== undefined ||
+          command.continuation !== undefined))
     ) {
       const targetThreadId = commandThreadId(command);
       const thread = yield* projectionStore

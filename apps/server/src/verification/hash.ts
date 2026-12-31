@@ -63,13 +63,22 @@ export function normalizeVerificationSpec(input: VerificationSpec): Verification
     targets.set(repoKey, { repoKey, repoIdentity, ...(readOnly ? { readOnly } : {}) });
   }
   const ids = new Set<string>();
-  const checks = spec.checks.map(({ cwd, ...check }) => {
+  const checks = spec.checks.map(({ cwd, outputGuards, ...check }) => {
     if (ids.has(check.id)) return invalid("Duplicate verification check ID.");
     ids.add(check.id);
     if (check.repoKey !== null && !targets.has(check.repoKey))
       return invalid("Unknown check repository.");
     const directory = normalizeCwd(cwd ?? "");
-    return directory ? { ...check, cwd: directory } : check;
+    const guards =
+      outputGuards &&
+      (outputGuards.mustContain.length > 0 || outputGuards.mustNotContain.length > 0)
+        ? outputGuards
+        : undefined;
+    return {
+      ...check,
+      ...(directory ? { cwd: directory } : {}),
+      ...(guards ? { outputGuards: guards } : {}),
+    };
   });
   const rules = new Map<string, VerificationSpec["protectedPaths"][number]>();
   for (const rule of spec.protectedPaths) {

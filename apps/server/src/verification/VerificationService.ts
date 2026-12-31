@@ -26,7 +26,6 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -203,7 +202,12 @@ const make = Effect.gen(function* () {
   ) {
     const priorRuns = yield* store.listTerminalRunsForWorkItem(current.workItemId);
     for (const prior of priorRuns) {
-      if (prior.id === current.id || preserveRunIds.has(prior.id)) continue;
+      if (
+        prior.id === current.id ||
+        preserveRunIds.has(prior.id) ||
+        prior.startedAt > current.startedAt
+      )
+        continue;
       yield* registerRunArtifactsCleanup(prior, { includeLogDir: true }).pipe(Effect.ignore);
     }
   });
@@ -391,11 +395,15 @@ const make = Effect.gen(function* () {
             { ...attempt, phase: "capturing" },
           );
         if (recovering && !run.baselineManifest) {
+          if (run.hostBindings) {
+            yield* registerRunArtifactsCleanup(run, {}).pipe(Effect.ignore);
+          }
           const nextThreadId = ThreadId.make(yield* random.uuidV4());
           const rotated = yield* transition(
             run,
             {
               threadId: nextThreadId,
+              hostBindings: null,
               launchCommandId: CommandId.make(`verification:${run.id}:launch:${run.version + 1}`),
             },
             { ...attempt, threadId: nextThreadId },
@@ -403,25 +411,45 @@ const make = Effect.gen(function* () {
           yield* executor.cleanupUnusedThread(run);
           return rotated;
         }
-        const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
-        const prepared = yield* Effect.result(
-          executor.prepare(run, item).pipe(Effect.timeout(remaining)),
+        if (!run.hostBindings) {
+          const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+          const prepared = yield* Effect.result(
+            executor.prepareWorkspace(run, item).pipe(Effect.timeout(remaining)),
+          );
+          if (prepared._tag === "Failure") {
+            const interrupted = yield* Effect.result(executor.interrupt(run));
+            if (interrupted._tag === "Failure") {
+              return yield* stopOnUnsettledInterrupt(run, "environment_blocked");
+            }
+            if (prepared.failure._tag === "TimeoutError") {
+              return yield* new VerificationError({
+                code: "execution",
+                reasonCode: "environment_blocked",
+                message: "Project setup timed out.",
+              });
+            }
+            return yield* prepared.failure;
+          }
+          return yield* transition(run, { hostBindings: prepared.success.hostBindings });
+        }
+        const baseline = yield* Effect.result(
+          executor.captureBaseline(run).pipe(Effect.timeout(remaining)),
         );
-        if (prepared._tag === "Failure") {
+        if (baseline._tag === "Failure") {
           const interrupted = yield* Effect.result(executor.interrupt(run));
           if (interrupted._tag === "Failure") {
             return yield* stopOnUnsettledInterrupt(run, "environment_blocked");
           }
-          if (prepared.failure._tag === "TimeoutError") {
+          if (baseline.failure._tag === "TimeoutError") {
             return yield* new VerificationError({
               code: "execution",
               reasonCode: "environment_blocked",
-              message: "Project setup timed out.",
+              message: "Baseline capture timed out.",
             });
           }
-          return yield* prepared.failure;
+          return yield* baseline.failure;
         }
-        return yield* transition(run, { ...prepared.success, status: "agent_running" });
+        return yield* transition(run, { ...baseline.success, status: "agent_running" });
       }
       case "agent_running": {
         if (!run.executorRunId) {
@@ -534,16 +562,17 @@ const make = Effect.gen(function* () {
       Effect.asVoid,
     );
     const settleStop = Effect.gen(function* () {
-      const latest = yield* read(id);
-      if (latest.status !== "stopping") return;
-      yield* finishStop(latest);
-    }).pipe(
-      Effect.retry({
-        schedule: Schedule.spaced("2 seconds"),
-        times: 30,
-        while: (error) => error.code !== "not_found",
-      }),
-    );
+      let delayMs = 2_000;
+      while (true) {
+        const latest = yield* store.getRun(id);
+        if (!latest || latest.status !== "stopping") return;
+        const settled = yield* Effect.result(finishStop(latest));
+        if (settled._tag === "Success") return;
+        if (settled.failure.code === "not_found") return;
+        yield* Effect.sleep(`${delayMs} millis`);
+        delayMs = Math.min(30_000, delayMs * 2);
+      }
+    });
     const worker = Effect.gen(function* () {
       yield* Effect.raceFirst(stop, drive(id, recovering)).pipe(
         Effect.catchTags({
@@ -606,21 +635,32 @@ const make = Effect.gen(function* () {
                 }),
           })
           .pipe(Effect.mapError(itemError));
-        yield* schedule(run, run.id !== id);
+        const isReplay = run.id !== id;
+        yield* schedule(run, isReplay);
+        if (isReplay) return { run };
         const preserve = new Set<VerificationRunId>();
-        if (parent) preserve.add(parent.id);
-        if (item.submission?.verificationEvidence?.runId) {
-          preserve.add(item.submission.verificationEvidence.runId);
-        }
+        const addPreservedChain = Effect.fn("VerificationService.addPreservedChain")(function* (
+          seedId: VerificationRunId | null | undefined,
+        ) {
+          let cursor = seedId ?? null;
+          for (let depth = 0; cursor && depth < 64; depth++) {
+            if (preserve.has(cursor)) break;
+            preserve.add(cursor);
+            const loaded = yield* store.getRun(cursor);
+            for (const snap of loaded?.baselineManifest?.repoSnapshots ?? []) {
+              const match = /^refs\/t3\/verification\/([^/]+)\//.exec(snap.checkpointRef);
+              if (match?.[1]) preserve.add(VerificationRunId.make(match[1]));
+            }
+            cursor = loaded?.parentRunId ?? null;
+          }
+        });
         for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
           const match = /^refs\/t3\/verification\/([^/]+)\//.exec(snap.checkpointRef);
           if (match?.[1]) preserve.add(VerificationRunId.make(match[1]));
         }
-        let ancestorId = run.parentRunId;
-        for (let depth = 0; ancestorId && depth < 64; depth++) {
-          preserve.add(ancestorId);
-          ancestorId = (yield* store.getRun(ancestorId))?.parentRunId ?? null;
-        }
+        yield* addPreservedChain(parent?.id);
+        yield* addPreservedChain(run.parentRunId);
+        yield* addPreservedChain(item.submission?.verificationEvidence?.runId);
         yield* cleanupSupersededRuns(run, preserve);
         return { run };
       }),
@@ -643,7 +683,9 @@ const make = Effect.gen(function* () {
   const getRun = Effect.fn("VerificationService.getRun")(function* ({
     runId,
   }: VerificationGetRunInput) {
-    return { run: yield* read(runId) };
+    const run = yield* read(runId);
+    if (run.status === "stopping") yield* schedule(run);
+    return { run };
   });
   return VerificationService.of({
     start: Effect.fn("VerificationService.start")((input) => begin(input)),
@@ -656,6 +698,7 @@ const make = Effect.gen(function* () {
         !parent.threadId
       )
         return yield* conflict;
+      yield* executor.assertThreadIdle(parent.threadId);
       return yield* begin(
         {
           commandId,
@@ -703,12 +746,24 @@ const make = Effect.gen(function* () {
             yield* restore(executor.admit(run.projectId, run.frozenSpec));
             yield* restore(executor.interrupt(run));
             const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
-            const nextStatus = !run.baselineManifest
-              ? "preparing"
-              : run.mode === "verify_only" || previous?.manifest
-                ? "checkpoint_wait"
-                : "agent_running";
+            const reworkProtectedPath =
+              run.mode === "agent_loop" &&
+              run.baselineManifest !== null &&
+              previous?.reasonCode === "protected_path_changed" &&
+              previous.manifest !== null &&
+              previous.sequence < run.frozenSpec.budget.maxAttempts &&
+              (yield* restore(executor.verify(run, previous)));
+            const nextStatus = reworkProtectedPath
+              ? "agent_running"
+              : !run.baselineManifest
+                ? "preparing"
+                : run.mode === "verify_only" || previous?.manifest
+                  ? "checkpoint_wait"
+                  : "agent_running";
             const rotatedPreparing = nextStatus === "preparing" && run.mode === "agent_loop";
+            if (rotatedPreparing && run.hostBindings) {
+              yield* registerRunArtifactsCleanup(run, {}).pipe(Effect.ignore);
+            }
             const nextThreadId = rotatedPreparing
               ? ThreadId.make(yield* random.uuidV4())
               : undefined;
@@ -720,13 +775,18 @@ const make = Effect.gen(function* () {
               {
                 status: nextStatus,
                 pauseMessage: null,
+                ...(reworkProtectedPath
+                  ? { attemptCount: previous.sequence, executorRunId: null }
+                  : {}),
                 ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
+                ...(rotatedPreparing ? { hostBindings: null } : {}),
                 ...(nextThreadId ? { threadId: nextThreadId } : {}),
                 ...(nextLaunchCommandId ? { launchCommandId: nextLaunchCommandId } : {}),
               },
-              previous
+              !reworkProtectedPath && previous
                 ? {
                     ...previous,
+                    phase: nextStatus === "checkpoint_wait" ? "capturing" : "editing",
                     ...(nextThreadId ? { threadId: nextThreadId } : {}),
                     ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
                     startedAt: iso(yield* Clock.currentTimeMillis),

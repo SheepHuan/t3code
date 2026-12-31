@@ -7,6 +7,7 @@ import {
   type VerificationApprovedSpec,
   type VerificationRepoTarget,
   type VerificationRevokeSpecInput,
+  type VerificationSpec,
   type VerificationInspectProjectResult,
 } from "@t3tools/contracts";
 import {
@@ -309,7 +310,10 @@ function VerificationForm({
   const gt = useGT();
   const defaultName = gt`Tests`;
   const [draft, setDraft] = useState(() => verificationDefaults(defaultName));
-  const [approval, setApproval] = useState<VerificationRevokeSpecInput>();
+  const [approval, setApproval] = useState<{
+    readonly revoke: VerificationRevokeSpecInput;
+    readonly spec: VerificationSpec;
+  }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const models = useWorkItemModels(environmentId);
@@ -331,29 +335,32 @@ function VerificationForm({
     setError("");
     const result = await revoke({ environmentId, input: entry });
     if (result._tag === "Success") {
-      if (approval?.specHash === entry.specHash) setApproval(undefined);
+      if (approval?.revoke.specHash === entry.specHash) setApproval(undefined);
       onRevoked(entry.specHash);
     } else setError(String(squashAtomCommandFailure(result)));
     setBusy(false);
   };
   const authorize = async () => {
-    if (!spec) return;
     if (approval) {
-      await revokeEntry(approval);
+      await revokeEntry(approval.revoke);
       return;
     }
+    if (!spec) return;
     setBusy(true);
     setError("");
     const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
     if (result._tag === "Success") {
       const { projectId, repoIdentitiesHash, digestVersion, specHash, approvedAt } = result.value;
-      setApproval({ projectId, repoIdentitiesHash, digestVersion, specHash });
+      setApproval({
+        revoke: { projectId, repoIdentitiesHash, digestVersion, specHash },
+        spec,
+      });
       onApproved({ projectId, repoIdentitiesHash, digestVersion, specHash, spec, approvedAt });
     } else setError(String(squashAtomCommandFailure(result)));
     setBusy(false);
   };
   const launch = async () => {
-    if (!spec || !model || !approval) return;
+    if (!model || !approval) return;
     setBusy(true);
     setError("");
     const result = await start({
@@ -362,7 +369,7 @@ function VerificationForm({
         workItemId: item.id,
         commandId: CommandId.make(randomUUID()),
         specRevision: item.specRevision,
-        spec,
+        spec: approval.spec,
         participant: {
           assignment: "",
           interactionMode: "default",
@@ -378,7 +385,9 @@ function VerificationForm({
   return (
     <div className="space-y-3 text-xs">
       <ApprovedSpecsList
-        approvedSpecs={approvedSpecs.filter((entry) => entry.specHash !== approval?.specHash)}
+        approvedSpecs={approvedSpecs.filter(
+          (entry) => entry.specHash !== approval?.revoke.specHash,
+        )}
         busy={busy}
         canRevoke={canRevoke}
         onSelect={(entry) => {
@@ -388,14 +397,18 @@ function VerificationForm({
             entry.spec.repositories[0]?.repoKey === repository.repoKey &&
             entry.spec.repositories[0]?.repoIdentity.kind === repository.repoIdentity.kind &&
             entry.spec.repositories[0]?.repoIdentity.canonicalId ===
-              repository.repoIdentity.canonicalId;
+              repository.repoIdentity.canonicalId &&
+            !entry.spec.repositories[0]?.readOnly;
           setApproval(
             sameRepository
               ? {
-                  projectId: entry.projectId,
-                  repoIdentitiesHash: entry.repoIdentitiesHash,
-                  digestVersion: entry.digestVersion,
-                  specHash: entry.specHash,
+                  revoke: {
+                    projectId: entry.projectId,
+                    repoIdentitiesHash: entry.repoIdentitiesHash,
+                    digestVersion: entry.digestVersion,
+                    specHash: entry.specHash,
+                  },
+                  spec: entry.spec,
                 }
               : undefined,
           );

@@ -5722,7 +5722,9 @@ it.live(
       let nextTurnStatus: "completed" | "failed" | "interrupted" = "failed";
       let failSetupOnce = true;
       let stuckStop = false;
+      let touchProtectedOnce = false;
       const sentMessageIds: string[] = [];
+      const sentTexts: string[] = [];
       const launchedThreadIds: string[] = [];
       const runner = yield* ProcessRunner.make();
       const dependencies = Layer.mergeAll(
@@ -5771,11 +5773,21 @@ it.live(
           sendToThread: (input) =>
             Effect.gen(function* () {
               sentMessageIds.push(input.messageId);
+              sentTexts.push(input.text);
               const id = RunId.make("turn-" + sentMessageIds.length);
               const checkpointId = CheckpointId.make("cp-" + id);
               const status = nextTurnStatus;
               if (status === "completed") {
-                yield* fs.writeFileString(agent + "/app.txt", "updated\n");
+                if (touchProtectedOnce) {
+                  touchProtectedOnce = false;
+                  yield* fs.writeFileString(agent + "/protected.txt", "touched\n");
+                } else {
+                  yield* fs.remove(agent + "/protected.txt", { force: true });
+                  yield* fs.writeFileString(
+                    agent + "/app.txt",
+                    "updated-" + sentMessageIds.length + "\n",
+                  );
+                }
               }
               const run = {
                 ...projection(input.threadId).runs[0]!,
@@ -5931,6 +5943,24 @@ it.live(
 
         // While parent is passed, thread guard is inactive; once a verify_only child is active on the same thread, guard is active.
         assert.isFalse(yield* guard(current.thread));
+        // Reverify must reject while an ordinary follow-up run is still active on the reused thread.
+        const activeFollowUp = {
+          ...projection(current.thread.id).runs[0]!,
+          id: RunId.make("active-followup"),
+          status: "running" as const,
+        };
+        const savedRuns = current.runs;
+        current = { ...current, runs: [...savedRuns, activeFollowUp] };
+        assert.equal(
+          (yield* Effect.flip(
+            verification.reverify({
+              parentRunId: passed.id,
+              commandId: command("reverify-busy-thread"),
+            }),
+          )).code,
+          "conflict",
+        );
+        current = { ...current, runs: savedRuns };
         const childRun = yield* service.beginVerification({
           id: VerificationRunId.make("verify-only-guard-child"),
           requestKey: "verify-only-guard-child",
@@ -6180,14 +6210,52 @@ it.live(
         assert.equal(dlCancelled.status, "cancelled");
         assert.equal(dlCancelled.latestReasonCode, "spec_changed");
 
-        // Revoking removes the approval from inspectProject.
+        // Resuming an agent_loop paused on protected_path_changed with an unchanged worktree must
+        // advance into rework with Protected path feedback instead of looping in checkpoint_wait.
+        const protectedSpec = {
+          ...spec,
+          protectedPaths: [{ repoKey: ".", pattern: "protected.txt" }],
+        };
+        const protectedApproved = yield* Approvals.approvalIdentity({
+          projectId,
+          spec: protectedSpec,
+        });
+        yield* sql`
+          INSERT INTO verification_command_approvals (project_id, repo_identities_hash, digest_version, spec_hash, spec_json, approved_at)
+          VALUES (${protectedApproved.projectId}, ${protectedApproved.repoIdentitiesHash}, ${protectedApproved.digestVersion}, ${protectedApproved.specHash}, ${JSON.stringify(protectedApproved.frozenSpec)}, ${approvedAt})
+        `;
+        const protItem = (yield* create(service, "protected-resume")).item;
+        touchProtectedOnce = true;
+        nextTurnStatus = "completed";
+        const protStarted = yield* verification.start({
+          commandId: command("start-protected-resume"),
+          workItemId: protItem.id,
+          specRevision: 1,
+          spec: protectedSpec,
+          participant: verificationInput(protItem, "start-protected-resume").participant!,
+        });
+        const protPaused = yield* settled(protStarted.run.id);
+        assert.equal(protPaused.status, "paused");
+        assert.equal(protPaused.latestReasonCode, "protected_path_changed");
+        const resumedProtected = yield* verification.resume({
+          runId: protPaused.id,
+          expectedVersion: protPaused.version,
+          action: "resume",
+        });
+        assert.equal(resumedProtected.run.status, "agent_running");
+        assert.equal(resumedProtected.run.attemptCount, 1);
+        const protPassed = yield* settled(protPaused.id);
+        assert.equal(protPassed.status, "passed");
+        assert.include(sentTexts.at(-1)!, "Protected path:");
+
+        // Revoking removes the approvals from inspectProject.
         const revokedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
         yield* sql`
           UPDATE verification_command_approvals SET revoked_at = ${revokedAt}
           WHERE project_id = ${approved.projectId}
             AND repo_identities_hash = ${approved.repoIdentitiesHash}
             AND digest_version = ${approved.digestVersion}
-            AND spec_hash = ${approved.specHash}
+            AND spec_hash IN (${approved.specHash}, ${protectedApproved.specHash})
         `;
         const afterRevoke = yield* verification.inspectProject({ projectId });
         assert.isUndefined(afterRevoke.approvedSpecs);

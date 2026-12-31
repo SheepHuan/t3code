@@ -128,7 +128,7 @@ export const WorkItemToolkit = Toolkit.make(
   Tool.make("work_item_start", {
     ...shared,
     description:
-      "Start requested participants with current specRevision (own thread/checkout; concurrent). Retry with same commandId.",
+      "Start participants with current specRevision (own thread/checkout; concurrent). Retry with same commandId.",
     parameters: start.mapFields(({ type: _type, participants: _participants, ...fields }) => ({
       ...fields,
       participants: Schema.Array(
@@ -141,7 +141,7 @@ export const WorkItemToolkit = Toolkit.make(
     .annotate(Tool.OpenWorld, true),
   Tool.make("work_item_stop", {
     ...shared,
-    description: "Stop executionId or ordinary runs of this task (not verified runs).",
+    description: "Stop executionId or task executions (not verified).",
     parameters: stop.mapFields(Struct.omit(["type"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),

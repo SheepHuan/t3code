@@ -109,7 +109,16 @@ describe("verification approval and evidence", () => {
     const expected = hash({ checks: [check, second] });
     expect(
       hash({
-        checks: [{ ...check, name: "Renamed", cwd: "./", repoKey: " api " }, second],
+        checks: [
+          {
+            ...check,
+            name: "Renamed",
+            cwd: "./",
+            repoKey: " api ",
+            outputGuards: { mustContain: [], mustNotContain: [] },
+          },
+          second,
+        ],
         repositories: [web, api, { ...api, repoKey: " api " }],
         protectedPaths: [...spec.protectedPaths.toReversed(), spec.protectedPaths[0]!],
       }),
