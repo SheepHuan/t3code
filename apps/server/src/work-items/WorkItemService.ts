@@ -19,6 +19,7 @@ import {
   WorkItemError,
   WorkItemExecutionId,
   WorkItemId,
+  isBotLaneThreadId,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   IssueTrackerKind,
@@ -77,6 +78,10 @@ import {
 } from "./deliveryDecision.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  unwatchBotLaunchedThreadInSettings,
+  watchBotLaunchedThreadInSettings,
+} from "../assistant/botSupervisionLists.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 export class WorkItemService extends Context.Service<
@@ -759,6 +764,43 @@ const make = Effect.gen(function* () {
     };
   });
 
+  // Covered by the enclosing WorkItemService.drain span.
+  const watchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+    respectExcluded: boolean,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      currentSettings.botEnabled &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* watchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+        respectExcluded,
+      });
+    }
+  });
+
+  // Covered by the enclosing WorkItemService.drain span.
+  const unwatchBotLaunchedWorkItemThread = Effect.fnUntraced(function* (
+    callerThreadId: ThreadId,
+    threadId: ThreadId,
+  ) {
+    const currentSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      currentSettings !== null &&
+      (currentSettings.botThreadId === callerThreadId || isBotLaneThreadId(callerThreadId))
+    ) {
+      yield* unwatchBotLaunchedThreadInSettings({
+        settingsService: settings,
+        threadId,
+      });
+    }
+  });
+
   const runPending = Effect.fn("WorkItemService.drain", { attributes: routineSpan })(function* () {
     yield* effects.withPermits(1)(
       Effect.gen(function* () {
@@ -822,6 +864,13 @@ const make = Effect.gen(function* () {
                     row.caller_thread_id === null
                       ? null
                       : yield* threads.getThreadShell(ThreadId.make(row.caller_thread_id));
+                  if (caller !== null && execution.sideChatOf === undefined) {
+                    yield* watchBotLaunchedWorkItemThread(
+                      caller.id,
+                      execution.threadId,
+                      execution.status === "recovering",
+                    );
+                  }
                   const result = yield* Effect.result(
                     row.caller_thread_id !== null && caller === null
                       ? Effect.fail(
@@ -845,10 +894,12 @@ const make = Effect.gen(function* () {
                                 : {}),
                               createdBy: caller === null ? "user" : "agent",
                               creationSource: "server",
+                              ...(caller === null ? {} : { launchedFrom: { threadId: caller.id } }),
                               initialMessage: {
                                 messageId: MessageId.make(`work-item:${execution.id}`),
                                 text: execution.prompt,
                                 attachments: [],
+                                ...(caller === null ? {} : { senderThreadId: caller.id }),
                               },
                             })
                           : launchSideChat(
@@ -893,6 +944,9 @@ const make = Effect.gen(function* () {
                       return;
                     }
                     if (shell.success === null) {
+                      if (caller !== null && execution.sideChatOf === undefined) {
+                        yield* unwatchBotLaunchedWorkItemThread(caller.id, execution.threadId);
+                      }
                       yield* updateExecution(item.id, execution.id, {
                         status: "failed",
                         error:
