@@ -41,6 +41,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { routineSpan } from "@t3tools/shared/observability";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -83,6 +84,7 @@ import {
   watchBotLaunchedThreadInSettings,
 } from "../assistant/botSupervisionLists.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { deriveDeliveryAttention } from "../assistant/botDeliveryDerivation.ts";
 
 export class WorkItemService extends Context.Service<
   WorkItemService,
@@ -127,6 +129,15 @@ export class WorkItemService extends Context.Service<
       readonly includeDone?: boolean | undefined;
       readonly limit?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Full open Todo and delivery-blocker counts for diagnostics, without a silent row cap. */
+    readonly readBotDiagnosticsCounts: () => Effect.Effect<
+      {
+        readonly openTodoCount: number;
+        readonly openDeliveryBlockerCount: number;
+        readonly deliveryBlockerReasonCounts: Readonly<Record<string, number>>;
+      },
+      WorkItemError
+    >;
     /** Bind a zero-form Todo to a launched thread and move it into progress. */
     readonly attachTodoThread: (input: {
       readonly id: WorkItemId;
@@ -410,6 +421,65 @@ const make = Effect.gen(function* () {
       LIMIT ${input.limit ?? 100}`;
     return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
   }, Effect.mapError(persistenceError));
+
+  const readBotDiagnosticsCounts: WorkItemService["Service"]["readBotDiagnosticsCounts"] =
+    Effect.fn("WorkItemService.readBotDiagnosticsCounts")(function* () {
+      return yield* NodeSqliteClient.readOnly(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const countRows = yield* sql<{
+              readonly count: number;
+            }>`SELECT COUNT(*) AS count FROM work_items
+              WHERE json_extract(item_json, '$.archived') = 0
+                AND json_extract(item_json, '$.delivery') IS NULL
+                AND json_extract(item_json, '$.status') <> 'done'`;
+            const openTodoCount = Number(countRows[0]?.count ?? 0);
+            let openDeliveryBlockerCount = 0;
+            const deliveryBlockerReasonCounts: Record<string, number> = {};
+            const pageSize = 200;
+            // Keyset pagination on the immutable primary key keeps the scan stable even if rows
+            // are updated concurrently between pages.
+            let lastId: string | null = null;
+            while (true) {
+              const cursor = lastId;
+              const rows: ReadonlyArray<{ readonly id: string; readonly item_json: string }> =
+                cursor === null
+                  ? yield* sql<{
+                      readonly id: string;
+                      readonly item_json: string;
+                    }>`SELECT id, item_json FROM work_items
+                    WHERE json_extract(item_json, '$.archived') = 0
+                      AND json_extract(item_json, '$.delivery') IS NOT NULL
+                    ORDER BY id ASC
+                    LIMIT ${pageSize}`
+                  : yield* sql<{
+                      readonly id: string;
+                      readonly item_json: string;
+                    }>`SELECT id, item_json FROM work_items
+                    WHERE json_extract(item_json, '$.archived') = 0
+                      AND json_extract(item_json, '$.delivery') IS NOT NULL
+                      AND id > ${cursor}
+                    ORDER BY id ASC
+                    LIMIT ${pageSize}`;
+              if (rows.length === 0) break;
+              for (const row of rows) {
+                const item = yield* decodeItem(row.item_json);
+                const attention = deriveDeliveryAttention(item);
+                if (attention === null) continue;
+                openDeliveryBlockerCount += 1;
+                deliveryBlockerReasonCounts[attention.reason] =
+                  (deliveryBlockerReasonCounts[attention.reason] ?? 0) + 1;
+              }
+              const lastRow = rows.at(-1);
+              if (lastRow === undefined) break;
+              lastId = lastRow.id;
+              if (rows.length < pageSize) break;
+            }
+            return { openTodoCount, openDeliveryBlockerCount, deliveryBlockerReasonCounts };
+          }),
+        ),
+      );
+    }, Effect.mapError(persistenceError));
 
   const updateExecution = Effect.fn("WorkItemService.updateExecution")(function* (
     itemId: WorkItemId,
@@ -1975,6 +2045,7 @@ const make = Effect.gen(function* () {
     listActiveFull,
     listActiveDeliveries,
     listTodos,
+    readBotDiagnosticsCounts,
     attachTodoThread,
     archiveTodo,
   });

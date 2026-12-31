@@ -347,7 +347,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { makeNoiseHttpBridge } from "./auth/noiseHttp.ts";
+import { makeNoiseHttpBridge, serveLocalBotDiagnostics } from "./auth/noiseHttp.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import type * as Socket from "effect/socket/Socket";
 import { serveNoiseMedia } from "./auth/noiseMedia.ts";
@@ -6073,6 +6073,7 @@ export const layer = Layer.unwrap(
             Effect.provideService(NoiseGuestCall, true),
           ),
         (request, host, socket) => serveNoiseMedia(request, host, socket, router),
+        serveLocalBotDiagnostics(router),
       ),
     );
   }),
