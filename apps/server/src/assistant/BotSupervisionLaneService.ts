@@ -119,6 +119,7 @@ const MAX_PERSISTED_MILESTONE_TOKENS = 500;
 const MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS = 500;
 const MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS = 500;
 const MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS = 500;
+const MILESTONE_READY_STALE_AFTER_MS = 72 * 60 * 60 * 1_000;
 const INBOX_STATE_VERSION = 1;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
@@ -150,6 +151,16 @@ const PersistedMilestoneToken = Schema.Struct({
   token: Schema.String,
 });
 
+const PersistedDeferredLocalHold = Schema.Struct({
+  targetThreadId: ThreadId,
+  targetTitle: Schema.String,
+  summary: Schema.String,
+  detail: Schema.NullOr(Schema.String),
+  createdAtMs: Schema.Number,
+  updatedSeq: Schema.Number,
+});
+type PersistedDeferredLocalHold = typeof PersistedDeferredLocalHold.Type;
+
 const InboxState = Schema.Struct({
   version: Schema.Literal(INBOX_STATE_VERSION),
   entries: Schema.Array(PersistedInboxEntry),
@@ -157,6 +168,7 @@ const InboxState = Schema.Struct({
   botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
   suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
   deferredLocalThreadIds: Schema.optional(Schema.Array(ThreadId)),
+  deferredLocalHolds: Schema.optional(Schema.Array(PersistedDeferredLocalHold)),
 });
 type InboxState = typeof InboxState.Type;
 
@@ -423,6 +435,7 @@ export class BotSupervisionLaneService extends Context.Service<
     /** Clears any recorded local-only hold once new user input or thread lifecycle supersedes it. Returns whether a hold existed. */
     readonly clearLocalDeliveryDeferral: (targetThreadId: ThreadId) => Effect.Effect<boolean>;
     readonly notifyOverviewChanged: () => Effect.Effect<void>;
+    readonly pruneStaleInboxEntries: () => Effect.Effect<number>;
     readonly subscribeOverviewRefreshes: Stream.Stream<typeof NonNegativeInt.Type>;
   }
 >()("t3/assistant/BotSupervisionLaneService") {}
@@ -435,6 +448,63 @@ function isSettledTarget(
     (shell.settledOverride !== "active" && shell.settledAt !== null)
   );
 }
+
+const epochMillisOf = (value: unknown): number | null => {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  if (DateTime.isDateTime(value)) return DateTime.toEpochMillis(value);
+  return null;
+};
+
+const latestShellActivityMs = (
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "updatedAt"
+    | "latestRunCompletedAt"
+    | "latestRunStartedAt"
+    | "activityRunStartedAt"
+    | "latestUserMessageAt"
+  >,
+): number | null => {
+  let latest: number | null = null;
+  for (const candidate of [
+    epochMillisOf(shell.updatedAt),
+    epochMillisOf(shell.latestRunCompletedAt),
+    epochMillisOf(shell.latestRunStartedAt),
+    epochMillisOf(shell.activityRunStartedAt),
+    epochMillisOf(shell.latestUserMessageAt),
+  ]) {
+    if (candidate !== null && (latest === null || candidate > latest)) latest = candidate;
+  }
+  return latest;
+};
+
+const isMilestoneReadyStale = (
+  entry: { readonly kind: BotRouterInboxItemKind; readonly createdAtMs: number },
+  shell:
+    | Pick<
+        OrchestrationV2ThreadShell,
+        | "activeRunId"
+        | "activityRunStatus"
+        | "updatedAt"
+        | "latestRunCompletedAt"
+        | "latestRunStartedAt"
+        | "activityRunStartedAt"
+        | "latestUserMessageAt"
+      >
+    | undefined,
+  nowEpochMs: number,
+): boolean => {
+  if (entry.kind !== "milestone_ready") return false;
+  if (nowEpochMs - entry.createdAtMs < MILESTONE_READY_STALE_AFTER_MS) return false;
+  if (shell === undefined) return true;
+  if (shell.activeRunId !== null || (shell.activityRunStatus ?? null) !== null) return false;
+  const activityMs = latestShellActivityMs(shell) ?? entry.createdAtMs;
+  return nowEpochMs - activityMs >= MILESTONE_READY_STALE_AFTER_MS;
+};
 
 function sameLaneModelSelection(
   left: ModelSelection | null | undefined,
@@ -539,6 +609,7 @@ const make = Effect.gen(function* () {
   const botLaunchedThreadIds = new Set<ThreadId>();
   const suppressedCompletionWakeThreadIds = new Set<ThreadId>();
   const deferredLocalThreadIds = new Set<ThreadId>();
+  const deferredLocalHolds = new Map<ThreadId, PersistedDeferredLocalHold>();
   const notifiedLaunchRunIds = new Map<ThreadId, RunId>();
   const milestoneWakeInFlight = new Set<string>();
   const prHandoffInFlight = new Set<string>();
@@ -602,79 +673,151 @@ const make = Effect.gen(function* () {
     return path.join(botWorkspaceDir, "router-inbox-state.json");
   });
 
-  const loadInbox = Effect.fnUntraced(function* () {
-    if (inboxLoaded) return;
-    yield* inboxLoadMutex.withPermit(
-      Effect.gen(function* () {
-        if (inboxLoaded) return;
-        const filePath = yield* inboxStatePath();
-        const contents = yield* fileSystem
-          .readFileString(filePath)
-          .pipe(Effect.orElseSucceed(() => null));
-        const decoded =
-          contents === null
-            ? emptyInboxState()
-            : Option.getOrElse(decodeInboxState(contents), emptyInboxState);
-        const entries: Array<InboxEntry> = decoded.entries
-          .filter((entry) => entry.kind !== "approval" && entry.kind !== "user_input")
-          .map((entry) => ({
-            id: entry.id,
-            kind: entry.kind,
-            dedupeKey: entry.dedupeKey,
-            targetThreadId: entry.targetThreadId,
-            targetTitle: entry.targetTitle,
-            laneThreadId: entry.laneThreadId,
-            summary: entry.summary,
-            detail: entry.detail,
-            requestId: entry.requestId,
-            createdAtMs: entry.createdAtMs,
-            resolvedAtMs: entry.resolvedAtMs,
-            updatedSeq: entry.updatedSeq,
-            ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
-            ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
-            ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
-          }));
-        inbox.splice(0, inbox.length, ...entries);
-        for (const entry of entries) {
-          inboxMutationSeq = Math.max(inboxMutationSeq, entry.updatedSeq);
-        }
-        for (const milestoneToken of decoded.notifiedMilestoneTokens ?? []) {
-          rememberBoundedMapValue(
-            lastNotifiedMilestoneByKey,
-            milestoneToken.key,
-            milestoneToken.token,
-            MAX_PERSISTED_MILESTONE_TOKENS,
-          );
-        }
-        for (const threadId of decoded.botLaunchedThreadIds ?? []) {
-          rememberBoundedSetValue(
-            botLaunchedThreadIds,
-            threadId,
-            MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
-          );
-        }
-        for (const threadId of decoded.suppressedCompletionWakeThreadIds ?? []) {
-          rememberBoundedSetValue(
-            suppressedCompletionWakeThreadIds,
-            threadId,
-            MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
-          );
-        }
-        for (const threadId of decoded.deferredLocalThreadIds ?? []) {
-          rememberBoundedSetValue(
-            deferredLocalThreadIds,
-            threadId,
-            MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
-          );
-        }
-        inboxPersistedSeq = inboxMutationSeq;
-        inboxLoaded = true;
-      }),
-    );
-  });
+  const loadInbox: (options?: { readonly skipMigrationPersist?: boolean }) => Effect.Effect<void> =
+    Effect.fnUntraced(function* (options?: { readonly skipMigrationPersist?: boolean }) {
+      if (inboxLoaded) return;
+      let migrated = false;
+      yield* inboxLoadMutex.withPermit(
+        Effect.gen(function* () {
+          if (inboxLoaded) return;
+          const filePath = yield* inboxStatePath();
+          const contents = yield* fileSystem
+            .readFileString(filePath)
+            .pipe(Effect.orElseSucceed(() => null));
+          const decoded =
+            contents === null
+              ? emptyInboxState()
+              : Option.getOrElse(decodeInboxState(contents), emptyInboxState);
+          const entries: Array<InboxEntry> = decoded.entries
+            .filter((entry) => entry.kind !== "approval" && entry.kind !== "user_input")
+            .map((entry) => ({
+              id: entry.id,
+              kind: entry.kind,
+              dedupeKey: entry.dedupeKey,
+              targetThreadId: entry.targetThreadId,
+              targetTitle: entry.targetTitle,
+              laneThreadId: entry.laneThreadId,
+              summary: entry.summary,
+              detail: entry.detail,
+              requestId: entry.requestId,
+              createdAtMs: entry.createdAtMs,
+              resolvedAtMs: entry.resolvedAtMs,
+              updatedSeq: entry.updatedSeq,
+              ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
+              ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
+              ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
+            }));
+          inbox.splice(0, inbox.length, ...entries);
+          for (const entry of entries) {
+            inboxMutationSeq = Math.max(inboxMutationSeq, entry.updatedSeq);
+          }
+          for (const milestoneToken of decoded.notifiedMilestoneTokens ?? []) {
+            rememberBoundedMapValue(
+              lastNotifiedMilestoneByKey,
+              milestoneToken.key,
+              milestoneToken.token,
+              MAX_PERSISTED_MILESTONE_TOKENS,
+            );
+          }
+          for (const threadId of decoded.botLaunchedThreadIds ?? []) {
+            rememberBoundedSetValue(
+              botLaunchedThreadIds,
+              threadId,
+              MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS,
+            );
+          }
+          for (const threadId of decoded.suppressedCompletionWakeThreadIds ?? []) {
+            rememberBoundedSetValue(
+              suppressedCompletionWakeThreadIds,
+              threadId,
+              MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS,
+            );
+          }
+          for (const threadId of decoded.deferredLocalThreadIds ?? []) {
+            rememberBoundedSetValue(
+              deferredLocalThreadIds,
+              threadId,
+              MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+            );
+          }
+          for (const hold of decoded.deferredLocalHolds ?? []) {
+            inboxMutationSeq = Math.max(inboxMutationSeq, hold.updatedSeq);
+            rememberBoundedMapValue(
+              deferredLocalHolds,
+              hold.targetThreadId,
+              hold,
+              MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+            );
+            rememberBoundedSetValue(
+              deferredLocalThreadIds,
+              hold.targetThreadId,
+              MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+            );
+          }
+          // Legacy state mixed defer_local holds into active milestone_ready inbox entries. Split them
+          // into dedicated holds on load so deferred threads never pollute pending milestone cards.
+          const migratedAtMs = yield* nowMs();
+          for (const entry of entries) {
+            if (
+              entry.kind !== "milestone_ready" ||
+              entry.resolvedAtMs !== null ||
+              entry.targetThreadId === null ||
+              !deferredLocalThreadIds.has(entry.targetThreadId)
+            ) {
+              continue;
+            }
+            if (!deferredLocalHolds.has(entry.targetThreadId)) {
+              rememberBoundedMapValue(
+                deferredLocalHolds,
+                entry.targetThreadId,
+                {
+                  targetThreadId: entry.targetThreadId,
+                  targetTitle: entry.targetTitle,
+                  summary: entry.summary,
+                  detail: entry.detail,
+                  createdAtMs: entry.createdAtMs,
+                  updatedSeq: entry.updatedSeq,
+                },
+                MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+              );
+            }
+            entry.resolvedAtMs = migratedAtMs;
+            migrated = true;
+          }
+          // Older state may carry only bare deferred thread ids without hold metadata. Backfill a
+          // hold so every deferred thread has an accurate mutation sequence for concurrent pruning.
+          for (const threadId of deferredLocalThreadIds) {
+            if (deferredLocalHolds.has(threadId)) continue;
+            const legacyEntry = entries.find((entry) => entry.targetThreadId === threadId);
+            rememberBoundedMapValue(
+              deferredLocalHolds,
+              threadId,
+              {
+                targetThreadId: threadId,
+                targetTitle: legacyEntry?.targetTitle ?? "",
+                summary: legacyEntry?.summary ?? "",
+                detail: legacyEntry?.detail ?? null,
+                createdAtMs: legacyEntry?.createdAtMs ?? migratedAtMs,
+                updatedSeq: legacyEntry?.updatedSeq ?? inboxMutationSeq,
+              },
+              MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+            );
+          }
+          if (migrated) {
+            inboxMutationSeq += 1;
+            inboxPersistDirty = true;
+          }
+          inboxPersistedSeq = migrated ? Math.max(0, inboxMutationSeq - 1) : inboxMutationSeq;
+          inboxLoaded = true;
+        }),
+      );
+      if (migrated && options?.skipMigrationPersist !== true) {
+        yield* persistInboxNow();
+      }
+    });
 
-  const persistInboxNow = Effect.fnUntraced(function* () {
-    yield* loadInbox();
+  const persistInboxNow: () => Effect.Effect<boolean> = Effect.fnUntraced(function* () {
+    yield* loadInbox({ skipMigrationPersist: true });
     return yield* inboxPersistMutex.withPermit(
       Effect.gen(function* () {
         const filePath = yield* inboxStatePath();
@@ -715,6 +858,9 @@ const make = Effect.gen(function* () {
         const deferredLocalIds = [...deferredLocalThreadIds].slice(
           -MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
         );
+        const deferredLocalHoldEntries = [...deferredLocalHolds.values()].slice(
+          -MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+        );
         const written = yield* writeFileStringAtomically({
           filePath,
           contents: `${encodeInboxState({
@@ -726,6 +872,9 @@ const make = Effect.gen(function* () {
               ? {}
               : { suppressedCompletionWakeThreadIds: suppressedIds }),
             ...(deferredLocalIds.length === 0 ? {} : { deferredLocalThreadIds: deferredLocalIds }),
+            ...(deferredLocalHoldEntries.length === 0
+              ? {}
+              : { deferredLocalHolds: deferredLocalHoldEntries }),
           })}\n`,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -2327,12 +2476,14 @@ const make = Effect.gen(function* () {
 
   const readActiveWatchedLinksSafe = Effect.fnUntraced(function* (
     extraShells: ReadonlyArray<OrchestrationV2ThreadShell | null>,
+    options?: { readonly excludeThreadIds?: ReadonlySet<ThreadId> },
   ) {
     const links: Array<ThreadPullRequestLink> = [];
     const seenThreadIds = new Set<ThreadId>();
     const addShell = (shell: OrchestrationV2ThreadShell | null) => {
       if (
         shell === null ||
+        options?.excludeThreadIds?.has(shell.id) === true ||
         seenThreadIds.has(shell.id) ||
         shell.deletedAt !== null ||
         shell.archivedAt !== null ||
@@ -2356,7 +2507,13 @@ const make = Effect.gen(function* () {
         : null;
     if (watchedThreads !== null) {
       for (const thread of watchedThreads) {
-        if (seenThreadIds.has(thread.id) || isSettledTarget(thread)) continue;
+        if (
+          options?.excludeThreadIds?.has(thread.id) === true ||
+          seenThreadIds.has(thread.id) ||
+          isSettledTarget(thread)
+        ) {
+          continue;
+        }
         seenThreadIds.add(thread.id);
         links.push(...threadPullRequestsOf(thread));
       }
@@ -2383,6 +2540,17 @@ const make = Effect.gen(function* () {
       (link) =>
         link.source !== "stack-dismissed" &&
         link.watch !== undefined &&
+        threadPullRequestKeysEqual(link, candidate),
+    );
+
+  const isPullRequestAutoMergeWatchedOn = (
+    candidate: BotPullRequestHandoffPullRequest,
+    links: ReadonlyArray<ThreadPullRequestLink>,
+  ): boolean =>
+    links.some(
+      (link) =>
+        link.source !== "stack-dismissed" &&
+        link.watch?.autoMerge !== undefined &&
         threadPullRequestKeysEqual(link, candidate),
     );
 
@@ -2534,15 +2702,15 @@ const make = Effect.gen(function* () {
         return emptyResult;
       }
       const laneShell = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
+      const sourceShellLinks = [
+        ...threadPullRequestsOf(sourceShell),
+        ...(laneShell === null ? [] : threadPullRequestsOf(laneShell)),
+      ];
 
       const candidates: Array<BotPullRequestHandoffPullRequest> = [];
       if (input.pullRequests !== undefined) {
-        const sourceLinks = [
-          ...threadPullRequestsOf(sourceShell),
-          ...(laneShell === null ? [] : threadPullRequestsOf(laneShell)),
-        ];
         for (const pr of input.pullRequests) {
-          const matching = sourceLinks.filter((link) => threadPullRequestKeysEqual(link, pr));
+          const matching = sourceShellLinks.filter((link) => threadPullRequestKeysEqual(link, pr));
           const excluded = (link: ThreadPullRequestLink) =>
             link.source === "stack-dismissed" ||
             (link.snapshot !== null &&
@@ -2577,8 +2745,13 @@ const make = Effect.gen(function* () {
       }
       if (candidates.length === 0) return emptyResult;
 
-      const activeLinks = yield* readActiveWatchedLinksSafe([botShell, sourceShell, laneShell]);
-      const botLinks = threadPullRequestsOf(botShell);
+      const laneThreadId = botLaneThreadIdFor(targetThreadId);
+      const excludedThreadIds = new Set<ThreadId>([botThreadId, targetThreadId, laneThreadId]);
+      const botActiveLinks = threadPullRequestsOf(botShell);
+      const otherActiveLinks = yield* readActiveWatchedLinksSafe([], {
+        excludeThreadIds: excludedThreadIds,
+      });
+      const botLinks = botActiveLinks;
       const projectServiceForLists =
         Option.isSome(projectService) && typeof projectService.value.listShells === "function"
           ? projectService.value
@@ -2602,11 +2775,55 @@ const make = Effect.gen(function* () {
         }
         return fallback;
       };
+      const stopDuplicateSourceWatches = Effect.fnUntraced(function* (
+        candidate: BotPullRequestHandoffPullRequest,
+      ) {
+        for (const shell of [sourceShell, laneShell]) {
+          if (shell === null) continue;
+          // Re-read: the user can arm auto-merge on the source while the Bot watch is starting.
+          const freshShell = yield* readShellSafe(shell.id);
+          if (freshShell === null) continue;
+          const links = threadPullRequestsOf(freshShell);
+          if (!isPullRequestActivelyWatchedOn(candidate, links)) continue;
+          // Auto-merge armed on the source watch is a user decision; never clear it on handoff.
+          if (isPullRequestAutoMergeWatchedOn(candidate, links)) continue;
+          yield* pullRequestWatches.value
+            .setWatching({
+              threadId: freshShell.id,
+              projectId: freshShell.projectId,
+              target: {
+                url: candidate.url,
+                host: candidate.host,
+                repository: candidate.repository,
+                number: candidate.number,
+                ...(candidate.target === undefined ? {} : { target: candidate.target }),
+              },
+              watching: false,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Bot pull request duplicate source watch stop failed", {
+                      threadId: shell.id,
+                      prUrl: candidate.url,
+                      reason: input.reason,
+                      cause,
+                    }).pipe(Effect.asVoid),
+              ),
+            );
+        }
+      });
       const handedOffUrls: Array<string> = [];
       for (const candidate of candidates) {
         const prKey = threadPullRequestKeyOf(candidate);
         if (prHandoffInFlight.has(prKey)) continue;
-        if (isPullRequestActivelyWatchedOn(candidate, activeLinks)) continue;
+        if (isPullRequestAutoMergeWatchedOn(candidate, sourceShellLinks)) continue;
+        if (isPullRequestActivelyWatchedOn(candidate, otherActiveLinks)) continue;
+        if (isPullRequestActivelyWatchedOn(candidate, botActiveLinks)) {
+          yield* stopDuplicateSourceWatches(candidate);
+          continue;
+        }
         if (
           botLinks.some(
             (link) =>
@@ -2637,12 +2854,21 @@ const make = Effect.gen(function* () {
             return false;
           }
           const freshLane = yield* readShellSafe(botLaneThreadIdFor(targetThreadId));
-          const currentWatchedLinks = yield* readActiveWatchedLinksSafe([
-            freshBot,
-            freshSource,
-            freshLane,
-          ]);
-          return !isPullRequestActivelyWatchedOn(candidate, currentWatchedLinks);
+          if (
+            isPullRequestAutoMergeWatchedOn(candidate, [
+              ...threadPullRequestsOf(freshSource),
+              ...(freshLane === null ? [] : threadPullRequestsOf(freshLane)),
+            ])
+          ) {
+            return false;
+          }
+          const currentOtherWatchedLinks = yield* readActiveWatchedLinksSafe([], {
+            excludeThreadIds: excludedThreadIds,
+          });
+          return (
+            !isPullRequestActivelyWatchedOn(candidate, threadPullRequestsOf(freshBot)) &&
+            !isPullRequestActivelyWatchedOn(candidate, currentOtherWatchedLinks)
+          );
         });
         const registered = yield* pullRequestWatches.value
           .setWatching({
@@ -2677,6 +2903,9 @@ const make = Effect.gen(function* () {
               }),
             ),
           );
+        if (registered !== null && registered.watching === true) {
+          yield* stopDuplicateSourceWatches(candidate);
+        }
         if (
           registered !== null &&
           registered.watching === true &&
@@ -2825,7 +3054,9 @@ const make = Effect.gen(function* () {
       const normalized = targetThreadIdOf(targetThreadId);
       const removed = yield* Effect.sync(() => {
         lastEscalatedByKey.delete(`${String(normalized)}\0defer_local`);
-        if (!deferredLocalThreadIds.delete(normalized)) return false;
+        const deletedThreadId = deferredLocalThreadIds.delete(normalized);
+        const deletedHold = deferredLocalHolds.delete(normalized);
+        if (!deletedThreadId && !deletedHold) return false;
         inboxMutationSeq += 1;
         return true;
       });
@@ -2954,6 +3185,13 @@ const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         yield* loadInbox();
         rememberLaneEscalation(dedupeBase, token);
+        const createdAtMs = yield* nowMs();
+        const detail =
+          effectiveRunId !== null
+            ? String(effectiveRunId)
+            : input.detail
+              ? truncate(input.detail, 600)
+              : null;
         yield* Effect.sync(() => {
           rememberBoundedSetValue(
             deferredLocalThreadIds,
@@ -2961,28 +3199,29 @@ const make = Effect.gen(function* () {
             MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
           );
           inboxMutationSeq += 1;
+          rememberBoundedMapValue(
+            deferredLocalHolds,
+            targetThreadId,
+            {
+              targetThreadId,
+              targetTitle: targetShell.title,
+              summary: summaryText,
+              detail,
+              createdAtMs,
+              updatedSeq: inboxMutationSeq,
+            },
+            MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS,
+          );
         });
+        // A local-only hold supersedes pending lane attention and any pending milestone card.
         yield* resolveInboxItems({
           targetThreadId,
-          kinds: ["lane_attention"],
+          kinds: ["lane_attention", "milestone_ready"],
           excludeDedupeKeyPrefixes: prFaultCardDedupeKeyPrefixes(targetThreadId),
         });
-        yield* recordEscalationDurable({
-          kind: "milestone_ready",
-          targetThreadId,
-          targetTitle: targetShell.title,
-          summary: summaryText,
-          detail:
-            effectiveRunId !== null
-              ? String(effectiveRunId)
-              : input.detail
-                ? truncate(input.detail, 600)
-                : null,
-          dedupeKey: `${String(targetThreadId)}\0milestone_ready`,
-        }).pipe(Effect.ignore);
-        if (inboxPersistedSeq < inboxMutationSeq) {
-          yield* persistInboxNow();
-        }
+        yield* scheduleLaneSync(targetThreadId, botLaneThreadIdFor(targetThreadId));
+        yield* notifyOverviewChanged;
+        yield* persistInboxNow();
         return {
           escalated: true,
           reason: "escalated",
@@ -3004,7 +3243,9 @@ const make = Effect.gen(function* () {
         rememberLaneEscalation(dedupeBase, token);
         const clearedDeferral = yield* Effect.sync(() => {
           lastEscalatedByKey.delete(`${String(targetThreadId)}\0defer_local`);
-          if (!deferredLocalThreadIds.delete(targetThreadId)) return false;
+          const deletedThreadId = deferredLocalThreadIds.delete(targetThreadId);
+          const deletedHold = deferredLocalHolds.delete(targetThreadId);
+          if (!deletedThreadId && !deletedHold) return false;
           inboxMutationSeq += 1;
           return true;
         });
@@ -3555,6 +3796,129 @@ const make = Effect.gen(function* () {
     } satisfies BotRouterInboxItem;
   });
 
+  const readThreadShellsForIds = Effect.fnUntraced(function* (ids: ReadonlyArray<ThreadId>) {
+    if (ids.length === 0) return new Map<ThreadId, OrchestrationV2ThreadShell>();
+    if (typeof projections.getShellSnapshot === "function") {
+      const snapshot = yield* projections
+        .getShellSnapshot({ location: "active", threadIds: [...ids] })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+          ),
+        );
+      if (snapshot === null) return null;
+      const byId = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      for (const shell of snapshot.threads) byId.set(shell.id, shell);
+      for (const shell of snapshot.archivedThreads) byId.set(shell.id, shell);
+      return byId;
+    }
+    const byId = new Map<ThreadId, OrchestrationV2ThreadShell>();
+    for (const id of ids) {
+      const read = yield* projections.getThreadShell(id).pipe(
+        Effect.map((shell) => ({ ok: true as const, shell })),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.succeed({ ok: false as const, shell: null }),
+        ),
+      );
+      if (!read.ok) return null;
+      if (read.shell !== null) byId.set(id, read.shell);
+    }
+    return byId;
+  });
+
+  const pruneStaleInboxEntries: BotSupervisionLaneService["Service"]["pruneStaleInboxEntries"] =
+    Effect.fn("BotSupervisionLaneService.pruneStaleInboxEntries")(function* () {
+      yield* loadInbox();
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings === null || !settings.botEnabled || settings.botThreadId === null) return 0;
+      const nowEpochMs = yield* nowMs();
+      const targetIds = new Set<ThreadId>();
+      for (const entry of inbox) {
+        if (
+          entry.resolvedAtMs === null &&
+          entry.kind === "milestone_ready" &&
+          entry.targetThreadId !== null &&
+          entry.targetThreadId !== settings.botThreadId
+        ) {
+          targetIds.add(entry.targetThreadId);
+        }
+      }
+      for (const id of deferredLocalThreadIds) targetIds.add(id);
+      for (const id of deferredLocalHolds.keys()) targetIds.add(id);
+      if (targetIds.size === 0) return 0;
+      const snapshotSeq = inboxMutationSeq;
+      const shellsById = yield* readThreadShellsForIds([...targetIds]);
+      if (shellsById === null) return 0;
+      const isShellInactive = (id: ThreadId): boolean => {
+        const shell = shellsById.get(id);
+        if (shell === undefined) return true;
+        return (
+          shell.deletedAt !== null ||
+          shell.archivedAt !== null ||
+          isSettledTarget(shell) ||
+          !isSupervisedTarget(shell, settings)
+        );
+      };
+      const isDeferredHoldStale = (id: ThreadId): boolean => {
+        if (isShellInactive(id)) return true;
+        const shell = shellsById.get(id);
+        const hold = deferredLocalHolds.get(id);
+        if (shell === undefined) return true;
+        if (shell.activeRunId !== null || (shell.activityRunStatus ?? null) !== null) return false;
+        const latest = latestShellActivityMs(shell) ?? hold?.createdAtMs ?? null;
+        return latest !== null && nowEpochMs - latest >= MILESTONE_READY_STALE_AFTER_MS;
+      };
+      const pruned = yield* Effect.sync(() => {
+        let count = 0;
+        let changed = false;
+        for (const entry of inbox) {
+          if (entry.resolvedAtMs !== null || entry.kind !== "milestone_ready") continue;
+          if (entry.targetThreadId === null || entry.targetThreadId === settings.botThreadId) {
+            continue;
+          }
+          if (!targetIds.has(entry.targetThreadId) || entry.updatedSeq > snapshotSeq) continue;
+          const shell = shellsById.get(entry.targetThreadId);
+          const inactive = isShellInactive(entry.targetThreadId);
+          const stale = isMilestoneReadyStale(entry, shell, nowEpochMs);
+          if (inactive || stale) {
+            entry.resolvedAtMs = nowEpochMs;
+            count += 1;
+            changed = true;
+          }
+        }
+        for (const id of deferredLocalThreadIds) {
+          if (!targetIds.has(id)) continue;
+          const hold = deferredLocalHolds.get(id);
+          if ((hold?.updatedSeq ?? 0) > snapshotSeq) continue;
+          if (isDeferredHoldStale(id)) {
+            deferredLocalThreadIds.delete(id);
+            deferredLocalHolds.delete(id);
+            count += 1;
+            changed = true;
+          }
+        }
+        for (const id of deferredLocalHolds.keys()) {
+          if (!targetIds.has(id)) continue;
+          const hold = deferredLocalHolds.get(id);
+          if ((hold?.updatedSeq ?? 0) > snapshotSeq) continue;
+          if (!deferredLocalThreadIds.has(id) && isDeferredHoldStale(id)) {
+            deferredLocalHolds.delete(id);
+            count += 1;
+            changed = true;
+          }
+        }
+        if (changed) inboxMutationSeq += 1;
+        return { count, changed };
+      });
+      if (pruned.changed) {
+        yield* notifyOverviewChanged;
+        yield* persistInboxNow();
+      }
+      return pruned.count;
+    });
+
   const getRouterOverview: BotSupervisionLaneService["Service"]["getRouterOverview"] = Effect.fn(
     "BotSupervisionLaneService.getRouterOverview",
   )(function* () {
@@ -3866,21 +4230,61 @@ const make = Effect.gen(function* () {
 
     const { activeInboxEntries, resolvedStale } = yield* Effect.sync(() => {
       let resolved = false;
-      if (activeTargetIds !== null) {
-        for (const entry of inbox) {
-          if (
-            entry.resolvedAtMs === null &&
-            entry.updatedSeq <= snapshotSeq &&
-            entry.kind !== "issue_create_confirm" &&
-            entry.targetThreadId !== null &&
-            // BotWatchdogService records bot_router self-health cards against botThreadId, which
-            // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
-            (botThreadId === null || entry.targetThreadId !== botThreadId) &&
-            !activeTargetIds.has(String(entry.targetThreadId))
-          ) {
-            entry.resolvedAtMs = nowEpochMs;
-            resolved = true;
-          }
+      const isDeferredHoldStale = (
+        id: ThreadId,
+        hold: PersistedDeferredLocalHold | undefined,
+      ): boolean => {
+        if (activeTargetIds !== null && !activeTargetIds.has(String(id))) return true;
+        const shell = byId.get(id);
+        if (shell === undefined) return activeTargetIds !== null;
+        if (shell.deletedAt !== null || shell.archivedAt !== null || isSettledTarget(shell)) {
+          return true;
+        }
+        if (shell.activeRunId !== null || (shell.activityRunStatus ?? null) !== null) return false;
+        const latest = latestShellActivityMs(shell) ?? hold?.createdAtMs ?? null;
+        return latest !== null && nowEpochMs - latest >= MILESTONE_READY_STALE_AFTER_MS;
+      };
+      for (const entry of inbox) {
+        if (
+          entry.resolvedAtMs !== null ||
+          entry.updatedSeq > snapshotSeq ||
+          entry.kind === "issue_create_confirm" ||
+          entry.targetThreadId === null
+        ) {
+          continue;
+        }
+        // BotWatchdogService records bot_router self-health cards against botThreadId, which
+        // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
+        if (botThreadId !== null && entry.targetThreadId === botThreadId) continue;
+        const inactiveTarget =
+          activeTargetIds !== null && !activeTargetIds.has(String(entry.targetThreadId));
+        const shell = byId.get(entry.targetThreadId);
+        const staleMilestone =
+          (shell !== undefined || activeTargetIds !== null) &&
+          isMilestoneReadyStale(entry, shell, nowEpochMs);
+        if (inactiveTarget || staleMilestone) {
+          entry.resolvedAtMs = nowEpochMs;
+          resolved = true;
+        }
+      }
+      for (const id of deferredLocalThreadIds) {
+        if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
+        if (isDeferredHoldStale(id, deferredLocalHolds.get(id))) {
+          deferredLocalThreadIds.delete(id);
+          deferredLocalHolds.delete(id);
+          inboxMutationSeq += 1;
+          resolved = true;
+        }
+      }
+      for (const id of deferredLocalHolds.keys()) {
+        if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
+        if (
+          !deferredLocalThreadIds.has(id) &&
+          isDeferredHoldStale(id, deferredLocalHolds.get(id))
+        ) {
+          deferredLocalHolds.delete(id);
+          inboxMutationSeq += 1;
+          resolved = true;
         }
       }
       return {
@@ -4004,6 +4408,7 @@ const make = Effect.gen(function* () {
         yield* notifyOverviewChanged;
       },
     ),
+    pruneStaleInboxEntries,
     subscribeOverviewRefreshes: Stream.fromPubSub(overviewRefreshes),
   });
 });

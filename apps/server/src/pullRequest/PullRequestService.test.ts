@@ -4342,7 +4342,7 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
     assert.strictEqual((yield* service.diff(reference)).patch, "old patch");
     revision = "2026-07-02T00:01:00Z";
     patch = "new patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* TestClock.adjust("91 seconds");
     yield* service.detail(reference);
     yield* Effect.yieldNow;
     assert.strictEqual((yield* service.detail(reference)).updatedAt, revision);
@@ -4354,10 +4354,238 @@ it.effect("reads the fresh diff when detail or summary discovers a changed revis
 
     revision = "2026-07-02T00:02:00Z";
     patch = "summary-discovered patch";
-    yield* TestClock.adjust("61 seconds");
+    yield* TestClock.adjust("91 seconds");
     yield* service.summary(reference, { recoverTransientFailure: false });
     assert.strictEqual((yield* service.diff(reference)).patch, patch);
     assert.strictEqual(diffCalls, 3);
+  }),
+);
+
+it.effect("reuses a detail summary for 90 seconds when sync skips transient recovery", () =>
+  Effect.gen(function* () {
+    let detailCalls = 0;
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailCalls += 1;
+              return hostedChangeRequest("body");
+            }),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+    assert.strictEqual(summaryCalls, 0);
+
+    // Within the 90s window a sync summary reuses the detail reading without asking the host.
+    yield* TestClock.adjust("89 seconds");
+    const reused = yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 0);
+    assert.strictEqual(reused.title, "Change request 1");
+    assert.strictEqual(reused.projectId, reference.projectId);
+
+    // An invalidation drops the fresh summary, so the next read reaches the host.
+    yield* service.invalidate({ reference });
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+
+    // After the 90s window a detail reading is no longer reused either.
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 2);
+    yield* TestClock.adjust("91 seconds");
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 2);
+  }),
+);
+
+it.effect("does not extend a detail-seeded fresh summary when the detail cache is re-read", () =>
+  Effect.gen(function* () {
+    let detailCalls = 0;
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.sync(() => {
+              detailCalls += 1;
+              return hostedChangeRequest("body");
+            }),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+
+    // A detail cache hit at t=55s must not push the t=0 reading's 90s window forward.
+    yield* TestClock.adjust("55 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(detailCalls, 1);
+
+    // At t=91s the reading is expired, so a sync summary asks the host again.
+    yield* TestClock.adjust("36 seconds");
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect("drops fresh summaries when a turn refreshes another project's state", () =>
+  Effect.gen(function* () {
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({ id: "p2", title: "notes", workspaceRoot: "/notes" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.succeed(hostedChangeRequest("body")),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return changeRequest(1, "2026-07-02T00:00:00Z");
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    // A turn in p2 can still edit a pull request p1's fresh summary would otherwise reuse.
+    yield* service.refreshAfterTurn("p2" as ProjectId);
+    yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(summaryCalls, 1);
+  }),
+);
+
+it.effect("derives checksState from a detail seed even when the head changes", () =>
+  Effect.gen(function* () {
+    let headSha = "aaaaaaaaaa";
+    let checkStatus: "success" | "failure" = "success";
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("body"),
+              headSha,
+              checks: [{ name: "ci", status: checkStatus, description: null, url: null }],
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "passing",
+    );
+
+    headSha = "bbbbbbbbbb";
+    checkStatus = "failure";
+    yield* TestClock.adjust("61 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "failing",
+    );
+  }),
+);
+
+it.effect("derives passing checksState from detail checks with skipped or neutral results", () =>
+  Effect.gen(function* () {
+    const headSha = "aaaaaaaaaa";
+    let checks: ReadonlyArray<{
+      readonly name: string;
+      readonly status: "success" | "failure" | "skipped";
+      readonly description: null;
+      readonly url: null;
+    }> = [{ name: "ci", status: "failure", description: null, url: null }];
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.succeed({
+              ...hostedChangeRequest("body"),
+              headSha,
+              checks,
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "failing",
+    );
+
+    // The same head rerunning to passing alongside skipped checks must not keep the old failing state.
+    checks = [
+      { name: "ci", status: "success", description: null, url: null },
+      { name: "optional", status: "skipped", description: null, url: null },
+    ];
+    yield* TestClock.adjust("61 seconds");
+    yield* service.detail(reference);
+    assert.strictEqual(
+      (yield* service.summary(reference, { recoverTransientFailure: false })).checksState,
+      "passing",
+    );
+  }),
+);
+
+it.effect("replaces a fresh summary after a forced summary read", () =>
+  Effect.gen(function* () {
+    let summaryCalls = 0;
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () => Effect.succeed(hostedChangeRequest("body")),
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              summaryCalls += 1;
+              return {
+                ...changeRequest(1, "2026-07-02T00:00:00Z"),
+                title: "Fresh title",
+              };
+            }),
+        }),
+      ],
+    });
+
+    yield* service.detail(reference);
+    const forced = yield* service.summary({ ...reference, allowStale: false });
+    assert.strictEqual(forced.title, "Fresh title");
+    assert.strictEqual(summaryCalls, 1);
+
+    // A nearby sync read reuses the forced reading instead of the older detail-seeded one.
+    const reused = yield* service.summary(reference, { recoverTransientFailure: false });
+    assert.strictEqual(reused.title, "Fresh title");
+    assert.strictEqual(summaryCalls, 1);
   }),
 );
 
@@ -4859,8 +5087,8 @@ it.effect(
       expect(after.headSha).toBe("sha-new");
       expect(after.mergeCommitSha).toBe("merge-new");
       expect(after.reviewDecision).toBe("review-required");
-      // A new headSha must not inherit the old head's check summary.
-      expect(after.checksState).toBeUndefined();
+      // A new headSha derives its checks summary from the detail's authoritative checks.
+      expect(after.checksState).toBe("passing");
 
       expect(yield* service.checks(reference)).toEqual({
         state: "open",
@@ -7805,6 +8033,8 @@ it.effect("keeps a newer held summary when a stale Meituan SQLite cache entry is
     const fresh = yield* service.summary(ref, { bypassCache: true });
     expect(fresh.title).toBe("Fresh");
     expect(providerReads).toBe(1);
+    // Let the fresh summary from the forced read expire so the SQLite entry can answer a sync read.
+    yield* TestClock.adjust("91 seconds");
     const canonicalKey = MeituanExternalStatusCache.meituanPrCacheKey({
       host: "git.sankuai.com",
       repository: "acme/web",

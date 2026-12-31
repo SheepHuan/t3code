@@ -38,7 +38,7 @@ export interface MeituanExternalStatusEntry {
 
 export const MEITUAN_CACHE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const MEITUAN_CACHE_TOUCH_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const MEITUAN_PR_OPEN_TTL_MS = 60 * 1000;
+export const MEITUAN_PR_OPEN_TTL_MS = 90 * 1000;
 export const MEITUAN_PR_CLOSED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MEITUAN_MCM_NON_TERMINAL_TTL_MS = 45 * 1000;
 export const MEITUAN_MEP_ISSUE_NON_TERMINAL_TTL_MS = 45 * 1000;

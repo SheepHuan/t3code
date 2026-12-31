@@ -22,6 +22,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -182,6 +183,7 @@ interface HarnessOptions {
   ) => Effect.Effect<PullRequestStack | null, PullRequestOperationError>;
   readonly onSync?: (command: SyncCommand) => Effect.Effect<unknown>;
   readonly maybeAutoAssignDefaultReviewers?: PullRequestService.PullRequestService["Service"]["maybeAutoAssignDefaultReviewers"];
+  readonly syncGroupIdentity?: PullRequestService.PullRequestService["Service"]["syncGroupIdentity"];
 }
 
 const seedThreads = Effect.fn("seedPullRequestSyncThreads")(function* (
@@ -318,6 +320,9 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       ...(options.maybeAutoAssignDefaultReviewers === undefined
         ? {}
         : { maybeAutoAssignDefaultReviewers: options.maybeAutoAssignDefaultReviewers }),
+      ...(options.syncGroupIdentity === undefined
+        ? {}
+        : { syncGroupIdentity: options.syncGroupIdentity }),
       subscribeStateChanges: Effect.succeed(Stream.fromQueue(stateChanges)),
     }),
     gitManagerTestLayer(),
@@ -1898,5 +1903,198 @@ describe("PullRequestSyncReactor", () => {
         assert.strictEqual(commands[0]?.snapshot.changedFiles, undefined);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect("reads a pull request once across projects sharing a credential fingerprint", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const botProject = ProjectId.make("bot-project");
+      const codeProject = ProjectId.make("code-project");
+      const fixture = yield* makeHarness({
+        threads: [
+          makeThread("bot", { projectId: botProject, pullRequests: [makeLink(42)] }),
+          makeThread("code", { projectId: codeProject, pullRequests: [makeLink(42)] }),
+        ],
+        syncGroupIdentity: () =>
+          Effect.succeed({
+            credentialFingerprint: "shared-credential",
+            pauseKey: "shared-pause",
+            canonicalProjectId: botProject,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+
+        const summaryCalls = yield* Ref.get(fixture.summaryCalls);
+        assert.strictEqual(summaryCalls.length, 1);
+        assert.strictEqual(summaryCalls[0]?.projectId, botProject);
+        assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 1);
+        const commands = yield* Ref.get(fixture.syncCommands);
+        assert.sameMembers(
+          commands.map((command) => String(command.threadId)),
+          ["bot", "code"],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect(
+    "backs off unchanged active open pull requests 1m -> 2m -> 5m and resets on change or request",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let title = "Pull request";
+        const fixture = yield* makeHarness({
+          threads: [makeThread("active", { pullRequests: [makeLink(42)] })],
+          summary: (input) => Effect.succeed(makeSummary(input, { updatedAt: NOW, title })),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+          // First unchanged read waits 1 minute.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+
+          // Second unchanged read waits 2 minutes.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+
+          // Third unchanged read waits 5 minutes.
+          yield* sweepFor(fixture, reactor, 4);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 4);
+
+          // An explicit request reads at once and resets the 1 minute cadence.
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 42,
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 5);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 6);
+
+          // Changed content also resets the cadence.
+          title = "Changed";
+          yield* reactor.requestSync({
+            host: "github.com",
+            repository: "owner/repository",
+            number: 42,
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 7);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 8);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
+    "keeps the cadence clock on a 1m sweep that reuses the 90s fresh-summary cache, then reads fresh and backs off",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const base = Date.parse(NOW);
+        let remoteAt: number | undefined;
+        const fixture = yield* makeHarness({
+          threads: [makeThread("active", { pullRequests: [makeLink(42)] })],
+          summary: (input) =>
+            Effect.gen(function* () {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const reused =
+                remoteAt !== undefined && nowMs - remoteAt < 90_000 ? remoteAt : (remoteAt = nowMs);
+              return makeSummary(input, { updatedAt: NOW, observedAt: reused });
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.equal(remoteAt, base);
+
+          // 1m sweep: the detail-seeded fresh summary (observedAt <= lastSyncedAt) is a cache hit,
+          // so the cadence clock must not move and the backoff must not advance.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+          assert.equal(remoteAt, base);
+
+          // 2m sweep: the 90s cache expired, so the host is read immediately and backoff begins.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+          assert.equal(remoteAt, base + 120_000);
+
+          // Now on the 2m unchanged interval: the 3m sweep skips and the 4m sweep reads.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 4);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("advances backoff when a sweep sees a newer observedAt than its last sync", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        threads: [makeThread("active", { pullRequests: [makeLink(42)] })],
+        summary: (input) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map((nowMs) => makeSummary(input, { updatedAt: NOW, observedAt: nowMs })),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+        // A Watch/UI summary with observedAt > previousLastSyncedAt is not a self-cache hit:
+        // it advances the backoff to 2m.
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect(
+    "invalidates before reading on the next sweep for a GitHub open pull request with unknown mergeability",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const timeline = yield* Ref.make<ReadonlyArray<string>>([]);
+        const fixture = yield* makeHarness({
+          threads: [makeThread("one", { pullRequests: [makeLink(42)] })],
+          summary: (input) =>
+            Ref.update(timeline, (items) => [...items, `summary:${input.number}`]).pipe(
+              Effect.as(makeSummary(input, { updatedAt: NOW, mergeability: "unknown" })),
+            ),
+          invalidate: ({ reference }) =>
+            Ref.update(timeline, (items) => [...items, `invalidate:${reference?.number ?? -1}`]),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.deepStrictEqual(yield* Ref.get(timeline), ["summary:42"]);
+
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* Ref.get(timeline), [
+            "summary:42",
+            "invalidate:42",
+            "summary:42",
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
   );
 });

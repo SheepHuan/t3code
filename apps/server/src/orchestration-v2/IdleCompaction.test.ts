@@ -254,6 +254,7 @@ function botLaneLookupLayer(
       syncLane: unsupported,
       flushBeforeCompaction: onFlush,
       buildRecoveryAnchor: unsupported,
+      setWatchdogStateReader: () => Effect.void,
     }),
   );
 }

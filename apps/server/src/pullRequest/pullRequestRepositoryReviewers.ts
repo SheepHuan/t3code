@@ -31,6 +31,15 @@ import type { PullRequestError, SupportedProject } from "./PullRequestService.ts
 
 const SYNC_CONCURRENCY = 3;
 const HOUR_MS = 3_600_000;
+const NO_DEFAULT_REVIEWERS_CACHE_MAX_REPOS = 512;
+const NO_DEFAULT_REVIEWERS_CACHE_MAX_PRS = 64;
+const NO_DEFAULT_REVIEWERS_CACHE_MAX_TTL_MS = 30 * 60_000;
+
+interface NoDefaultReviewersCacheEntry {
+  readonly autoSync: boolean;
+  readonly cachedAtMs: number;
+  readonly headShaByPr: Map<number, string | null>;
+}
 
 const APPROVAL_GATE_CHECK_PATTERNS: ReadonlyArray<RegExp> = [
   /approver.*mergecheck/iu,
@@ -218,6 +227,47 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
   const inFlightSyncs = new Map<string, Deferred.Deferred<SyncOutcome, never>>();
   const pendingBackgroundSyncs = new Set<string>();
   const autoAssignLocks = yield* KeyedLock.make<string>();
+  /** Repos known to have no default reviewers, avoiding a store lookup on every PR sweep. */
+  const noDefaultReviewersCache = new Map<string, NoDefaultReviewersCacheEntry>();
+  // Bumped whenever a config change or sync clears the negative cache, so a resolution that was
+  // already in flight cannot write its stale answer back over the newer state.
+  let negativeCacheEpoch = 0;
+
+  const rememberNoDefaultReviewersCacheHeadSha = (
+    entry: NoDefaultReviewersCacheEntry,
+    number: number,
+    headSha: string | null,
+  ) => {
+    if (
+      entry.headShaByPr.size >= NO_DEFAULT_REVIEWERS_CACHE_MAX_PRS &&
+      !entry.headShaByPr.has(number)
+    ) {
+      const oldest = entry.headShaByPr.keys().next().value;
+      if (oldest !== undefined) entry.headShaByPr.delete(oldest);
+    }
+    entry.headShaByPr.set(number, headSha);
+  };
+
+  const writeNoDefaultReviewersCache = (
+    repoComposite: string,
+    autoSync: boolean,
+    cachedAtMs: number,
+    number: number,
+    headSha: string | null,
+  ) => {
+    if (
+      !noDefaultReviewersCache.has(repoComposite) &&
+      noDefaultReviewersCache.size >= NO_DEFAULT_REVIEWERS_CACHE_MAX_REPOS
+    ) {
+      const oldest = noDefaultReviewersCache.keys().next().value;
+      if (oldest !== undefined) noDefaultReviewersCache.delete(oldest);
+    }
+    noDefaultReviewersCache.set(repoComposite, {
+      autoSync,
+      cachedAtMs,
+      headShaByPr: new Map([[number, headSha]]),
+    });
+  };
 
   const requireStore = (operation: string) =>
     Effect.fromOption(store).pipe(
@@ -262,6 +312,8 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         repository: project.repository.trim().toLowerCase(),
       };
       const composite = repoCompositeKey(repoKey);
+      noDefaultReviewersCache.delete(composite);
+      negativeCacheEpoch += 1;
       const existing = inFlightSyncs.get(composite);
       if (existing !== undefined) {
         return yield* Deferred.await(existing);
@@ -347,6 +399,8 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         Effect.ensuring(
           Effect.sync(() => {
             inFlightSyncs.delete(composite);
+            noDefaultReviewersCache.delete(composite);
+            negativeCacheEpoch += 1;
           }).pipe(Effect.andThen(Deferred.succeed(deferred, outcome))),
         ),
       );
@@ -633,6 +687,14 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         updatedAt: timestamp,
       })
       .pipe(Effect.mapError(toStoreError("updateRepositoryReviewers")));
+    noDefaultReviewersCache.delete(
+      repoCompositeKey({
+        provider: input.provider,
+        host: input.host,
+        repository: input.repository,
+      }),
+    );
+    negativeCacheEpoch += 1;
     yield* notifyReaders({ host: input.host, repository: input.repository }).pipe(Effect.ignore);
   });
 
@@ -647,6 +709,14 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         repository: input.repository,
       })
       .pipe(Effect.mapError(toStoreError("deleteRepositoryReviewers")));
+    noDefaultReviewersCache.delete(
+      repoCompositeKey({
+        provider: input.provider,
+        host: input.host,
+        repository: input.repository,
+      }),
+    );
+    negativeCacheEpoch += 1;
     yield* notifyReaders({ host: input.host, repository: input.repository }).pipe(Effect.ignore);
   });
 
@@ -790,6 +860,71 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     const project = projectOption.value;
     if (!project.api.capabilities.reviewers.request) return false;
 
+    const repoComposite = repoCompositeKey({
+      provider: project.kind,
+      host: project.host,
+      repository: project.repository,
+    });
+    const currentHeadSha = input.detail?.headSha ?? input.summary?.headSha ?? null;
+    const cached = noDefaultReviewersCache.get(repoComposite);
+    if (cached !== undefined) {
+      const cacheNowMs = yield* Clock.currentTimeMillis;
+      const ttlMs = Math.min(
+        policy.autoSyncIntervalHours * HOUR_MS,
+        NO_DEFAULT_REVIEWERS_CACHE_MAX_TTL_MS,
+      );
+      if (
+        cached.autoSync !== policy.autoSync ||
+        cacheNowMs < cached.cachedAtMs ||
+        cacheNowMs - cached.cachedAtMs >= ttlMs
+      ) {
+        noDefaultReviewersCache.delete(repoComposite);
+      } else {
+        const previousHeadSha = cached.headShaByPr.get(input.reference.number);
+        if (
+          previousHeadSha !== undefined &&
+          currentHeadSha !== null &&
+          previousHeadSha !== currentHeadSha
+        ) {
+          // A new push may come from a repository whose defaults were configured meanwhile.
+          noDefaultReviewersCache.delete(repoComposite);
+        } else {
+          if (currentHeadSha !== null) {
+            rememberNoDefaultReviewersCacheHeadSha(cached, input.reference.number, currentHeadSha);
+          }
+          return false;
+        }
+      }
+    }
+
+    const rememberNoDefaultReviewers = Effect.fn(
+      "pullRequestRepositoryReviewers.rememberNoDefaultReviewers",
+    )(function* (
+      record: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRecord | null,
+      readEpoch: number,
+    ) {
+      if (record !== null && effectiveReviewersOf(record).length > 0) return;
+      if (
+        project.api.listRepositoryDefaultReviewers !== undefined &&
+        policy.autoSync &&
+        record?.syncedAt == null &&
+        record?.lastError == null
+      ) {
+        return;
+      }
+      // A reviewer update or sync that landed while this resolution was in flight already cleared
+      // the cache; writing our older answer back would hide the new configuration.
+      if (negativeCacheEpoch !== readEpoch) return;
+      const cachedAtMs = yield* Clock.currentTimeMillis;
+      writeNoDefaultReviewersCache(
+        repoComposite,
+        policy.autoSync,
+        cachedAtMs,
+        input.reference.number,
+        currentHeadSha,
+      );
+    });
+
     const lockKey = prCompositeKey({
       provider: project.kind,
       host: project.host,
@@ -802,6 +937,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       Effect.gen(function* () {
         const repositoryStore = Option.getOrUndefined(store);
         let preResolved: Effect.Success<ReturnType<typeof resolveDefaultReviewers>> | undefined;
+        let preResolvedEpoch: number | undefined;
         let verifiedViewer: string | undefined;
 
         // Check persisted dedup, local reviewer config, and summary check status before
@@ -824,11 +960,14 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           if (!authorLogin) {
             return false;
           }
+          const readEpoch = negativeCacheEpoch;
           preResolved = yield* resolveDefaultReviewers(project, {
             excludeLogins: [authorLogin],
             allowRemoteFallback: false,
             triggerBackgroundSync: false,
           });
+          preResolvedEpoch = readEpoch;
+          yield* rememberNoDefaultReviewers(preResolved.record, readEpoch);
           const hasDefaultSource =
             preResolved.reviewers.length > 0 ||
             (project.api.listRepositoryDefaultReviewers !== undefined &&
@@ -899,6 +1038,8 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           }
         }
 
+        const resolvedEpoch =
+          preResolved === undefined ? negativeCacheEpoch : (preResolvedEpoch ?? negativeCacheEpoch);
         const resolved =
           preResolved ??
           (yield* resolveDefaultReviewers(project, {
@@ -906,6 +1047,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
             allowRemoteFallback: false,
             triggerBackgroundSync: false,
           }));
+        yield* rememberNoDefaultReviewers(resolved.record, resolvedEpoch);
         if (resolved.reviewers.length === 0) {
           const coldStartFallback =
             project.api.listRepositoryDefaultReviewers !== undefined &&

@@ -65,7 +65,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { BotLaneStateStore } from "./BotLaneStateStore.ts";
+import { BotLaneStateStore, type BotLaneWatchdogState } from "./BotLaneStateStore.ts";
 import { BotSemanticInspector } from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
 import { BotSupervisionLaneService } from "./BotSupervisionLaneService.ts";
@@ -233,7 +233,7 @@ function millisOf(value: DateTime.Utc | string | null | undefined): number | nul
   return DateTime.toEpochMillis(value);
 }
 
-function latestActivityMillis(shell: OrchestrationV2ThreadShell): number | null {
+function latestActivityMillis(shell: ProjectionStore.WatchdogThreadShell): number | null {
   const candidates = [
     millisOf(shell.updatedAt),
     millisOf(shell.activityRunStartedAt),
@@ -243,7 +243,7 @@ function latestActivityMillis(shell: OrchestrationV2ThreadShell): number | null 
   return candidates.length === 0 ? null : Math.max(...candidates);
 }
 
-function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): boolean {
+function isSettledOrSnoozed(shell: ProjectionStore.WatchdogThreadShell, nowMs: number): boolean {
   const snoozedUntil = millisOf(shell.snoozedUntil);
   if (snoozedUntil !== null && snoozedUntil > nowMs) return true;
   if (shell.settledOverride === "active") return false;
@@ -417,6 +417,9 @@ export class BotWatchdogService extends Context.Service<
     ) => Effect.Effect<BotWatchdogActionResult, BotWatchdogError>;
     readonly isCircuitOpen: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly isMuted: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly getLaneWatchdogState: (
+      threadId: ThreadId,
+    ) => Effect.Effect<BotLaneWatchdogState | null>;
   }
 >()("t3/assistant/BotWatchdogService") {}
 
@@ -676,7 +679,7 @@ const make = Effect.gen(function* () {
     yield* flushPersistState();
   });
 
-  const runKeyOf = (shell: OrchestrationV2ThreadShell): string =>
+  const runKeyOf = (shell: ProjectionStore.WatchdogThreadShell): string =>
     String(shell.latestRunId ?? shell.activeRunId ?? shell.status);
 
   /** One log entry and lane sync per thread/run/fault, so a 45s probe cannot flood the ring buffer. */
@@ -763,7 +766,7 @@ const make = Effect.gen(function* () {
 
   const syncLane = Effect.fnUntraced(function* (
     state: TargetState,
-    shell: OrchestrationV2ThreadShell,
+    shell: ProjectionStore.WatchdogThreadShell,
     flushReason: string,
   ) {
     // A lane is a view of its target's lane file. Writing here would create a phantom
@@ -772,7 +775,7 @@ const make = Effect.gen(function* () {
     yield* laneStore
       .syncLane({
         threadId: state.threadId,
-        shell,
+        ...("projectId" in shell ? { shell: shell as OrchestrationV2ThreadShell } : {}),
         watchdog: toLaneWatchdog(state),
         flushReason,
       })
@@ -832,7 +835,7 @@ const make = Effect.gen(function* () {
   const laneTargetShellFor = Effect.fnUntraced(function* (
     laneThreadId: ThreadId,
     settings: ServerSettings,
-    byId?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+    byId?: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>,
   ) {
     const targetId = botLaneTargetThreadId(laneThreadId);
     if (targetId === null) return null;
@@ -1180,8 +1183,8 @@ const make = Effect.gen(function* () {
   });
 
   const detectZombieSubagent = Effect.fnUntraced(function* (input: {
-    readonly shell: OrchestrationV2ThreadShell;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
     readonly nowMs: number;
   }) {
     const { shell, byId, nowMs } = input;
@@ -1250,9 +1253,9 @@ const make = Effect.gen(function* () {
   const evaluateBot = Effect.fn("BotWatchdogService.evaluateBot", { attributes: routineSpan })(
     function* (input: {
       readonly settings: ServerSettings;
-      readonly shell: OrchestrationV2ThreadShell | null;
+      readonly shell: ProjectionStore.WatchdogThreadShell | null;
       readonly nowMs: number;
-      readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+      readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
     }) {
       const botThreadId = input.settings.botThreadId;
       if (botThreadId === null) return;
@@ -1437,10 +1440,10 @@ const make = Effect.gen(function* () {
     attributes: routineSpan,
   })(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly state: TargetState;
     readonly nowMs: number;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
   }) {
     const { settings, shell, state, nowMs } = input;
     const runId = shell.latestRunId ?? shell.activeRunId;
@@ -1699,9 +1702,9 @@ const make = Effect.gen(function* () {
     attributes: routineSpan,
   })(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly nowMs: number;
-    readonly byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly byId: ReadonlyMap<ThreadId, ProjectionStore.WatchdogThreadShell>;
   }) {
     const { settings, shell, nowMs } = input;
     const state = stateFor({
@@ -1938,7 +1941,7 @@ const make = Effect.gen(function* () {
 
   const inspectTier2 = Effect.fnUntraced(function* (input: {
     readonly settings: ServerSettings;
-    readonly shell: OrchestrationV2ThreadShell;
+    readonly shell: ProjectionStore.WatchdogThreadShell;
     readonly state: TargetState;
     readonly nowMs: number;
   }) {
@@ -2161,20 +2164,46 @@ const make = Effect.gen(function* () {
     const persistBatch = { dirty: false };
     let prunedTargets = false;
     yield* Effect.gen(function* () {
-      let threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-      let byId: Map<ThreadId, OrchestrationV2ThreadShell>;
-      let botShell: OrchestrationV2ThreadShell | null;
+      let threads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+      let byId: Map<ThreadId, ProjectionStore.WatchdogThreadShell>;
+      let botShell: ProjectionStore.WatchdogThreadShell | null;
+      const readLightSnapshot = (
+        options: ProjectionStore.WatchdogThreadSnapshotOptions,
+      ): Effect.Effect<{
+        readonly threads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+        readonly archivedThreads: ReadonlyArray<ProjectionStore.WatchdogThreadShell>;
+      } | null> => {
+        const reader = projections.getWatchdogThreadSnapshot;
+        if (typeof reader !== "function") return Effect.succeed(null);
+        return Effect.suspend(() => reader(options)).pipe(
+          // Legacy test doubles only mock getShellSnapshot; the mock proxy's stub dies here.
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(null),
+          ),
+          Effect.map((snapshot) => snapshot ?? null),
+        );
+      };
 
       if (settings.botGlobalSupervision) {
-        const snapshot = yield* projections
-          .getShellSnapshot({ location: "active", listedOnly: true, unsettledOnly: true })
-          .pipe(Effect.orElseSucceed(() => null));
+        let snapshot = yield* readLightSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          includeThreadIds: [botThreadId],
+        });
+        if (snapshot === null) {
+          snapshot = yield* projections
+            .getShellSnapshot({ location: "active", listedOnly: true, unsettledOnly: true })
+            .pipe(Effect.orElseSucceed(() => null));
+        }
         // A transient read failure must not wipe circuits, mutes, or recovery counters.
         if (snapshot === null) return;
         threads = snapshot.threads;
         byId = new Map(threads.map((thread) => [thread.id, thread]));
         botShell =
-          byId.get(botThreadId) ??
+          [...snapshot.threads, ...snapshot.archivedThreads].find(
+            (thread) => thread.id === botThreadId,
+          ) ??
           (yield* projections.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null)));
       } else {
         const excludedIds = new Set(settings.botExcludedThreadIds);
@@ -2194,16 +2223,20 @@ const make = Effect.gen(function* () {
           threads = [];
           byId = new Map(botShell === null ? [] : [[botShell.id, botShell]]);
         } else {
-          const snapshot = yield* projections
-            .getShellSnapshot({ threadIds: [botThreadId, ...candidateIds] })
-            .pipe(Effect.orElseSucceed(() => null));
+          const snapshotOptions = { threadIds: [botThreadId, ...candidateIds] };
+          let snapshot = yield* readLightSnapshot(snapshotOptions);
+          if (snapshot === null) {
+            snapshot = yield* projections
+              .getShellSnapshot(snapshotOptions)
+              .pipe(Effect.orElseSucceed(() => null));
+          }
           // A transient read failure must not wipe circuits, mutes, or recovery counters.
           if (snapshot === null) return;
-          const loadedById = new Map<ThreadId, OrchestrationV2ThreadShell>(
+          const loadedById = new Map<ThreadId, ProjectionStore.WatchdogThreadShell>(
             [...snapshot.threads, ...snapshot.archivedThreads].map((shell) => [shell.id, shell]),
           );
           botShell = loadedById.get(botThreadId) ?? null;
-          const activeThreads: Array<OrchestrationV2ThreadShell> = [];
+          const activeThreads: Array<ProjectionStore.WatchdogThreadShell> = [];
           for (const id of candidateIds) {
             const shell = loadedById.get(id);
             if (shell !== undefined && shell.deletedAt === null && shell.archivedAt === null) {
@@ -2397,6 +2430,40 @@ const make = Effect.gen(function* () {
       return state.mutedUntilMs > nowMs;
     },
   );
+
+  const getLaneWatchdogState: BotWatchdogService["Service"]["getLaneWatchdogState"] = Effect.fn(
+    "BotWatchdogService.getLaneWatchdogState",
+  )(function* (threadId) {
+    yield* loadState();
+    const state =
+      botTarget !== null && botTarget.threadId === threadId ? botTarget : targets.get(threadId);
+    if (state !== undefined && state !== null) {
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      if (state.mutedUntilMs !== null && state.mutedUntilMs <= nowMs) {
+        return toLaneWatchdog({
+          ...state,
+          mutedUntilMs: null,
+          healthStatus: state.circuitState === "open" ? "circuit_open" : "healthy",
+        });
+      }
+      return toLaneWatchdog(state);
+    }
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings?.botEnabled === true) {
+      return {
+        healthStatus: "healthy",
+        circuitState: "closed",
+        recoveryCount: 0,
+        maxRecoveryAttempts: MAX_RECOVERY_ATTEMPTS,
+        faultKind: null,
+        lastErrorFingerprint: null,
+        lastErrorSummary: null,
+        nextRetryAt: null,
+        mutedUntil: null,
+      };
+    }
+    return null;
+  });
 
   const performAction: BotWatchdogService["Service"]["performAction"] = Effect.fn(
     "BotWatchdogService.performAction",
@@ -2678,6 +2745,15 @@ const make = Effect.gen(function* () {
     },
   );
 
+  if (typeof laneStore.setWatchdogStateReader === "function") {
+    yield* laneStore.setWatchdogStateReader(getLaneWatchdogState).pipe(
+      // Partial test mocks leave the method unimplemented and die on call.
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
+      ),
+    );
+  }
+
   return BotWatchdogService.of({
     start,
     probeOnce,
@@ -2686,6 +2762,7 @@ const make = Effect.gen(function* () {
     performAction,
     isCircuitOpen,
     isMuted,
+    getLaneWatchdogState,
   });
 });
 

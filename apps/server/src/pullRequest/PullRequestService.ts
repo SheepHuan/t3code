@@ -1,6 +1,7 @@
 import { routineSpan } from "@t3tools/shared/observability";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import { parseDiffFilePaths } from "@t3tools/source-control-core/server/diffFileRevisions";
+import { rollupCheckStatuses } from "@t3tools/source-control-core/server/pullRequestChecks";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -201,6 +202,9 @@ const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const LIST_CACHE_CAPACITY = 64;
 const LIST_STATS_CACHE_CAPACITY = 32;
 const DETAIL_CACHE_CAPACITY = 128;
+// A summary read from detail or a fresh host read is reused across consumers (e.g. a sync right
+// after a detail watch read) for this window instead of asking the host again.
+const FRESH_SUMMARY_TTL_MS = 90_000;
 const DIFF_CACHE_CAPACITY = 128;
 // Each holder stays within this UTF-16 patch budget as well as its entry-count bound.
 const DIFF_CACHE_PATCH_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -349,6 +353,12 @@ export class PullRequestService extends Context.Service<
       projectId: ProjectId,
       workspaceRoot?: string,
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    /** Credential scope, pause key and canonical project for cross-project sync grouping. */
+    readonly syncGroupIdentity: (input: PullRequestRef) => Effect.Effect<{
+      readonly credentialFingerprint: string;
+      readonly pauseKey: string;
+      readonly canonicalProjectId: ProjectId;
+    } | null>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
       mode?: "conversation",
@@ -4514,6 +4524,159 @@ const make = Effect.gen(function* () {
   const lastGoodSummary = makeLastGoodRead<PullRequestSummary>(DETAIL_CACHE_CAPACITY);
   const lastGoodDetail = makeLastGoodRead<PullRequestDetail>(DETAIL_CACHE_CAPACITY);
 
+  type FreshSummaryEntry = {
+    readonly summary: PullRequestSummary;
+    readonly observedAtMs: number;
+    readonly projectId: ProjectId;
+    readonly host: string;
+    readonly repository: string;
+    readonly canonicalRepo: string;
+    readonly number: number;
+  };
+  const freshSummaries = new Map<string, FreshSummaryEntry>();
+  const canonicalRepoOf = (host: string, repository: string) =>
+    sourceControlDefinitions.canonicalRepositoryKey(
+      `${host.trim().toLowerCase()}/${repository.trim().toLowerCase()}`,
+    );
+  const credentialNamespaceOf = (input: PullRequestRef): string | undefined =>
+    (input as CredentialRef)[credentialNamespace];
+  const credentialFingerprintOfProject = (project: SupportedProject) =>
+    JSON.stringify([
+      project.api.kind,
+      project.origin,
+      project.inferredOrigin === true,
+      project.credentialScope,
+    ]);
+  const freshSummaryKeyOfProject = (
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+  ): {
+    readonly key: string;
+    readonly host: string;
+    readonly canonicalRepo: string;
+  } => {
+    const host = project.host.trim().toLowerCase();
+    const canonicalRepo = project.repositoryKey ?? canonicalRepoOf(host, project.repository);
+    return {
+      key: JSON.stringify([
+        credentialFingerprintOfProject(project),
+        credentialFingerprint ?? project.credentialScope,
+        expectedAccountId ?? "",
+        host,
+        canonicalRepo,
+        number,
+      ]),
+      host,
+      canonicalRepo,
+    };
+  };
+  const recordFreshSummary = (
+    key: string,
+    summary: PullRequestSummary,
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+  ) => {
+    const existing = freshSummaries.get(key);
+    if (existing !== undefined && !supersedesReading(existing.summary, summary)) return;
+    const { host, canonicalRepo } = freshSummaryKeyOfProject(
+      project,
+      number,
+      credentialFingerprint,
+      expectedAccountId,
+    );
+    // Freshness follows the reading's own time, so re-reading a cached detail cannot slide the
+    // window forward. Without an observed time (test doubles) it falls back to the clock.
+    const observedAtMs = Math.max(
+      existing?.observedAtMs ?? Number.NEGATIVE_INFINITY,
+      summary.observedAt ?? clock.currentTimeMillisUnsafe(),
+    );
+    freshSummaries.delete(key);
+    if (freshSummaries.size >= DETAIL_CACHE_CAPACITY) {
+      const oldest = freshSummaries.keys().next().value;
+      if (oldest !== undefined) freshSummaries.delete(oldest);
+    }
+    freshSummaries.set(key, {
+      summary,
+      observedAtMs,
+      projectId: project.project.id,
+      host,
+      repository: project.repository.toLowerCase(),
+      canonicalRepo,
+      number,
+    });
+  };
+  const freshSummaryOf = (
+    project: SupportedProject,
+    number: number,
+    credentialFingerprint?: string,
+    expectedAccountId?: string,
+  ): PullRequestSummary | undefined => {
+    const { key } = freshSummaryKeyOfProject(
+      project,
+      number,
+      credentialFingerprint,
+      expectedAccountId,
+    );
+    const entry = freshSummaries.get(key);
+    if (entry === undefined) return undefined;
+    if (clock.currentTimeMillisUnsafe() - entry.observedAtMs >= FRESH_SUMMARY_TTL_MS) {
+      freshSummaries.delete(key);
+      return undefined;
+    }
+    return entry.summary;
+  };
+  const forgetFreshSummaries = (predicate: (entry: FreshSummaryEntry) => boolean) => {
+    for (const [key, entry] of freshSummaries) {
+      if (predicate(entry)) freshSummaries.delete(key);
+    }
+  };
+  const forgetFreshSummaryProject = (projectId: ProjectId) =>
+    forgetFreshSummaries((entry) => entry.projectId === projectId);
+  const forgetFreshSummaryRepo = (host: string, repository: string) => {
+    const normalizedHost = host.trim().toLowerCase();
+    const canonicalRepo = canonicalRepoOf(normalizedHost, repository);
+    forgetFreshSummaries(
+      (entry) => entry.host === normalizedHost && entry.canonicalRepo === canonicalRepo,
+    );
+  };
+  const forgetFreshSummaryRef = (
+    host: string,
+    repository: string,
+    number: number,
+    canonicalKey?: string | null,
+  ) => {
+    const normalizedHost = host.trim().toLowerCase();
+    const targetRepo = repository.trim().toLowerCase();
+    const targetCanonicalRepo = canonicalKey ?? canonicalRepoOf(normalizedHost, repository);
+    forgetFreshSummaries(
+      (entry) =>
+        entry.number === number &&
+        entry.host === normalizedHost &&
+        (entry.canonicalRepo === targetCanonicalRepo ||
+          entry.repository === targetRepo ||
+          entry.canonicalRepo.endsWith(`/${targetRepo}`)),
+    );
+  };
+  const syncGroupIdentity: PullRequestService["Service"]["syncGroupIdentity"] = (input) =>
+    requireProject(input).pipe(
+      Effect.map((project) => ({
+        credentialFingerprint: credentialFingerprintOfProject(project),
+        pauseKey: JSON.stringify([
+          project.api.kind,
+          project.origin,
+          project.host,
+          project.credentialScope,
+        ]),
+        canonicalProjectId: project.project.id,
+      })),
+      Effect.option,
+      Effect.map((identity) => (Option.isSome(identity) ? identity.value : null)),
+    );
+
   // A shared monotonic counter prevents evicted scopes reusing epochs held by old entries.
   let epochCounter = 0;
   let listingsEpoch = 0;
@@ -4840,6 +5003,19 @@ const make = Effect.gen(function* () {
         (options?.recoverTransientFailure !== false || held.state === "merged")
       )
         return held;
+      const project =
+        options?.bypassCache !== true && input.allowStale !== false
+          ? yield* requireProject(input).pipe(Effect.option)
+          : Option.none<SupportedProject>();
+      if (Option.isSome(project)) {
+        const fresh = freshSummaryOf(
+          project.value,
+          input.number,
+          credentialNamespaceOf(input),
+          input.expectedAccountId,
+        );
+        if (fresh !== undefined) return { ...fresh, projectId: input.projectId };
+      }
       if (
         options?.bypassCache !== true &&
         input.allowStale !== false &&
@@ -4868,8 +5044,43 @@ const make = Effect.gen(function* () {
         ? summaryUncached(input)
         : persistedRead(input, "summary", summaryCodec, summaryUncached(input));
       const replacesHeld = shouldReplaceHeldSummary(key, value);
+      const forced = options?.bypassCache === true || input.allowStale === false;
       if (options?.bypassCache === true || replacesHeld) yield* putMeituanSummary(value);
       if (replacesHeld) yield* lastGoodSummary.record(key, value);
+      if (replacesHeld || forced) {
+        // A forced read skipped the fresh lookup above, so resolve the project now and overwrite
+        // any older fresh entry instead of leaving it behind.
+        const resolvedProject = Option.isSome(project)
+          ? project
+          : yield* requireProject(input).pipe(Effect.option);
+        if (Option.isSome(resolvedProject)) {
+          const { key: freshKey } = freshSummaryKeyOfProject(
+            resolvedProject.value,
+            input.number,
+            credentialNamespaceOf(input),
+            input.expectedAccountId,
+          );
+          if (forced) freshSummaries.delete(freshKey);
+          recordFreshSummary(
+            freshKey,
+            value,
+            resolvedProject.value,
+            input.number,
+            credentialNamespaceOf(input),
+            input.expectedAccountId,
+          );
+        } else if (forced) {
+          if (input.host !== undefined) {
+            forgetFreshSummaryRef(input.host, input.repository, input.number);
+          }
+          forgetFreshSummaries(
+            (entry) =>
+              entry.projectId === input.projectId &&
+              entry.number === input.number &&
+              entry.repository === input.repository.trim().toLowerCase(),
+          );
+        }
+      }
       return value;
     },
   );
@@ -5167,6 +5378,14 @@ const make = Effect.gen(function* () {
       previous === undefined || !headChanged
         ? previous
         : (({ checksState: _checksState, ...rest }) => rest)(previous);
+    // Detail reads carry checks for hosts where they are authoritative. Derive the rollup from
+    // them so a changed head or a missing last-good summary does not lose `checksState`.
+    const derivedChecksState = detailChecksAreAuthoritative(detail.provider, detail.checks)
+      ? (rollupCheckStatuses(
+          detail.checks.filter((check) => check.placeholder !== true).map((check) => check.status),
+        ) ?? undefined)
+      : undefined;
+    const checksState = derivedChecksState ?? (headChanged ? undefined : previous?.checksState);
     return {
       // Detail does not carry check summaries. Keep the last one while it belongs to this head.
       ...previousBase,
@@ -5193,6 +5412,7 @@ const make = Effect.gen(function* () {
       ...(headSha ? { headSha } : {}),
       ...(detail.mergeCommitSha?.trim() ? { mergeCommitSha: detail.mergeCommitSha.trim() } : {}),
       ...(detail.reviewDecision === undefined ? {} : { reviewDecision: detail.reviewDecision }),
+      ...(checksState === undefined ? {} : { checksState }),
     };
   };
   const shouldReplaceHeldSummary = (key: string, next: PullRequestSummary) =>
@@ -5326,17 +5546,32 @@ const make = Effect.gen(function* () {
     const key = refCacheKey(input);
     // Skip reads older than strict summaries; caching them would preserve regressions without asking the host again.
     const read = Cache.get(detailCache, key).pipe(
-      Effect.tap((value) => {
-        if (value.state === "merged") noteMerged(input);
-        const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
-        return noteDetailReading(input, summary).pipe(
-          Effect.andThen(
-            shouldReplaceHeldSummary(key, summary)
-              ? lastGoodSummary.record(key, summary)
-              : Effect.void,
-          ),
-        );
-      }),
+      Effect.tap((value) =>
+        Effect.gen(function* () {
+          if (value.state === "merged") noteMerged(input);
+          const summary = summaryFromDetail(value, lastGoodSummary.peek(key));
+          yield* noteDetailReading(input, summary);
+          if (!shouldReplaceHeldSummary(key, summary)) return;
+          yield* lastGoodSummary.record(key, summary);
+          const project = yield* requireProject(input).pipe(Effect.option);
+          if (Option.isSome(project)) {
+            const { key: freshKey } = freshSummaryKeyOfProject(
+              project.value,
+              input.number,
+              credentialNamespaceOf(input),
+              input.expectedAccountId,
+            );
+            recordFreshSummary(
+              freshKey,
+              summary,
+              project.value,
+              input.number,
+              credentialNamespaceOf(input),
+              input.expectedAccountId,
+            );
+          }
+        }),
+      ),
     );
     return input.allowStale === false
       ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
@@ -5621,8 +5856,11 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const invalidateRefCache = (ref: PullRequestRef) => {
+  const invalidateRefCache = (ref: PullRequestRef, project?: SupportedProject) => {
     const repoScope = repoRefScope(ref);
+    if (ref.host !== undefined) {
+      forgetFreshSummaryRef(ref.host, ref.repository, ref.number, project?.repositoryKey);
+    }
     return readCache.invalidateMany(
       repoScope === null ? [refScope(ref)] : [refScope(ref), repoScope],
     );
@@ -5781,6 +6019,19 @@ const make = Effect.gen(function* () {
       }
     }
     yield* readCache.invalidateMany(readCacheScopes);
+    for (const repository of repositories) {
+      forgetFreshSummaryRef(repository.host, repository.repository, ref.number);
+    }
+    if (ref.host !== undefined) forgetFreshSummaryRef(ref.host, ref.repository, ref.number);
+    if (project !== undefined) {
+      forgetFreshSummaryRef(project.host, project.repository, ref.number, project.repositoryKey);
+    }
+    if (canonicalRepo !== null) {
+      forgetFreshSummaryRef(canonicalRepo.host, canonicalRepo.repository, ref.number);
+    }
+    if (options?.inputRef?.host !== undefined) {
+      forgetFreshSummaryRef(options.inputRef.host, options.inputRef.repository, ref.number);
+    }
     if (project !== undefined) {
       forgetKnownSummaryReviewers(project.host, project.repository, ref.number);
     }
@@ -5891,6 +6142,7 @@ const make = Effect.gen(function* () {
     yield* forgetProviderReads();
     yield* readCache.invalidate(EVERY_READ_SCOPE);
     freshChecksDetails.clear();
+    freshSummaries.clear();
     knownSummaryHasReviewers.clear();
     if (Option.isSome(meituanCache)) {
       yield* meituanCache.value.invalidateNonTerminal(["pr", "pr_branch"]);
@@ -5927,6 +6179,7 @@ const make = Effect.gen(function* () {
     // edited with the host's CLI can be in any other, also one this project has no remote for.
     yield* Cache.invalidateAll(detailCache);
     freshChecksDetails.clear();
+    freshSummaries.clear();
     const indexFresh = yield* isWorkspaceRepoIndexFresh();
     const affectedProjectIds = new Set<ProjectId>([projectId]);
     const repositories: Array<PullRequestRefreshRepository> = [];
@@ -5997,10 +6250,12 @@ const make = Effect.gen(function* () {
     const readCacheScopes: Array<string> = [];
     for (const affectedProjectId of affectedProjectIds) {
       bumpProjectEpoch(affectedProjectId, epoch);
+      forgetFreshSummaryProject(affectedProjectId);
       readCacheScopes.push(`project:${affectedProjectId}`);
     }
     for (const repo of repositories) {
       bumpRepoEpoch(repo, epoch);
+      forgetFreshSummaryRepo(repo.host, repo.repository);
       const repoScope = repoScopeKey(repo);
       if (repoScope !== null) {
         readCacheScopes.push(repoScope);
@@ -6038,7 +6293,7 @@ const make = Effect.gen(function* () {
     (input) =>
       Effect.gen(function* () {
         const { project, ref } = yield* resolveCanonicalRef(input);
-        return yield* invalidateRefCache(ref).pipe(
+        return yield* invalidateRefCache(ref, project).pipe(
           Effect.andThen(method(input)),
           Effect.onExit((exit) =>
             mayHaveWritten(exit)
@@ -6047,7 +6302,7 @@ const make = Effect.gen(function* () {
                   project,
                   inputRef: input,
                 })
-              : invalidateRefCache(ref),
+              : invalidateRefCache(ref, project),
           ),
         );
       });
@@ -6171,10 +6426,10 @@ const make = Effect.gen(function* () {
     "PullRequestService.runActionAndInvalidate",
   )(function* (input) {
     const { project, ref } = yield* resolveCanonicalRef(input);
-    yield* invalidateRefCache(ref);
+    yield* invalidateRefCache(ref, project);
     // A refusal (e.g. a merge conflict) means readers hold stale state, so refresh them too.
     const { repository, summary } = yield* runAction(input).pipe(
-      Effect.ensuring(invalidateRefCache(ref)),
+      Effect.ensuring(invalidateRefCache(ref, project)),
       Effect.tapError(() =>
         invalidateRefAndEmit(ref, "mutation", {
           bumpListings: true,
@@ -6539,6 +6794,7 @@ const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
+    syncGroupIdentity,
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),
