@@ -4,6 +4,8 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
   ScopedThreadRef,
   SideThreadOpenTarget,
@@ -17,6 +19,8 @@ import { getClientSettings } from "../hooks/useSettings";
 import { linkedThreadRouteParams } from "../linkedThreadSurface";
 import { isElementOfAnyWindow } from "./ownerWindow";
 import { openPanelInPlace, rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "../state/presentation";
 import { isThreadPoppedOut } from "../threadPopoutStore";
 
 /** Whether an event started in the side chat pane (`data-side-chat-pane`), which the main chat ignores. */
@@ -58,22 +62,70 @@ export function resolveThreadOpenRoute(
   return parentRef;
 }
 
+/** Whether `targetRef` is the direct local or delegated parent of `panelRef`. */
+export function isDirectParentThread(
+  targetRef: ScopedThreadRef,
+  panelRef: ScopedThreadRef,
+  panelThread:
+    | (Partial<Pick<OrchestrationV2AppThread, "lineage">> & {
+        readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"] | null;
+      })
+    | null
+    | undefined,
+): boolean {
+  if (!panelThread) return false;
+  return (
+    (panelThread.lineage?.parentThreadId === targetRef.threadId &&
+      panelRef.environmentId === targetRef.environmentId) ||
+    (panelThread.delegatedFrom?.environmentId === targetRef.environmentId &&
+      panelThread.delegatedFrom?.threadId === targetRef.threadId)
+  );
+}
+
+/** Whether `targetRef` is listed among `panelRef`'s projected subagents (local, workflow, or remote). */
+export function matchesPanelSubagent(
+  targetRef: ScopedThreadRef,
+  panelRef: ScopedThreadRef,
+  subagents: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "childThreadId" | "remoteChild" | "workflow">
+  >,
+): boolean {
+  return subagents.some(
+    (agent) =>
+      (targetRef.environmentId === panelRef.environmentId &&
+        (agent.childThreadId === targetRef.threadId ||
+          agent.workflow?.agents.some((member) => member.childThreadId === targetRef.threadId))) ||
+      (agent.remoteChild?.environmentId === targetRef.environmentId &&
+        agent.remoteChild?.threadId === targetRef.threadId),
+  );
+}
+
 /**
- * Whether `panelRef`'s right panel can show `threadRef` as a tab: a thread of the same environment
- * that is not the one the panel belongs to. A thread pop-out shows one conversation, so its panel
- * takes none.
+ * Whether `panelRef`'s right panel can show `threadRef` as a tab: any connected thread other than
+ * the one the panel belongs to. A thread pop-out shows one conversation, so its panel takes none.
  */
-function canOpenThreadInPanel(
+export function canOpenThreadInPanel(
   threadRef: ScopedThreadRef,
   panelRef: ScopedThreadRef | null,
 ): panelRef is ScopedThreadRef {
   if (panelRef === null) return false;
   const host = rightPanelHostRef(panelRef);
-  return (
-    host.environmentId === threadRef.environmentId &&
-    host.threadId !== threadRef.threadId &&
-    !isThreadPoppedOut(host)
-  );
+  if (
+    (host.environmentId === threadRef.environmentId && host.threadId === threadRef.threadId) ||
+    isThreadPoppedOut(host)
+  ) {
+    return false;
+  }
+  if (host.environmentId !== threadRef.environmentId) {
+    const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+    if (
+      presentations.size > 0 &&
+      presentations.get(threadRef.environmentId)?.connection.phase !== "connected"
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -93,7 +145,7 @@ export function openSideThread(input: {
     panelAvailable: canOpenThreadInPanel(threadRef, panelRef),
   });
   if (target === "panel" && panelRef !== null) {
-    useRightPanelStore.getState().openThread(panelRef, threadRef.threadId);
+    useRightPanelStore.getState().openThread(panelRef, threadRef.threadId, threadRef.environmentId);
   } else {
     input.navigate(threadRef);
   }
@@ -109,7 +161,7 @@ export function openLinkedThreadRead(input: {
   readonly target: LinkedThreadTarget;
   readonly intent: SideThreadOpenIntent;
   readonly navigate: ReturnType<typeof useNavigate>;
-}) {
+}): SideThreadOpenTarget {
   const { panelRef, target } = input;
   const place = resolveSideThreadOpenTarget({
     preference: getClientSettings().sideThreadOpenTarget,
@@ -118,10 +170,11 @@ export function openLinkedThreadRead(input: {
   });
   if (place === "panel" && panelRef !== null) {
     useRightPanelStore.getState().openLinkedThread(panelRef, target);
-    return;
+    return place;
   }
   void input.navigate({
     to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
     params: linkedThreadRouteParams(target),
   });
+  return place;
 }

@@ -16,8 +16,11 @@ const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().by
 
 const state = vi.hoisted(() => ({
   reply: null as unknown,
+  local: null as unknown,
+  here: null as unknown,
   remote: null as unknown,
   cached: null as unknown,
+  subagents: [] as unknown[],
   linked: new Map<string, string>(),
   connected: [] as Array<string>,
 }));
@@ -26,17 +29,22 @@ vi.mock(import("../../state/threads"), async () => {
   const byEnvironment = new Map<string, Atom.Atom<unknown>>();
   return {
     environmentThreadShells: {
-      quietThreadShellAtom: (ref: { environmentId: string }) => {
-        let atom = byEnvironment.get(ref.environmentId);
+      quietThreadShellAtom: (ref: { environmentId: string; threadId: string }) => {
+        const key = `${ref.environmentId}:${ref.threadId}`;
+        let atom = byEnvironment.get(key);
         if (atom === undefined) {
           atom = EffectAtom.make(() =>
             ref.environmentId === "remote"
               ? state.remote
               : ref.environmentId === "saved-vm"
                 ? state.cached
-                : null,
+                : ref.threadId === "local-child"
+                  ? state.local
+                  : ref.threadId === "here"
+                    ? state.here
+                    : null,
           );
-          byEnvironment.set(ref.environmentId, atom);
+          byEnvironment.set(key, atom);
         }
         return atom;
       },
@@ -44,12 +52,18 @@ vi.mock(import("../../state/threads"), async () => {
   };
 });
 vi.mock(import("../../state/entities"), () => ({
-  readThreadShell: ((ref: { environmentId: string } | null) =>
+  readThreadShell: ((ref: { environmentId: string; threadId: string } | null) =>
     ref?.environmentId === "remote"
       ? state.remote
       : ref?.environmentId === "saved-vm"
         ? state.cached
-        : null) as never,
+        : ref?.threadId === "local-child"
+          ? state.local
+          : ref?.threadId === "here"
+            ? state.here
+            : null) as never,
+  readThreadProjectionThread: (() => null) as never,
+  readThreadSubagents: (() => state.subagents) as never,
   // oxlint-disable-next-line typescript/no-useless-default-assignment -- mirrors the real useThreadRefs(enabled = true), which callers may call with no argument
   useThreadRefs: (enabled = true) =>
     enabled
@@ -93,6 +107,9 @@ function setup() {
     AsyncResult.AsyncResult<Record<string, { title: string; projectId: ProjectId | null }>, string>
   >(AsyncResult.initial());
   state.reply = reply;
+  state.local = null;
+  state.here = null;
+  state.subagents = [];
   state.linked = new Map();
   state.cached = null;
   state.connected = ["environment", "remote"];
@@ -253,4 +270,154 @@ it("renders a Bot thread link as a Bot mention chip with the Bot pet icon", asyn
   expect(chip.element().getAttribute("data-bot-mention-chip")).toBe("true");
   expect(chip.element().querySelector("[data-bot-pet-style]")).not.toBeNull();
   expect(screen.container.querySelector('[aria-label="Essays project icon"]')).toBeNull();
+});
+
+it("opens a connected remote or local subagent thread link in the side panel, and in main view with the modifier", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment");
+  const remoteEnv = EnvironmentId.make("remote");
+  const remoteThreadId = ThreadId.make("remote-child");
+  const localChildId = ThreadId.make("local-child");
+  const unlistedChildId = ThreadId.make("unlisted-child");
+  const remoteWire = {
+    environmentId: remoteEnv,
+    id: remoteThreadId,
+    title: "Investigate GM3Pro",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: remoteThreadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    delegatedFrom: {
+      environmentId,
+      threadId: HERE.threadId,
+      title: "Parent",
+    },
+  };
+  state.remote = { ...remoteWire, source: remoteWire };
+  const localWire = {
+    environmentId,
+    id: localChildId,
+    title: "Local worker",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: HERE.threadId,
+      parentThreadId: HERE.threadId,
+      relationshipToParent: "subagent",
+    },
+  };
+  state.local = { ...localWire, source: localWire };
+  state.subagents = [{ childThreadId: unlistedChildId }];
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        threadRef={HERE}
+        link={{ environmentId: remoteEnv, threadId: remoteThreadId }}
+        label="Investigate GM3Pro"
+      />
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        threadRef={HERE}
+        link={{ environmentId, threadId: localChildId }}
+        label="Local worker"
+      />
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        threadRef={HERE}
+        link={{ environmentId, threadId: unlistedChildId }}
+        label="Unlisted worker"
+      />
+    </RegistryContext>,
+  );
+  const remoteChip = screen.getByRole("link", { name: "Thread, Investigate GM3Pro" });
+  await remoteChip.click();
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: "thread:remote:remote-child",
+    surfaces: [{ kind: "thread", threadId: remoteThreadId, environmentId: remoteEnv }],
+  });
+  expect(screen.router?.state.location.pathname).toBe("/");
+
+  const localChip = screen.getByRole("link", { name: "Thread, Local worker" });
+  await localChip.click();
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: `thread:${localChildId}`,
+  });
+
+  // An unloaded child still opens in the side panel when the host thread lists it as a subagent.
+  const unlistedChip = screen.getByRole("link", { name: "Thread, Unlisted worker" });
+  await unlistedChip.click();
+  expect(panel()).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: `thread:${unlistedChildId}`,
+  });
+
+  await remoteChip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/remote/remote-child"),
+  );
+});
+
+it("navigates to main view when a child thread links back to its direct parent", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment");
+  const remoteEnv = EnvironmentId.make("remote");
+  const parentThreadId = ThreadId.make("older-thread");
+  const hereWire = {
+    environmentId,
+    id: HERE.threadId,
+    title: "Delegated child",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: HERE.threadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    delegatedFrom: {
+      environmentId: remoteEnv,
+      threadId: parentThreadId,
+      title: "Remote parent",
+    },
+  };
+  state.here = { ...hereWire, source: hereWire };
+  const parentWire = {
+    environmentId: remoteEnv,
+    id: parentThreadId,
+    title: "Remote parent",
+    projectId: ProjectId.make("essay-project"),
+    lineage: {
+      rootThreadId: parentThreadId,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("root"),
+      threadId: ThreadId.make("grandparent"),
+      title: "Grandparent",
+    },
+  };
+  state.remote = { ...parentWire, source: parentWire };
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        threadRef={HERE}
+        link={{ environmentId: remoteEnv, threadId: parentThreadId }}
+        label="Remote parent"
+      />
+    </RegistryContext>,
+  );
+  const chip = screen.getByRole("link", { name: "Thread, Remote parent" });
+  await chip.click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/remote/older-thread"),
+  );
+  expect(panel().surfaces).toEqual([]);
 });

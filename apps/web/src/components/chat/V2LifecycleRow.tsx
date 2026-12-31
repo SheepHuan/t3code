@@ -557,8 +557,7 @@ function SubagentTimelineLink(props: {
     : threadId !== null
       ? (intent: SideThreadOpenIntent) => props.onOpenThread(threadId, undefined, intent)
       : (remoteOpener?.open ?? null);
-  // A task on a connected linked environment opens there, on the main screen only.
-  const panel = threadId !== null || remoteOpener?.mode === "linked";
+  const panel = threadId !== null || remoteOpener?.panelAvailable === true;
   const liveStatus = agent?.status ?? props.status;
   const status = props.event ? props.event.status : liveStatus;
   const requests = use(TimelineRowCtx)?.subagentRequests;

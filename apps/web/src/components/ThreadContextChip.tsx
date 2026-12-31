@@ -1,10 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { sideThreadKindOf, type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   effectiveBotName,
   type EnvironmentId,
   type ProjectId,
+  type ScopedThreadRef,
   type ThreadContextRecord,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -13,12 +15,25 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
+import { use } from "react";
 
+import { SideThreadsOpenContext, useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import {
+  canOpenThreadInPanel,
+  isDirectParentThread,
+  matchesPanelSubagent,
+  openSideThread,
+  resolveThreadOpenRoute,
+} from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
-import { readThreadShell, useProject } from "~/state/entities";
+import {
+  readThreadProjectionThread,
+  readThreadShell,
+  readThreadSubagents,
+  useProject,
+} from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -66,8 +81,25 @@ const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
 const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
   shell === null ? null : shell.projectId;
 
+function isSubagentChipTarget(
+  threadRef: ScopedThreadRef,
+  panelRef: ScopedThreadRef | null | undefined,
+  shell: EnvironmentThreadShell | null,
+): panelRef is ScopedThreadRef {
+  if (panelRef == null || !canOpenThreadInPanel(threadRef, panelRef)) return false;
+  const panelMeta = readThreadShell(panelRef) ?? readThreadProjectionThread(panelRef);
+  if (isDirectParentThread(threadRef, panelRef, panelMeta)) return false;
+  const targetMeta = shell?.source ?? shell ?? readThreadProjectionThread(threadRef);
+  const kind = sideThreadKindOf(targetMeta);
+  if (kind === "subagent" || kind === "provider-subagent") return true;
+  if (targetMeta !== null) return false;
+  return matchesPanelSubagent(threadRef, panelRef, readThreadSubagents(panelRef));
+}
+
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
+  /** The thread showing this chip; subagent links open in its side panel when available. */
+  panelRef?: ScopedThreadRef | null | undefined;
   projectId?: ProjectId | null;
   copyMarkdown?: string;
   unreadable?: boolean;
@@ -99,6 +131,22 @@ export function ThreadContextChip(props: {
     : shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const canOpenSideThreads = use(SideThreadsOpenContext);
+  const trigger = useSideThreadTrigger();
+  const openSubagentChip = (intent: SideThreadOpenIntent) => {
+    if (!props.panelRef) return;
+    openSideThread({
+      threadRef,
+      panelRef: props.panelRef,
+      intent,
+      navigate: (ref) =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(ref),
+        }),
+    });
+  };
+  const subagentTrigger = trigger(openSubagentChip);
   const linkRender =
     isBot && botIdentity?.botEnabled === true ? (
       <Link to="/bot" search={{ env: environmentId }} draggable={false} />
@@ -108,16 +156,76 @@ export function ThreadContextChip(props: {
         params={{ environmentId, threadId }}
         onClick={(event) => {
           const shell = readThreadShell(threadRef);
-          if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          // A side chat opens as a tab beside its parent, not as its own page.
+          if (shell?.lineage.sideChat === true) {
+            if (
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            ) {
+              return;
+            }
+            // A side chat opens as a tab beside its parent, not as its own page.
+            event.preventDefault();
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(
+                resolveThreadOpenRoute(threadRef, shell, view !== window),
+              ),
+            });
+            return;
+          }
+          if (
+            !canOpenSideThreads ||
+            event.button !== 0 ||
+            event.shiftKey ||
+            event.altKey ||
+            !isSubagentChipTarget(threadRef, props.panelRef, shell)
+          ) {
+            return;
+          }
           event.preventDefault();
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              resolveThreadOpenRoute(threadRef, shell, view !== window),
-            ),
-          });
+          subagentTrigger.onClick?.(event);
+        }}
+        onMouseDown={(event) => {
+          if (
+            !canOpenSideThreads ||
+            event.button !== 1 ||
+            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+          ) {
+            return;
+          }
+          subagentTrigger.onMouseDown?.(event);
+        }}
+        onAuxClick={(event) => {
+          if (
+            !canOpenSideThreads ||
+            event.button !== 1 ||
+            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+          ) {
+            return;
+          }
+          subagentTrigger.onAuxClick?.(event);
+        }}
+        onKeyDown={(event) => {
+          if (
+            !canOpenSideThreads ||
+            event.key !== "Enter" ||
+            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+          ) {
+            return;
+          }
+          subagentTrigger.onKeyDown?.(event);
+        }}
+        onContextMenu={(event) => {
+          if (
+            !canOpenSideThreads ||
+            !isSubagentChipTarget(threadRef, props.panelRef, readThreadShell(threadRef))
+          ) {
+            return;
+          }
+          subagentTrigger.onContextMenu?.(event);
         }}
         draggable={false}
       />

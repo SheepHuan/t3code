@@ -3,12 +3,17 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { linkedThreadSurface } from "../linkedThreadSurface";
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  threadSurfaceId,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { useConnectLinkedEnvironment } from "./linkedThreadView";
 
 const pairing = vi.hoisted(() => ({
   navigate: vi.fn(),
   finish: vi.fn(),
+  openSideThread: vi.fn(),
 }));
 
 vi.mock("@effect/atom-react", () => ({
@@ -45,32 +50,55 @@ vi.mock("./use-atom-command", () => ({
 }));
 vi.mock("./environments", () => ({}));
 vi.mock("./query", () => ({}));
-vi.mock("../lib/sideChatPane", () => ({}));
+vi.mock("../lib/sideChatPane", () => ({
+  openSideThread: (options: {
+    readonly threadRef: ReturnType<typeof scopeThreadRef>;
+    readonly panelRef: ReturnType<typeof scopeThreadRef> | null;
+    readonly intent?: string;
+  }) => {
+    pairing.openSideThread(options);
+    if (options.panelRef !== null && options.intent === "panel") {
+      useRightPanelStore
+        .getState()
+        .openThread(options.panelRef, options.threadRef.threadId, options.threadRef.environmentId);
+      return "panel";
+    }
+    return "main";
+  },
+}));
 
 const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-A"));
+const remoteRef = scopeThreadRef(EnvironmentId.make("env-2"), ThreadId.make("remote"));
 
 describe("useConnectLinkedEnvironment", () => {
   it.each([
     {
       choice: "switches tabs",
       act: () => useRightPanelStore.getState().activateSurface(ref, "diff"),
-      navigations: 0,
+      openSideCalls: 0,
+      activeSurfaceId: "diff",
       isOpen: true,
     },
     {
       choice: "hides the panel",
       act: () => useRightPanelStore.getState().close(ref),
-      navigations: 0,
+      openSideCalls: 0,
+      activeSurfaceId: "diff",
       isOpen: false,
     },
-    { choice: "keeps the linked tab selected", navigations: 1, isOpen: true },
+    {
+      choice: "keeps the linked tab selected",
+      openSideCalls: 1,
+      activeSurfaceId: threadSurfaceId(ref, remoteRef),
+      isOpen: true,
+    },
   ])(
     "respects the panel when the user $choice during pairing",
-    async ({ act, navigations, isOpen }) => {
+    async ({ act, openSideCalls, activeSurfaceId, isOpen }) => {
       const surface = linkedThreadSurface({
         viaEnvironmentId: ref.environmentId,
-        environmentId: EnvironmentId.make("env-2"),
-        threadId: ThreadId.make("remote"),
+        environmentId: remoteRef.environmentId,
+        threadId: remoteRef.threadId,
         label: "Remote",
         title: null,
       });
@@ -81,6 +109,7 @@ describe("useConnectLinkedEnvironment", () => {
       const requested = Promise.withResolvers<void>();
       const response = Promise.withResolvers<{ _tag: "Success" }>();
       pairing.navigate.mockClear();
+      pairing.openSideThread.mockClear();
       pairing.finish.mockImplementationOnce(() => {
         requested.resolve();
         return response.promise;
@@ -92,13 +121,17 @@ describe("useConnectLinkedEnvironment", () => {
       response.resolve({ _tag: "Success" });
 
       expect(await result).toEqual({ type: "connected" });
-      expect(pairing.navigate).toHaveBeenCalledTimes(navigations);
-      expect(
-        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref),
-      ).toMatchObject({
-        activeSurfaceId: "diff",
+      expect(pairing.navigate).not.toHaveBeenCalled();
+      expect(pairing.openSideThread).toHaveBeenCalledTimes(openSideCalls);
+      const panelState = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        ref,
+      );
+      expect(panelState).toMatchObject({
+        activeSurfaceId,
         isOpen,
       });
+      expect(panelState.surfaces.some((entry) => entry.id === surface.id)).toBe(false);
     },
   );
 });

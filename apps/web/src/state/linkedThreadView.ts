@@ -6,7 +6,12 @@ import {
   type LinkedThreadOpen,
   resolveLinkedThreadOpen,
 } from "@t3tools/client-runtime/linked-thread";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  SideThreadOpenTarget,
+  ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -17,7 +22,7 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { connectPairing, reachesEnvironment } from "../connection/onboarding";
-import { openLinkedThreadRead } from "../lib/sideChatPane";
+import { openLinkedThreadRead, openSideThread } from "../lib/sideChatPane";
 import type { LinkedThreadSurface } from "../linkedThreadSurface";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useEnvironment, readEnvironment } from "./environments";
@@ -52,9 +57,10 @@ export function useLinkedThreadOpen(
 }
 
 /**
- * How a click opens a thread `panelRef` says is on a linked environment: in place when this client
- * is connected there, else read-only through `panelRef`'s environment, in its right panel or on
- * the main screen as the click asks. A saved environment whose link is gone opens in place.
+ * How a click opens a thread `panelRef` says is on a linked environment: in the right panel or
+ * main screen as the click and setting ask—directly when this client is connected there, else
+ * read-only through `panelRef`'s environment. A saved environment whose link is gone opens
+ * directly.
  */
 export function useLinkedThreadOpener(
   panelRef: ScopedThreadRef,
@@ -68,18 +74,22 @@ export function useLinkedThreadOpener(
   title: string | null,
 ): {
   readonly mode: Exclude<LinkedThreadOpen, "unavailable">;
-  readonly open: (intent: SideThreadOpenIntent) => void;
+  /** False for a disconnected saved environment with no peer link, which opens on the main route to reconnect. */
+  readonly panelAvailable: boolean;
+  readonly open: (intent: SideThreadOpenIntent) => SideThreadOpenTarget;
 } | null {
   const navigate = useNavigate();
   const viaEnvironmentId = panelRef.environmentId;
   const own = useEnvironment(thread?.environmentId ?? null);
   const mode = useLinkedThreadOpen(viaEnvironmentId, thread?.environmentId ?? null);
   if (thread === undefined) return null;
+  const panelAvailable = mode === "linked" || own?.connection.phase === "connected";
   return {
     mode,
+    panelAvailable,
     open: (intent) => {
       if (mode === "linked") {
-        openLinkedThreadRead({
+        return openLinkedThreadRead({
           panelRef,
           target: {
             viaEnvironmentId,
@@ -91,14 +101,41 @@ export function useLinkedThreadOpener(
           intent,
           navigate,
         });
-        return;
       }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.threadId)),
+      const targetRef = scopeThreadRef(thread.environmentId, thread.threadId);
+      if (!panelAvailable) {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(targetRef),
+        });
+        return "main";
+      }
+      return openSideThread({
+        threadRef: targetRef,
+        panelRef,
+        intent,
+        navigate: (ref) =>
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(ref),
+          }),
       });
     },
   };
+}
+
+/** Reads the cached label of a linked environment without triggering a network request. */
+export function readLinkedEnvironmentLabel(
+  viaEnvironmentId: EnvironmentId,
+  environmentId: EnvironmentId,
+): string | null {
+  const own = readEnvironment(environmentId);
+  if (own?.label) return own.label;
+  const names = AsyncResult.getOrElse(
+    appAtomRegistry.get(peerLinkEnvironment.names({ environmentId: viaEnvironmentId, input: {} })),
+    () => null,
+  );
+  return names?.links.find((link) => link.environmentId === environmentId)?.label ?? null;
 }
 
 /**
@@ -309,15 +346,29 @@ export function useConnectLinkedEnvironment(
     if (outcome.type === "connected") {
       setState({ phase: "idle" });
       if (tabClosed) return outcome;
-      const shouldNavigate = stayed();
-      // The thread opens where every thread on a connected environment does, so its tab is done.
-      if (panelRef !== null) useRightPanelStore.getState().closeSurface(panelRef, surface.id);
-      if (!shouldNavigate) return outcome;
+      const shouldUpgrade = stayed();
+      const targetRef = scopeThreadRef(surface.environmentId, surface.threadId);
+      // Drop the dead read-only tab without pushing it to recently closed history.
+      if (panelRef !== null) useRightPanelStore.getState().removeSurface(panelRef, surface.id);
+      if (!shouldUpgrade) return outcome;
+      if (panelRef !== null) {
+        openSideThread({
+          threadRef: targetRef,
+          panelRef,
+          intent: "panel",
+          navigate: (ref) =>
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(ref),
+            }),
+        });
+        return outcome;
+      }
       void navigate({
         to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(surface.environmentId, surface.threadId)),
+        params: buildThreadRouteParams(targetRef),
         // The read-only page has nothing left to go back to.
-        replace: panelRef === null,
+        replace: true,
       });
       return outcome;
     }
