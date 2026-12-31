@@ -1531,6 +1531,11 @@ const layerMakeServer = Layer.unwrap(
             if (typeof address === "string" || !("port" in address)) return;
             const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
             const endpointRuntime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
+            yield* Effect.sleep("15 seconds").pipe(
+              Effect.andThen(cloudLink.checkRelayFailover),
+              Effect.forever,
+              Effect.forkScoped,
+            );
             const runManagedTunnelRecovery = yield* makeManagedTunnelRecovery({
               recover: (config, options) =>
                 cloudLink.recoverManagedTunnel(localOrigin, config, {

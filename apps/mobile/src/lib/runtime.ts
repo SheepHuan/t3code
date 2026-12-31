@@ -7,7 +7,7 @@ import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 
 import * as Dpop from "../features/cloud/dpop";
 import * as ManagedRelayLayer from "../features/cloud/managedRelayLayer";
-import { personalRelayFetch, restoreMobileRelay } from "../features/cloud/mobileRelay";
+import { restoreMobileRelay } from "../features/cloud/mobileRelay";
 import { activeRelayConfig } from "../features/cloud/publicConfig";
 import * as NativeWebSocket from "../native/nativeWebSocket";
 import * as Persistence from "../persistence/layer";
@@ -37,13 +37,9 @@ type RuntimeLayerSource =
 const layerRuntime = Layer.merge(
   Layer.unwrap(
     Effect.promise(prepareMobileRelay).pipe(
-      Effect.map(() => {
-        const { relayUrl, personalRelayUrl } = activeRelayConfig();
-        const relay = ManagedRelayLayer.layer(relayUrl ?? "http://relay.invalid");
-        return personalRelayUrl
-          ? relay.pipe(Layer.provide(Layer.fresh(layerRemoteHttpClient(personalRelayFetch))))
-          : relay;
-      }),
+      Effect.map(() =>
+        ManagedRelayLayer.layer(activeRelayConfig().relayUrl ?? "http://relay.invalid"),
+      ),
     ),
   ),
   NativeWebSocket.layer,

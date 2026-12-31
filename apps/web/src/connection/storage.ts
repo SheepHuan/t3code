@@ -1,4 +1,4 @@
-import { personalRelay, relayStorageKey } from "../cloud/personalRelay";
+import { personalRelays, relayStorageKey } from "../cloud/personalRelay";
 import {
   ConnectionCatalogDocument,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
@@ -682,7 +682,7 @@ export interface CatalogBackend {
 
 function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
   // Keep the tab's personal routes and bearer credentials out of the shared desktop catalog.
-  if (personalRelay) {
+  if (personalRelays.length) {
     const key = relayStorageKey("catalog");
     return {
       read: Effect.try({

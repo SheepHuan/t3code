@@ -7,7 +7,7 @@ import { CheckIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { APP_DISPLAY_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
-import { personalRelay } from "~/cloud/personalRelay";
+import { personalRelays } from "~/cloud/personalRelay";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "../env";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
@@ -51,7 +51,7 @@ export function HostedEmptyState() {
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            {localEnvironmentOff || personalRelay ? (
+            {localEnvironmentOff || personalRelays.length > 0 ? (
               <Button render={<Link to="/settings/connections" />} size="sm">
                 {t("Open Environments")}
               </Button>
@@ -65,7 +65,7 @@ export function HostedEmptyState() {
               variant="ghost"
               size="sm"
             >
-              {personalRelay ? <T>Personal relay</T> : <T>Use a personal relay</T>}
+              {personalRelays.length > 0 ? <T>Relay accounts</T> : <T>Use a personal relay</T>}
             </Button>
           </EmptyContent>
         </Empty>

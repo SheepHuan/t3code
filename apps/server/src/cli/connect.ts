@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { RelayOkResponse } from "@t3tools/contracts/relay";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
-import { loginPersonalRelay, logoutPersonalRelay } from "@t3tools/shared/personalRelay";
+import { logoutPersonalRelay } from "@t3tools/shared/personalRelay";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -24,7 +24,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as References from "effect/References";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
@@ -53,7 +52,6 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import { relayUrlConfig } from "../cloud/publicConfig.ts";
-import { publicRelayOrigin } from "../cloud/linkChecks.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
@@ -63,6 +61,14 @@ import {
   readPersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import {
+  ensureSingleRelay,
+  manageRelay,
+  printRelays,
+  readRelayState,
+  relayOrigin,
+  signInPersonalRelay,
+} from "./connectRelay.ts";
 import * as RunningServer from "./runningServer.ts";
 import { resolveHostCliHint } from "./invocation.ts";
 import * as CliService from "./service.ts";
@@ -74,23 +80,14 @@ const jsonFlag = Flag.Boolean("json").pipe(
 );
 
 export const personalRelayFlag = Flag.String("relay").pipe(
-  Flag.withDescription(
-    "Use a personal HTTPS relay. Enter its access key privately or set T3CODE_RELAY_TOKEN.",
-  ),
+  Flag.withDescription("使用个人 HTTPS 中继。可在终端输入访问密钥或设置 T3CODE_RELAY_TOKEN。"),
   Flag.optional,
 );
 
 export const checkRelayChoice = Effect.fn("cloud.cli.checkRelayChoice")(function* (
   relay: Option.Option<string>,
 ) {
-  const personalRelayUrl = Option.isSome(relay) ? publicRelayOrigin(relay.value) : null;
-  if (Option.isSome(relay) && !personalRelayUrl) {
-    return yield* new CliError.UserError({
-      cause: "invalid-relay",
-      userMessage:
-        "Use a public HTTPS origin for --relay, without credentials, path, query or fragment.",
-    });
-  }
+  const personalRelayUrl = Option.isSome(relay) ? yield* relayOrigin(relay.value) : null;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const session = yield* (yield* CliTokenManager.CloudCliTokenManager).personalSession;
   const installed = yield* secrets.get(RELAY_URL_SECRET);
@@ -105,7 +102,7 @@ export const checkRelayChoice = Effect.fn("cloud.cli.checkRelayChoice")(function
   ) {
     return yield* new CliError.UserError({
       cause: "relay-switch",
-      userMessage: "Run `t3 connect unlink` before switching relays.",
+      userMessage: "请运行 `t3 connect list` 查看中继，用 `t3 connect --relay URL` 添加备用中继。",
     });
   }
   return personalRelayUrl;
@@ -116,25 +113,7 @@ const encodePersonalSession = Schema.encodeEffect(Schema.fromJsonString(Schema.U
 const authorizePersonalRelay = Effect.fn("cloud.cli.authorizePersonalRelay")(function* (
   relayUrl: string,
 ) {
-  const key = yield* Config.Redacted("T3CODE_RELAY_TOKEN").pipe(Config.option);
-  if (Option.isNone(key) && !(process.stdin.isTTY && process.stdout.isTTY)) {
-    return yield* new CliError.UserError({
-      cause: "missing-relay-key",
-      userMessage:
-        "Set T3CODE_RELAY_TOKEN or run in a terminal to enter the personal relay access key.",
-    });
-  }
-  const credential = Option.isSome(key)
-    ? key.value
-    : yield* Prompt.run(Prompt.Hidden({ message: "Personal relay access key" }));
-  const session = yield* Effect.tryPromise({
-    try: () => loginPersonalRelay(relayUrl, Redacted.value(credential)),
-    catch: () =>
-      new CliError.UserError({
-        cause: "personal-relay-login",
-        userMessage: "Personal relay sign-in failed. Check the HTTPS origin and access key.",
-      }),
-  });
+  const session = yield* signInPersonalRelay(relayUrl);
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   yield* secrets.set(
     CliState.CLOUD_CLI_PERSONAL_RELAY_SECRET,
@@ -396,6 +375,7 @@ const runLiveCloudUnlink = Effect.fn("cloud.cli.run_live_unlink")(function* () {
   const result = yield* Effect.exit(
     RunningServer.serverClient(runtimeState.value.origin, [AuthRelayWriteScope]).pipe(
       Effect.flatMap((client) => client.connect.unlink({ headers: {} })),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.timeout(CLOUD_CLI_LIVE_SERVER_TIMEOUT),
       Effect.scoped,
     ),
@@ -567,6 +547,7 @@ const reportCloudDisconnectResults = Effect.fn("cloud.cli.report_disconnect_resu
 export const disconnectCloud = Effect.fn("cloud.cli.disconnect")(function* (options: {
   readonly clearAuthorization: boolean;
 }) {
+  yield* ensureSingleRelay;
   yield* CliState.setCliDesiredCloudLink(false);
   // Drop any open host request first, under its lock, so the server cannot
   // activate it after the live unlink below.
@@ -585,6 +566,8 @@ export const disconnectCloud = Effect.fn("cloud.cli.disconnect")(function* (opti
   const personal = yield* tokens.personalSession.pipe(Effect.orElseSucceed(() => null));
   const auth = yield* Effect.exit(tokens.relayAuthorization);
   const liveResult = yield* runLiveCloudUnlink();
+  // A standby may have arrived after the first check, causing the server to reject unlink.
+  if (liveResult.status === "failed") yield* ensureSingleRelay;
   const relayResult = yield* Effect.exit(Effect.flatMap(auth, unlinkRelayEnvironment));
   if (personal) {
     yield* Effect.tryPromise({
@@ -990,21 +973,69 @@ const connectPublishCommand = Command.make("publish", {
   ),
 );
 
+const connectListCommand = Command.make("list", {
+  ...projectLocationFlags,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("列出本机绑定的中继及其状态。"),
+  Command.withHandler((flags) =>
+    runCloudCommand(
+      flags,
+      Effect.flatMap(readRelayState, (state) => printRelays(state, flags.json)),
+      { quietLogs: flags.json },
+    ),
+  ),
+);
+
+const boundRelayFlag = Flag.String("relay").pipe(Flag.withDescription("已绑定的中继 HTTPS 地址。"));
+
+const relayCommand = (name: "switch" | "pause" | "resume" | "retry", description: string) =>
+  Command.make(name, {
+    ...projectLocationFlags,
+    relay: name === "retry" ? Flag.optional(boundRelayFlag) : Flag.map(boundRelayFlag, Option.some),
+    json: jsonFlag,
+  }).pipe(
+    Command.withDescription(description),
+    Command.withHandler((flags) =>
+      runCloudCommand(
+        flags,
+        Effect.gen(function* () {
+          if (name !== "pause") yield* requireConnectAllowed;
+          const state = yield* manageRelay(name === "switch" ? "activate" : name, flags.relay);
+          yield* printRelays(state, flags.json);
+        }),
+        { quietLogs: flags.json },
+      ),
+    ),
+  );
+
 const connectUnlinkCommand = Command.make("unlink", {
   ...projectLocationFlags,
+  relay: Flag.optional(boundRelayFlag),
 }).pipe(
   Command.withDescription(
-    "Disable T3 Connect. Personal relay sessions are cleared. T3 account sign-in is retained.",
+    "使用 --relay 仅移除指定备用中继的本地绑定。要移除当前中继，请先切换或在只剩一个绑定时省略 --relay。",
   ),
   Command.withHandler((flags) =>
-    runCloudCommand(flags, disconnectCloud({ clearAuthorization: false })),
+    runCloudCommand(
+      flags,
+      Effect.gen(function* () {
+        if (Option.isNone(flags.relay)) {
+          yield* disconnectCloud({ clearAuthorization: false });
+          return;
+        }
+        const state = yield* manageRelay("remove", flags.relay);
+        yield* Console.log("已移除本地绑定。如需删除远端记录，请在已登录该中继的客户端中解绑。");
+        yield* printRelays(state, false);
+      }),
+    ),
   ),
 );
 
 const connectLogoutCommand = Command.make("logout", {
   ...projectLocationFlags,
 }).pipe(
-  Command.withDescription("Disable T3 Connect and clear the stored CLI authorization."),
+  Command.withDescription("停用 T3 Connect 并清除 CLI 授权。请先移除所有备用中继。"),
   Command.withHandler((flags) =>
     runCloudCommand(flags, disconnectCloud({ clearAuthorization: true })),
   ),
@@ -1016,6 +1047,11 @@ export const connectSubcommands = [
   connectLinkCommand,
   connectPublishCommand,
   connectStatusCommand,
+  connectListCommand,
+  relayCommand("switch", "切换到指定中继，并停止当前隧道。").pipe(Command.withAlias("activate")),
+  relayCommand("pause", "暂停指定中继。"),
+  relayCommand("resume", "恢复指定中继。"),
+  relayCommand("retry", "立即重试中继连接。多个候选中继时请指定 --relay。"),
   connectUnlinkCommand,
   connectLogoutCommand,
 ] as const;

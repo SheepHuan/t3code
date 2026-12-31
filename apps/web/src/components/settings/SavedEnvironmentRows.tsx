@@ -68,6 +68,8 @@ import { hasCloudPublicConfig, hasRelayConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
 import { accessSettingTarget, tunnelOffQuestion } from "@t3tools/client-runtime/access-settings";
 import { requestConfirmDialog } from "~/confirmDialog";
+import { HostRelaySettings } from "./HostRelaySettings";
+import { primaryPersonalRelay } from "~/cloud/personalRelay";
 import { SignInButton, useAccessSettingsEnvironment } from "./AccessSettingsSection";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
@@ -759,11 +761,15 @@ function ConfiguredCloudLinkRow({
   );
   const turnOn = useT3ConnectTurnOn(environmentId);
   const accessSettings = useAccessSettingsEnvironment(environmentId);
+  const standbyWarning =
+    (cloudLinkState.data?.relays?.length ?? 0) > 1
+      ? gt`Remove standby relays before turning off T3 Connect.`
+      : null;
+  const activityRelayUrl = cloudLinkState.data?.activityRelayUrl;
   const tunnelOffBlocked =
     accessSettings?.connection.throughTunnel === true
       ? (accessSettingTarget("tunnel", accessSettings)?.blocked.off ?? null)
       : null;
-  // Turning on needs relay configuration permission; turning off works from anywhere.
   const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const [isUpdating, setIsUpdating] = useState(false);
   const [isUpdatingPreference, setIsUpdatingPreference] = useState(false);
@@ -915,7 +921,18 @@ function ConfiguredCloudLinkRow({
                       ? gt`T3 Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn T3 Connect on to repair it.`
                       : gt`Make this environment available to your other devices through T3 Connect.`
           }
-          status={operationError ?? cloudLinkState.error ?? reachabilityStatus}
+          status={
+            operationError ??
+            cloudLinkState.error ??
+            (standbyWarning ? (
+              <>
+                {reachabilityStatus}
+                <span className="block">{standbyWarning}</span>
+              </>
+            ) : (
+              reachabilityStatus
+            ))
+          }
           managed={managedTunnelActive ? undefined : connectDenial}
           control={
             signedOut ? (
@@ -926,10 +943,11 @@ function ConfiguredCloudLinkRow({
                 disabled={
                   switchDisabled ||
                   tunnelNeedsConfigure ||
-                  (managedTunnelActive && tunnelOffBlocked !== null)
+                  (managedTunnelActive && (standbyWarning !== null || tunnelOffBlocked !== null))
                 }
                 disabledReason={
                   disabledReason ??
+                  standbyWarning ??
                   (tunnelNeedsConfigure
                     ? configureReason
                     : managedTunnelActive && tunnelOffBlocked !== null
@@ -941,7 +959,11 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
-          {signedOut || !hasCloudPublicConfig() || connectDenial !== undefined ? null : (
+          {signedOut ||
+          cloudLinkState.data?.cloudUserId === "personal" ||
+          primaryPersonalRelay ||
+          !hasCloudPublicConfig() ||
+          connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}
         </SettingsRow>
@@ -956,9 +978,28 @@ function ConfiguredCloudLinkRow({
           description={gt`Run \`t3 connect link\` on the host, then restart T3 Code there.`}
         />
       )}
+      {cloudLinkState.data?.relays?.length ? (
+        <HostRelaySettings
+          environmentId={environmentId}
+          state={cloudLinkState.data}
+          canManage={
+            canManageRelay && cloudLinkState.data.linkableHere === true && turnOn.kind === "here"
+          }
+          busy={isBusy || cloudLinkState.isPending}
+          setBusy={setIsUpdating}
+          refresh={cloudLinkState.refresh}
+        />
+      ) : null}
       <SettingsRow
         title={setting("publish-agent-activity").title}
         description={messages(agentActivityPrivacyDisclosure)}
+        status={
+          activityRelayUrl ? (
+            <span className="break-all" data-privacy="project">
+              {gt`Push notifications via ${{ activityRelayUrl }}`}
+            </span>
+          ) : null
+        }
         managed={connectDenial}
         control={
           signedOut ? (
@@ -976,7 +1017,7 @@ function ConfiguredCloudLinkRow({
           )
         }
       />
-      {managedTunnelActive && !signedOut ? (
+      {managedTunnelActive && cloudLinkState.data?.cloudUserId !== "personal" && !signedOut ? (
         <SettingsRow
           title={setting("hold-webhooks-while-offline").title}
           description={gt`Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: T3 Connect only forwards requests and stores nothing.`}

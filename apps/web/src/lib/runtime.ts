@@ -9,17 +9,17 @@ import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer"
 
 import * as Dpop from "../cloud/dpop";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";
-import { resolveCloudPublicConfig } from "../cloud/publicConfig";
+import { officialRelayUrl, primaryPersonalRelay } from "../cloud/personalRelay";
 import * as ClientTracer from "../observability/clientTracer";
 
 function configuredRelayUrl(): string {
-  return resolveCloudPublicConfig().relayUrl ?? "http://relay.invalid";
+  return primaryPersonalRelay?.relayUrl ?? officialRelayUrl ?? "http://relay.invalid";
 }
 
 const layerHttpClient = layerRemoteHttpClient((input, init) => globalThis.fetch(input, init));
 // A 307/308 would forward the subject token in the exchange body. Without a fresh layer
 // Effect reuses the general HTTP client's fetch implementation and loses this restriction.
-const layerRelayHttpClient = layerRemoteHttpClient((input, init) =>
+export const layerRelayHttpClient = layerRemoteHttpClient((input, init) =>
   globalThis.fetch(input, { ...init, redirect: "error", credentials: "omit", cache: "no-store" }),
 ).pipe(Layer.fresh);
 

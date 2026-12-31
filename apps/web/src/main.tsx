@@ -7,7 +7,7 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
 import "./index.css";
 
-import { personalRelay } from "./cloud/personalRelay";
+import { primaryPersonalRelay } from "./cloud/personalRelay";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
@@ -21,7 +21,7 @@ import { chunkLoadState } from "./lib/chunkReloadGuard";
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
 
-if (personalRelay) setManagedRelaySession(appAtomRegistry, personalRelay);
+if (primaryPersonalRelay) setManagedRelaySession(appAtomRegistry, primaryPersonalRelay);
 const router = startAppServices();
 
 const cloudConfig = resolveCloudPublicConfig();

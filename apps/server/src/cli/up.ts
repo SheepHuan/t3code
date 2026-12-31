@@ -40,6 +40,7 @@ import {
   hostRequestFlags,
   requestHostEnrollment,
 } from "./connectRequest.ts";
+import { addStandbyIfLinked } from "./connectRelay.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import * as CliService from "./service.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
@@ -565,6 +566,10 @@ export const connectCommand = Command.make("connect", {
       command: "t3 connect --for you@example.com --json",
       description: "Ask to join that account. Approve from a signed-in device, even hours later.",
     },
+    {
+      command: "t3 connect --relay https://relay.example.com",
+      description: "绑定个人中继。已有绑定时添加为备用，不切换当前隧道。",
+    },
     { command: "t3 connect request status", description: "Check that request." },
   ]),
   Command.withHandler((flags) =>
@@ -589,6 +594,10 @@ export const connectCommand = Command.make("connect", {
             cause: "connect",
             userMessage: "--json needs --for.",
           });
+        }
+        if (Option.isSome(flags.relay)) {
+          yield* requireConnectAllowed;
+          if (yield* addStandbyIfLinked(flags.relay.value)) return;
         }
         return yield* setUp({
           ...flags,

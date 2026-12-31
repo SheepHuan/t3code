@@ -627,7 +627,22 @@ export function connectReachabilityHelpUrl(cause: EnvironmentConnectReachability
   return t3ConnectTroubleshootingUrl(REACHABILITY_SECTION[cause]);
 }
 
+export const EnvironmentCloudRelayAction = Schema.Struct({
+  relayUrl: Schema.String,
+  action: Schema.Literals(["activate", "pause", "resume", "remove", "retry"]),
+});
+export type EnvironmentCloudRelayAction = typeof EnvironmentCloudRelayAction.Type;
+
 export const EnvironmentCloudLinkStateResult = Schema.Struct({
+  activityRelayUrl: Schema.optional(Schema.String),
+  relays: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        relayUrl: Schema.String,
+        status: Schema.Literals(["active", "standby", "paused", "retrying", "revoked"]),
+      }),
+    ),
+  ),
   supportsPersonalRelay: Schema.optional(Schema.Boolean),
   linked: Schema.Boolean,
   cloudUserId: Schema.NullOr(Schema.String),
@@ -1159,6 +1174,14 @@ class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
       headers: OptionalBearerHeaders,
       success: EnvironmentCloudLinkStateResult,
       error: EnvironmentHttpCloudErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("manageRelay", "/api/connect/relays", {
+      headers: OptionalBearerHeaders,
+      payload: EnvironmentCloudRelayAction,
+      success: EnvironmentCloudLinkStateResult,
+      error: [...EnvironmentHttpCloudErrors, EnvironmentCloudEndpointUnavailableError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

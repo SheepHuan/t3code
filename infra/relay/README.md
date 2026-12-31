@@ -34,9 +34,13 @@ Check `https://relay.example.com/health` for `{"ok":true,"service":"relay"}`. Us
 
 ## Linking and recovery
 
-1. On a host running this version, run `t3 connect --relay https://relay.example.com`. Enter the master key at the hidden prompt. For automation inject `T3CODE_RELAY_TOKEN` just for this command through a secret manager.
-2. On another client, choose **Use a personal relay** in **Settings → Sharing & access** or the mobile account screen. Enter the same origin and key. Verify the host appears and connects.
-3. Before moving a host between relays, unlink it in the original mode or run `t3 connect unlink`. Run `t3 connect` to use the configured official service. Signing out of a client switches that client back and leaves other clients and host links in place.
+1. For the official service as primary, start with `t3 connect`. Keep the host running and run `t3 connect --relay https://relay.example.com` to add a personal standby. For a personal primary, use that command on an unlinked host. Enter the key at the hidden prompt or inject `T3CODE_RELAY_TOKEN` just for this command through a secret manager.
+2. Sign in to the same relays on every client that needs failover. Add personal accounts in **Settings → Sharing & access** or on the mobile account screen. Signing in to an account on a client does not bind the host. You can also add a standby from the host's relay settings.
+3. Check `t3 connect list`. To test failover while you still have local access, run `t3 connect switch --relay https://relay.example.com`. Expect a short interruption as the host stops its current connector and starts the next. All remote clients need access to the selected relay. Direct connections remain independent.
+
+Only one connector runs. Linking a standby can reserve a Cloudflare hostname and tunnel even while its connector is stopped. After repeated reachability failures, the host tries enabled standbys in order. It retries the previous relay's registration in the background. A recovered relay remains on standby until needed or selected. Registration confirms the binding, but only starting the connector tests the full network path.
+
+Use `t3 connect pause --relay URL`, `resume --relay URL` or `retry --relay URL` on a standby. Switch away from the active relay before removing it. `t3 connect unlink --relay URL` removes the local standby binding. Remove any remaining remote record from the corresponding account. With a single binding, use `t3 connect unlink`.
 
 Sessions last 30 days. Web and desktop keep the session for the window. Mobile uses secure storage. D1 stores refresh token hashes. Sign out while online to revoke the session. If a device is lost or the key leaks, rotate the master key and run `npx wrangler@4 d1 execute personal-relay --remote --command="DELETE FROM personal_sessions"` to revoke all relay sessions. Also revoke existing environment sessions on the affected hosts. Unlink hosts before deleting the Worker or database so it can remove managed DNS records and tunnels.
 

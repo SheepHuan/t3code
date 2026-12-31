@@ -140,6 +140,15 @@ export const layer = HttpApiBuilder.group(
           return { ...state, linkableHere, supportsPersonalRelay: true };
         }),
       )
+      .handle("manageRelay", ({ payload }) =>
+        Effect.gen(function* () {
+          yield* requireEnvironmentScope(AuthRelayReadScope);
+          yield* requireEnvironmentScope(AuthRelayConfigureScope);
+          yield* requireEnvironmentScope(AuthRelayWriteScope);
+          const state = yield* toHttpErrorOrUnavailable(cloudLink.manageRelay(payload));
+          return { ...state, linkableHere: true, supportsPersonalRelay: true };
+        }),
+      )
       .handle("checkReachability", () =>
         requireEnvironmentScope(AuthRelayReadScope).pipe(Effect.andThen(reachability.check)),
       )

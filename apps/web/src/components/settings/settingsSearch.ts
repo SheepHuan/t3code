@@ -2093,9 +2093,9 @@ const SETTINGS_ROWS = [
   },
   {
     id: "relay-mode",
-    title: msg("Relay mode"),
+    title: msg("Relay accounts"),
     to: "/settings/access",
-    searchTerms: [msg("personal relay URL key sign in official T3 Connect")],
+    searchTerms: [msg("personal relay URL key sign in official T3 Connect backup failover")],
   },
   {
     id: "t3-connect",

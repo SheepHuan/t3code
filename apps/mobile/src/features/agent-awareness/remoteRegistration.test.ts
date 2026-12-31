@@ -49,6 +49,10 @@ import {
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+vi.mock("expo/fetch", () => ({
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+}));
+
 vi.mock("./androidNotifications", () => ({
   supportsAndroidAgentNotifications: vi.fn(() => true),
   androidFirebaseProjectId: vi.fn(),
