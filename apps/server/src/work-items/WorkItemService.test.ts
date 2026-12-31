@@ -5723,6 +5723,8 @@ it.live(
       let failSetupOnce = true;
       let stuckStop = false;
       let touchProtectedOnce = false;
+      let failCheckpointOnce = false;
+      let addLiveAnswerOnce = false;
       const sentMessageIds: string[] = [];
       const sentTexts: string[] = [];
       const launchedThreadIds: string[] = [];
@@ -5796,12 +5798,36 @@ it.live(
                 status,
                 checkpointId: status === "completed" ? checkpointId : null,
               };
+              const failedCheckpoint = status === "completed" && failCheckpointOnce;
+              if (failedCheckpoint) failCheckpointOnce = false;
+              const liveReply = status === "completed" && addLiveAnswerOnce;
+              if (liveReply) addLiveAnswerOnce = false;
               current = {
                 ...current,
                 runs: [...current.runs, run],
+                messages: liveReply
+                  ? [
+                      ...current.messages,
+                      {
+                        id: MessageId.make("async-answer:req-1"),
+                        threadId: input.threadId,
+                        runId: id,
+                        nodeId: null,
+                        role: "user" as const,
+                        text: "Yes, keep going",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user" as const,
+                        creationSource: "web" as const,
+                        createdAt: DateTime.makeUnsafe(now),
+                        updatedAt: DateTime.makeUnsafe(now),
+                      },
+                    ]
+                  : current.messages,
                 checkpoints:
                   status === "completed"
                     ? [
+                        ...current.checkpoints,
                         {
                           id: checkpointId,
                           threadId: input.threadId,
@@ -5809,15 +5835,15 @@ it.live(
                           runId: id,
                           nodeId: NodeId.make("root"),
                           parentCheckpointId: null,
-                          ordinalWithinScope: 1,
-                          appRunOrdinal: 1,
+                          ordinalWithinScope: current.checkpoints.length + 1,
+                          appRunOrdinal: current.checkpoints.length + 1,
                           ref: CheckpointRef.make("refs/test"),
-                          status: "ready",
+                          status: failedCheckpoint ? ("error" as const) : ("ready" as const),
                           files: [],
                           capturedAt: DateTime.makeUnsafe(now),
                         },
                       ]
-                    : [],
+                    : current.checkpoints,
               };
               return {
                 run,
@@ -6226,6 +6252,7 @@ it.live(
         `;
         const protItem = (yield* create(service, "protected-resume")).item;
         touchProtectedOnce = true;
+        addLiveAnswerOnce = true;
         nextTurnStatus = "completed";
         const protStarted = yield* verification.start({
           commandId: command("start-protected-resume"),
@@ -6247,6 +6274,32 @@ it.live(
         const protPassed = yield* settled(protPaused.id);
         assert.equal(protPassed.status, "passed");
         assert.include(sentTexts.at(-1)!, "Protected path:");
+
+        // Persisted non-ready checkpoint pauses with checkpoint_unavailable; resume must dispatch a
+        // fresh :r1 retry turn instead of looping on the same failed checkpoint.
+        const ckptItem = (yield* create(service, "failed-ckpt-resume")).item;
+        failCheckpointOnce = true;
+        nextTurnStatus = "completed";
+        const ckptStarted = yield* verification.start({
+          commandId: command("start-failed-ckpt"),
+          workItemId: ckptItem.id,
+          specRevision: 1,
+          spec,
+          participant: verificationInput(ckptItem, "start-failed-ckpt").participant!,
+        });
+        const ckptPaused = yield* settled(ckptStarted.run.id);
+        assert.equal(ckptPaused.status, "paused");
+        assert.equal(ckptPaused.latestReasonCode, "checkpoint_unavailable");
+        const beforeRetryCount = sentMessageIds.length;
+        yield* verification.resume({
+          runId: ckptPaused.id,
+          expectedVersion: ckptPaused.version,
+          action: "resume",
+        });
+        const ckptPassed = yield* settled(ckptPaused.id);
+        assert.equal(ckptPassed.status, "passed");
+        assert.equal(sentMessageIds.length, beforeRetryCount + 1);
+        assert.isTrue(sentMessageIds.at(-1)!.endsWith(":r1"));
 
         // Revoking removes the approvals from inspectProject.
         const revokedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
