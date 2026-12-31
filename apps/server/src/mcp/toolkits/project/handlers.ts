@@ -105,7 +105,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { resolveImportedModelSelection } from "./importModelSelection.ts";
-import { watchBotLaunchedThreadInSettings } from "../botSupervisionLists.ts";
+import { watchBotLaunchedThreadInSettings } from "../../../assistant/botSupervisionLists.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
