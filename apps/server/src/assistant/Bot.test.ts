@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   CommandId,
+  VerificationRunId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
@@ -114,6 +115,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
@@ -1699,6 +1701,13 @@ describe("BotWatchReactor", () => {
           yield* hub.publish(runSettled(workerThreadId, "completed", true));
           yield* hub.publish(runSettled(subagentThreadId, "completed"));
           yield* hub.publish(runSettled(excludedThreadId, "completed"));
+
+          yield* hub.publish({
+            ...runSettled(workerThreadId, "failed"),
+            verificationRunId: "verification",
+          });
+          yield* advanceCoalesce;
+          assert.equal(yield* Queue.size(wakes), 0);
 
           // Two supervised events within the 2-second coalesce window.
           yield* hub.publish(runSettled(workerThreadId, "completed"));
@@ -8134,7 +8143,19 @@ describe("BotWatchdogService", () => {
             botGlobalSupervision: true,
             botAutoRemediate: true,
           },
-          shells: [botShell, failingShell, snoozedShell],
+          shells: [
+            botShell,
+            failingShell,
+            snoozedShell,
+            {
+              ...failingShell,
+              id: ThreadId.make("verification"),
+              verificationRun: {
+                runId: VerificationRunId.make("verification"),
+                workItemId: WorkItemId.make("item"),
+              },
+            },
+          ],
           recordsByThread: new Map([
             [failingId, makeWatchdogRecords(failingShell)],
             [snoozedId, makeWatchdogRecords(snoozedShell)],
@@ -8161,6 +8182,7 @@ describe("BotWatchdogService", () => {
             yield* TestClock.adjust("45 seconds");
           }
           let snapshot = yield* watchdog.getSnapshot();
+          assert.isFalse(snapshot.targets.some((entry) => entry.threadId === "verification"));
           let target = snapshot.targets.find((entry) => entry.threadId === failingId);
           assert.equal(target?.circuitState, "closed");
           assert.equal(target?.recoveryCount, 0);
@@ -9916,6 +9938,7 @@ function makeSupervisionLaneTestLayer(input: {
     | undefined;
   readonly dispatchFailureFor?: ((command: OrchestrationV2Command) => boolean) | undefined;
   readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem> | undefined;
+  readonly threadShellLookups?: Array<ThreadId>;
   readonly shellSnapshotOptions?:
     | Array<ProjectionStore.ShellSnapshotOptions | undefined>
     | undefined;
@@ -9933,10 +9956,12 @@ function makeSupervisionLaneTestLayer(input: {
   const dispatches: Array<ThreadManagementService.ThreadManagementSendInput> = [];
   const commands: Array<OrchestrationV2Command> = [];
   const projectionLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-    getThreadShell: (threadId) =>
-      (input.onGetThreadShell?.(threadId) ?? Effect.void).pipe(
+    getThreadShell: (threadId) => {
+      input.threadShellLookups?.push(threadId);
+      return (input.onGetThreadShell?.(threadId) ?? Effect.void).pipe(
         Effect.andThen(Effect.succeed(shells.get(threadId) ?? null)),
-      ),
+      );
+    },
     getThreadRecords: (threadId) => {
       const shell = shells.get(threadId);
       return Effect.succeed(
@@ -10502,6 +10527,22 @@ function makeLaneMock(input: {
     clearLocalDeliveryDeferral: (targetThreadId) =>
       Effect.sync(() => input.deferredLocalThreads?.delete(targetThreadId) ?? false),
     getRouterOverview: () =>
+      Effect.gen(function* () {
+        if (input.routerOverview !== undefined) return input.routerOverview;
+        const total = yield* Ref.get(input.bypassRef);
+        return {
+          enabled: true,
+          botThreadId: input.botThreadId,
+          routerContextTokens: null,
+          routerContextWindowTokens: null,
+          totalBypassedEventCount: NonNegativeInt.make(total),
+          totalEscalatedEventCount: NonNegativeInt.make(0),
+          inboxItems: [] as Array<BotRouterInboxItem>,
+          lanes: [],
+          updatedAt: NOW_ISO,
+        };
+      }),
+    getRouterOverviewReadOnly: () =>
       Effect.gen(function* () {
         if (input.routerOverview !== undefined) return input.routerOverview;
         const total = yield* Ref.get(input.bypassRef);
@@ -13076,7 +13117,7 @@ describe("BotSupervisionLaneService", () => {
   );
 
   it.effect(
-    "narrows global overview snapshot to listed unsettled threads and batches missing delivery target lookups",
+    "narrows global overview snapshot to listed unsettled threads and batches missing lane and delivery lookups",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -13087,6 +13128,9 @@ describe("BotSupervisionLaneService", () => {
         const botThreadId = ThreadId.make("bot:overview-global-narrow");
         const projectId = ProjectId.make("project:app");
         const activeTargetId = ThreadId.make("thread:overview-active");
+        const otherTargetId = ThreadId.make("thread:overview-other");
+        const laneIds = [botLaneThreadIdFor(activeTargetId), botLaneThreadIdFor(otherTargetId)];
+        const threadShellLookups: Array<ThreadId> = [];
         const settledDeliveryId = ThreadId.make("thread:overview-settled-delivery");
         const subagentId = ThreadId.make("thread:overview-subagent");
         const sideChatId = ThreadId.make("thread:overview-side-chat");
@@ -13108,6 +13152,8 @@ describe("BotSupervisionLaneService", () => {
               worktreePath: `${baseDir}/scratch/bot`,
             }),
             makeThreadShell({ id: activeTargetId, projectId, title: "Active target" }),
+            makeThreadShell({ id: otherTargetId, projectId, title: "Other target" }),
+            makeThreadShell({ id: laneIds[0]!, projectId, title: "Active lane" }),
             makeThreadShell({
               id: settledDeliveryId,
               projectId,
@@ -13129,6 +13175,8 @@ describe("BotSupervisionLaneService", () => {
             }),
           ],
           shellSnapshotOptions,
+          threadShellLookups,
+          listedOnlyExcludeThreadIds: laneIds,
         });
         const layer = fixture.layer.pipe(
           Layer.provide(
@@ -13140,13 +13188,18 @@ describe("BotSupervisionLaneService", () => {
 
         yield* Effect.gen(function* () {
           const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
-          const first = yield* lane.getRouterOverview();
+          const first = yield* lane.getRouterOverviewReadOnly();
           assert.deepEqual(shellSnapshotOptions, [
             { location: "active", listedOnly: true, unsettledOnly: true },
+            { threadIds: laneIds },
           ]);
+          assert.deepEqual(threadShellLookups, []);
           assert.deepEqual(
-            first.lanes.map((entry) => entry.targetThreadId),
-            [activeTargetId],
+            first.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [
+              [activeTargetId, true, null],
+              [otherTargetId, false, null],
+            ],
           );
 
           shellSnapshotOptions.length = 0;
@@ -13155,16 +13208,115 @@ describe("BotSupervisionLaneService", () => {
           assert.deepEqual(shellSnapshotOptions, [
             { location: "active", listedOnly: true, unsettledOnly: true },
             { location: "active", threadIds: [settledDeliveryId] },
+            { threadIds: laneIds },
           ]);
+          assert.deepEqual(threadShellLookups, []);
+          assert.isTrue(second.lanes.every((entry) => entry.lanePath !== null));
           assert.deepEqual(
             second.lanes.map((entry) => entry.targetThreadId),
-            [activeTargetId],
+            [activeTargetId, otherTargetId],
           );
           const deliveryItem = second.inboxItems.find((item) => item.kind === "delivery_attention");
           assert.equal(deliveryItem?.targetThreadId, settledDeliveryId);
           assert.equal(deliveryItem?.laneThreadId, botLaneThreadIdFor(settledDeliveryId));
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("counts archived lanes without supervising archived targets in either mode", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:app");
+      const targetId = ThreadId.make("thread:active");
+      const archivedId = ThreadId.make("thread:archived");
+      for (const botGlobalSupervision of [false, true]) {
+        const threadShellLookups: Array<ThreadId> = [];
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir: yield* fs.makeTempDirectoryScoped({ prefix: "bot-archived-lane-" }),
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId: ThreadId.make("bot:archived-lane"),
+            botGlobalSupervision,
+            botWatchedThreadIds: [targetId, archivedId],
+          },
+          shells: [
+            makeThreadShell({ id: targetId, projectId, title: "Active" }),
+            makeThreadShell({ id: archivedId, projectId, title: "Archived", archivedAt: NOW_UTC }),
+            makeThreadShell({
+              id: botLaneThreadIdFor(targetId),
+              projectId,
+              title: "Archived lane",
+              archivedAt: NOW_UTC,
+            }),
+          ],
+          threadShellLookups,
+        });
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const overview = yield* lane.getRouterOverviewReadOnly();
+          assert.deepEqual(
+            overview.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [[targetId, true, null]],
+          );
+          assert.deepEqual(threadShellLookups, []);
+        }).pipe(Effect.provide(fixture.layer));
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("falls back to individual lane reads only when the lane batch fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:app");
+      const targetId = ThreadId.make("thread:with-lane");
+      const otherId = ThreadId.make("thread:no-lane");
+      const laneId = botLaneThreadIdFor(targetId);
+      const targets = [
+        makeThreadShell({ id: targetId, projectId, title: "First" }),
+        makeThreadShell({ id: otherId, projectId, title: "Second" }),
+      ];
+      const shells = [
+        ...targets,
+        makeThreadShell({ id: laneId, projectId, title: "Archived lane", archivedAt: NOW_UTC }),
+      ];
+      const readSnapshot = makeReactorShellSnapshotReader(new Map(shells.map((s) => [s.id, s])));
+      const threadShellLookups: Array<ThreadId> = [];
+      let failBatch = true;
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir: yield* fs.makeTempDirectoryScoped({ prefix: "bot-lane-fallback-" }),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId: ThreadId.make("bot:lane-fallback"),
+          botGlobalSupervision: true,
+        },
+        shells,
+        threadShellLookups,
+        getShellSnapshot: (options) => {
+          if (failBatch && options?.threadIds?.includes(laneId)) {
+            failBatch = false;
+            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId: laneId }));
+          }
+          return readSnapshot(options);
+        },
+      });
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        for (const expectedReads of [[laneId, botLaneThreadIdFor(otherId)], []]) {
+          threadShellLookups.length = 0;
+          const overview = yield* lane.getRouterOverviewReadOnly();
+          assert.deepEqual(threadShellLookups, expectedReads);
+          assert.deepEqual(
+            overview.lanes.map((entry) => [entry.targetThreadId, entry.laneExists, entry.lanePath]),
+            [
+              [targetId, true, null],
+              [otherId, false, null],
+            ],
+          );
+        }
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -13230,7 +13382,8 @@ describe("BotSupervisionLaneService", () => {
           });
 
           const first = yield* lane.getRouterOverview();
-          assert.equal(shellSnapshotOptions.length, 1);
+          assert.equal(shellSnapshotOptions.length, 2);
+          assert.deepEqual(shellSnapshotOptions[1], { threadIds: [botLaneThreadIdFor(watchedId)] });
           assert.equal(shellSnapshotOptions[0]?.location, "active");
           assert.deepEqual(
             [...(shellSnapshotOptions[0]?.threadIds ?? [])].toSorted(),
@@ -22711,6 +22864,8 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         botThreadId,
         botLaunchedThreadsRef,
       });
+      const rollbackCalls: string[] = [];
+      let rejectAttachOnce = false;
       const workItems = Layer.mock(WorkItems.WorkItemService)({
         mutate: (input) =>
           Effect.sync(() => {
@@ -22740,7 +22895,14 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               .slice(0, input.limit ?? 100),
           ),
         attachTodoThread: (input) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            if (rejectAttachOnce) {
+              rejectAttachOnce = false;
+              return yield* new WorkItemError({
+                code: "invalid_state",
+                message: "Cannot start Todo while verification is active.",
+              });
+            }
             const current = store.get(input.id)!;
             const next = {
               ...current,
@@ -22770,6 +22932,25 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               Effect.succeed(
                 id === botThreadId ? botShell : id === codingThreadId ? codingShell : null,
               ),
+            interruptThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("interrupt");
+                return { type: "no_active_run" as const };
+              }),
+            stopDelegatedTasks: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("stopDelegated");
+              }),
+            forceStopThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("forceStop");
+                return { status: "idle" } as never;
+              }),
+            closeThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("archive");
+                return { sequence: 1 };
+              }),
           }),
         ),
         Layer.provide(
@@ -22862,6 +23043,35 @@ describe("Bot delivery blockers and zero-form Todos", () => {
       const listed = yield* call({ action: "list" });
       assert.equal((JSON.parse(listed.text) as { items: ReadonlyArray<WorkItem> }).items.length, 1);
 
+      store.set(createdItem.id, {
+        ...createdItem,
+        verification: {
+          runId: VerificationRunId.make("verification"),
+          mode: "agent_loop",
+          parentRunId: null,
+          threadId: null,
+          specRevision: 1,
+          status: "stopping",
+          attemptCount: 1,
+          maxAttempts: 3,
+          latestReasonCode: null,
+          verifiedAttemptId: null,
+          verifiedBundleSha: null,
+          staleReason: null,
+          stale: false,
+          updatedAt: NOW_ISO,
+          repoCount: 1,
+        },
+      });
+      const blocked = yield* call({
+        action: "start",
+        id: createdItem.id,
+        projectId: codeProjectId,
+      });
+      assert.isTrue(blocked.result.isError);
+      assert.include(blocked.text, "verification");
+      assert.isEmpty(launchInputs);
+      store.set(createdItem.id, createdItem);
       const started = yield* call({
         action: "start",
         id: createdItem.id,
@@ -22916,6 +23126,23 @@ describe("Bot delivery blockers and zero-form Todos", () => {
 
       const archived = yield* call({ action: "archive", id: createdItem.id });
       assert.notEqual(archived.result.isError, true, archived.text);
+
+      const racedCreated = yield* call({ action: "create", title: "Raced todo" });
+      const racedItem = (JSON.parse(racedCreated.text) as { item: WorkItem }).item;
+      const watchedBefore = updateSettingsCalls.length;
+      const supervisedBefore = (yield* Ref.get(botLaunchedThreadsRef)).length;
+      rejectAttachOnce = true;
+      const raced = yield* call({
+        action: "start",
+        id: racedItem.id,
+        projectId: codeProjectId,
+        prompt: "Race test",
+      });
+      assert.isTrue(raced.result.isError);
+      assert.deepEqual(rollbackCalls, ["interrupt", "stopDelegated", "forceStop", "archive"]);
+      assert.equal(updateSettingsCalls.length, watchedBefore);
+      assert.equal((yield* Ref.get(botLaunchedThreadsRef)).length, supervisedBefore);
+      yield* call({ action: "archive", id: racedItem.id });
       assert.equal((JSON.parse(archived.text) as { item: WorkItem }).item.archived, true);
       const empty = yield* call({ action: "list" });
       assert.equal((JSON.parse(empty.text) as { items: ReadonlyArray<WorkItem> }).items.length, 0);
@@ -47253,6 +47480,7 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           Sqlite.layerMemory,
         );
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(ThreadIssueService.layer),
           Layer.provideMerge(ProjectStore.layer),
           Layer.provide(workItemsDeps),

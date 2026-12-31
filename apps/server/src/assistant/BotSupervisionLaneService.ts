@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   BOT_ROUTER_INBOX_KIND_PRIORITY,
   BotLaneEnsureError,
@@ -58,7 +59,6 @@ import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -70,7 +70,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
-import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -110,6 +109,15 @@ import {
 } from "./botSupervisionReconcile.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
 import { formatBotReplyLanguageDirective, resolveBotWorkspaceDir } from "./botCharter.ts";
+import {
+  INBOX_STATE_VERSION,
+  decodeInboxState,
+  emptyInboxState,
+  encodeInboxState,
+  isValidPersistedMillis,
+  type PersistedDeferredLocalHold,
+  type PersistedInboxEntry,
+} from "./botPersistedSchemas.ts";
 
 const MAX_INBOX_ITEMS = 100;
 const MAX_DELIVERY_BLOCKERS = 20;
@@ -120,61 +128,17 @@ const MAX_PERSISTED_BOT_LAUNCHED_THREAD_IDS = 500;
 const MAX_PERSISTED_SUPPRESSED_COMPLETION_WAKE_THREAD_IDS = 500;
 const MAX_PERSISTED_DEFERRED_LOCAL_THREAD_IDS = 500;
 const MILESTONE_READY_STALE_AFTER_MS = 72 * 60 * 60 * 1_000;
-const INBOX_STATE_VERSION = 1;
 const APPROVAL_PROMPT_MAX_CHARS = 1_600;
 const APPROVAL_REASON_MAX_CHARS = 600;
 const INBOX_RECENT_MESSAGES_MAX = 2;
 const INBOX_RECENT_MESSAGE_FETCH_LIMIT = 6;
 const INBOX_RECENT_MESSAGE_MAX_CHARS = 280;
 
-const PersistedInboxEntry = Schema.Struct({
-  id: Schema.String,
-  kind: BotRouterInboxItemKind,
-  dedupeKey: Schema.String,
-  targetThreadId: Schema.NullOr(ThreadId),
-  targetTitle: Schema.String,
-  laneThreadId: Schema.NullOr(ThreadId),
-  summary: Schema.String,
-  detail: Schema.NullOr(Schema.String),
-  requestId: Schema.NullOr(RuntimeRequestId),
-  createdAtMs: Schema.Number,
-  resolvedAtMs: Schema.NullOr(Schema.Number),
-  updatedSeq: Schema.Number,
-  issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
-  watchdog: Schema.optional(BotRouterInboxWatchdogPayload),
-  laneAttention: Schema.optional(BotRouterInboxLaneAttentionPayload),
-});
-type PersistedInboxEntry = typeof PersistedInboxEntry.Type;
-
-const PersistedMilestoneToken = Schema.Struct({
-  key: Schema.String,
-  token: Schema.String,
-});
-
-const PersistedDeferredLocalHold = Schema.Struct({
-  targetThreadId: ThreadId,
-  targetTitle: Schema.String,
-  summary: Schema.String,
-  detail: Schema.NullOr(Schema.String),
-  createdAtMs: Schema.Number,
-  updatedSeq: Schema.Number,
-});
-type PersistedDeferredLocalHold = typeof PersistedDeferredLocalHold.Type;
-
-const InboxState = Schema.Struct({
-  version: Schema.Literal(INBOX_STATE_VERSION),
-  entries: Schema.Array(PersistedInboxEntry),
-  notifiedMilestoneTokens: Schema.optional(Schema.Array(PersistedMilestoneToken)),
-  botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
-  suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
-  deferredLocalThreadIds: Schema.optional(Schema.Array(ThreadId)),
-  deferredLocalHolds: Schema.optional(Schema.Array(PersistedDeferredLocalHold)),
-});
-type InboxState = typeof InboxState.Type;
-
-const decodeInboxState = Schema.decodeUnknownOption(Schema.fromJsonString(InboxState));
-const encodeInboxState = Schema.encodeSync(fromJsonStringPretty(InboxState));
-const emptyInboxState = (): InboxState => ({ version: INBOX_STATE_VERSION, entries: [] });
+const isoFromMillisSafe = (ms: number): IsoDateTime | null =>
+  Option.match(DateTime.make(ms), {
+    onNone: () => null,
+    onSome: (dt) => IsoDateTime.make(DateTime.formatIso(dt)),
+  });
 
 const boundedOptionalText = (value: string | undefined, maxChars: number): string | undefined => {
   const trimmed = value?.trim();
@@ -400,6 +364,8 @@ export class BotSupervisionLaneService extends Context.Service<
       itemIds: ReadonlyArray<string>,
     ) => Effect.Effect<BotRouterDismissInboxItemsResult>;
     readonly getRouterOverview: () => Effect.Effect<BotRouterOverviewSnapshot>;
+    /** Read-only overview for diagnostics: never mutates lanes, inbox entries or disk state. */
+    readonly getRouterOverviewReadOnly: () => Effect.Effect<BotRouterOverviewSnapshot>;
     /** Put a proposed external issue in the Router inbox for explicit confirmation. */
     readonly proposeIssueCreate: (
       input: BotRouterInboxIssueCreatePayload,
@@ -569,7 +535,7 @@ function usesLiveThreadTitle(kind: BotRouterInboxItemKind): boolean {
 function isSupervisedTarget(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "workflowRun"
+    "id" | "deletedAt" | "archivedAt" | "lineage" | "workflowRun" | "verificationRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -580,7 +546,7 @@ function isSupervisedTarget(
   if (shell.id === settings.botThreadId) return false;
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }
@@ -735,6 +701,7 @@ const make = Effect.gen(function* () {
               ? emptyInboxState()
               : Option.getOrElse(decodeInboxState(contents), emptyInboxState);
           const entries: Array<InboxEntry> = decoded.entries
+            .filter((entry) => isValidPersistedMillis(entry.createdAtMs))
             .filter((entry) => entry.kind !== "approval" && entry.kind !== "user_input")
             .map((entry) => ({
               id: entry.id,
@@ -747,8 +714,13 @@ const make = Effect.gen(function* () {
               detail: entry.detail,
               requestId: entry.requestId,
               createdAtMs: entry.createdAtMs,
-              resolvedAtMs: entry.resolvedAtMs,
-              updatedSeq: entry.updatedSeq,
+              resolvedAtMs:
+                entry.resolvedAtMs === null
+                  ? null
+                  : isValidPersistedMillis(entry.resolvedAtMs)
+                    ? entry.resolvedAtMs
+                    : 0,
+              updatedSeq: Number.isFinite(entry.updatedSeq) ? entry.updatedSeq : 0,
               ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
               ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
               ...(entry.laneAttention === undefined ? {} : { laneAttention: entry.laneAttention }),
@@ -787,6 +759,8 @@ const make = Effect.gen(function* () {
             );
           }
           for (const hold of decoded.deferredLocalHolds ?? []) {
+            if (!isValidPersistedMillis(hold.createdAtMs) || !Number.isFinite(hold.updatedSeq))
+              continue;
             inboxMutationSeq = Math.max(inboxMutationSeq, hold.updatedSeq);
             rememberBoundedMapValue(
               deferredLocalHolds,
@@ -3871,11 +3845,9 @@ const make = Effect.gen(function* () {
       summary: entry.summary,
       detail: entry.detail,
       requestId: entry.requestId,
-      createdAt: IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(entry.createdAtMs))),
-      resolvedAt:
-        entry.resolvedAtMs === null
-          ? null
-          : IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(entry.resolvedAtMs))),
+      createdAt:
+        isoFromMillisSafe(entry.createdAtMs) ?? IsoDateTime.make("1970-01-01T00:00:00.000Z"),
+      resolvedAt: entry.resolvedAtMs === null ? null : isoFromMillisSafe(entry.resolvedAtMs),
       ...(entry.delivery === undefined ? {} : { delivery: entry.delivery }),
       ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
       ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
@@ -3885,17 +3857,25 @@ const make = Effect.gen(function* () {
 
   const laneSummaryFor = Effect.fnUntraced(function* (
     shell: OrchestrationV2ThreadShell,
-    byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+    laneShellById: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
     laneSnapshots: ReadonlyMap<ThreadId, Readonly<LaneState>>,
+    options?: {
+      readonly skipMissingShellLookup?: boolean;
+      readonly skipLanePathLookup?: boolean;
+    },
   ) {
     const laneThreadId = botLaneThreadIdFor(shell.id);
     const laneShell =
-      byId.get(laneThreadId) ??
-      (yield* projections.getThreadShell(laneThreadId).pipe(Effect.orElseSucceed(() => null)));
+      laneShellById.get(laneThreadId) ??
+      (options?.skipMissingShellLookup
+        ? null
+        : yield* projections.getThreadShell(laneThreadId).pipe(Effect.orElseSucceed(() => null)));
     const state = laneSnapshots.get(shell.id);
     const lanePath =
       state?.lanePath ??
-      (yield* laneStore.lanePathFor(shell.id).pipe(Effect.orElseSucceed(() => null)));
+      (options?.skipLanePathLookup
+        ? null
+        : yield* laneStore.lanePathFor(shell.id).pipe(Effect.orElseSucceed(() => null)));
     const pendingBackgroundTasks = shell.pendingBackgroundTasks ?? [];
     const targetHasPendingApprovals =
       shell.pendingRuntimeRequest !== null &&
@@ -3923,7 +3903,7 @@ const make = Effect.gen(function* () {
       lastEventAt:
         state?.lastEventAtMs === null || state?.lastEventAtMs === undefined
           ? null
-          : IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(state.lastEventAtMs))),
+          : isoFromMillisSafe(state.lastEventAtMs),
       lastEventSummary: state?.lastEventSummary ?? null,
       lanePath,
       targetStatus,
@@ -4157,9 +4137,7 @@ const make = Effect.gen(function* () {
       return pruned.count;
     });
 
-  const getRouterOverview: BotSupervisionLaneService["Service"]["getRouterOverview"] = Effect.fn(
-    "BotSupervisionLaneService.getRouterOverview",
-  )(function* () {
+  const buildRouterOverview = Effect.fnUntraced(function* (mutate: boolean) {
     yield* loadInbox();
     const snapshotSeq = inboxMutationSeq;
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -4289,15 +4267,16 @@ const make = Effect.gen(function* () {
           )
         : null;
     const { laneSnapshots, bypassedTotal, escalatedTotal } = yield* Effect.sync(() => {
-      if (activeTargetIds !== null) {
-        for (const [targetThreadId, state] of lanes) {
-          if (state.updatedSeq <= snapshotSeq && !activeTargetIds.has(String(targetThreadId))) {
-            lanes.delete(targetThreadId);
-          }
-        }
-      }
       const copied = new Map<ThreadId, Readonly<LaneState>>();
       for (const [targetThreadId, state] of lanes) {
+        const stale =
+          activeTargetIds !== null &&
+          state.updatedSeq <= snapshotSeq &&
+          !activeTargetIds.has(String(targetThreadId));
+        if (stale) {
+          if (mutate) lanes.delete(targetThreadId);
+          continue;
+        }
         copied.set(targetThreadId, { ...state });
       }
       return {
@@ -4323,16 +4302,39 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const lanesOut: Array<BotSupervisionLaneSummary> =
+    const targets =
       settings === null
         ? []
-        : yield* Effect.forEach(
-            threads.filter(
-              (shell) => isSupervisedTarget(shell, settings) && !isSettledTarget(shell),
-            ),
-            (shell) => laneSummaryFor(shell, byId, laneSnapshots),
-            { concurrency: 1 },
-          );
+        : threads.filter((shell) => isSupervisedTarget(shell, settings) && !isSettledTarget(shell));
+    const laneShellById = new Map<ThreadId, OrchestrationV2ThreadShell>();
+    const missingLaneIds: Array<ThreadId> = [];
+    for (const target of targets) {
+      const laneId = botLaneThreadIdFor(target.id);
+      const laneShell = byId.get(laneId);
+      if (laneShell === undefined) missingLaneIds.push(laneId);
+      else laneShellById.set(laneId, laneShell);
+    }
+    let skipMissingShellLookup = true;
+    if (missingLaneIds.length > 0) {
+      // Omitting location includes archived lanes, which still exist but cannot be active targets.
+      const laneSnapshot = yield* projections
+        .getShellSnapshot({ threadIds: missingLaneIds })
+        .pipe(Effect.orElseSucceed(() => null));
+      skipMissingShellLookup = laneSnapshot !== null;
+      if (laneSnapshot !== null) {
+        for (const shell of laneSnapshot.threads) laneShellById.set(shell.id, shell);
+        for (const shell of laneSnapshot.archivedThreads) laneShellById.set(shell.id, shell);
+      }
+    }
+    const lanesOut = yield* Effect.forEach(
+      targets,
+      (shell) =>
+        laneSummaryFor(shell, laneShellById, laneSnapshots, {
+          skipMissingShellLookup,
+          skipLanePathLookup: !mutate,
+        }),
+      { concurrency: 1 },
+    );
 
     // Delivery blockers are derived live from persisted tasks rather than held in memory, so a
     // restart, a confirmation, or a sync never leaves a stale card behind.
@@ -4431,10 +4433,9 @@ const make = Effect.gen(function* () {
     // or a resolution never leaves stale or duplicate cards.
     const pendingRequestItems: Array<BotRouterInboxItem> = [];
     if (settings !== null) {
-      for (const shell of threads) {
-        if (!isSupervisedTarget(shell, settings) || isSettledTarget(shell)) continue;
+      for (const shell of targets) {
         const laneThreadId = botLaneThreadIdFor(shell.id);
-        const laneShell = byId.get(laneThreadId);
+        const laneShell = laneShellById.get(laneThreadId);
         const candidates: Array<{
           readonly requestThreadId: ThreadId;
           readonly pending: NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
@@ -4480,62 +4481,61 @@ const make = Effect.gen(function* () {
         }
         return isDeferredLocalHoldExpired(hold, shell, nowEpochMs);
       };
+      const active: Array<InboxEntry> = [];
       for (const entry of inbox) {
-        if (
-          entry.resolvedAtMs !== null ||
-          entry.updatedSeq > snapshotSeq ||
-          entry.kind === "issue_create_confirm" ||
-          entry.targetThreadId === null
-        ) {
+        const stale =
+          entry.resolvedAtMs === null &&
+          entry.updatedSeq <= snapshotSeq &&
+          entry.kind !== "issue_create_confirm" &&
+          entry.targetThreadId !== null &&
+          // BotWatchdogService records bot_router self-health cards against botThreadId, which
+          // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
+          (botThreadId === null || entry.targetThreadId !== botThreadId) &&
+          ((activeTargetIds !== null && !activeTargetIds.has(String(entry.targetThreadId))) ||
+            ((activeTargetIds !== null || byId.has(entry.targetThreadId)) &&
+              isMilestoneReadyStale(entry, byId.get(entry.targetThreadId), nowEpochMs)));
+        if (stale) {
+          if (mutate) {
+            entry.resolvedAtMs = nowEpochMs;
+            inboxMutationSeq += 1;
+            resolved = true;
+          }
           continue;
         }
-        // BotWatchdogService records bot_router self-health cards against botThreadId, which
-        // isSupervisedTarget intentionally excludes and may be missing/archived when unhealthy.
-        if (botThreadId !== null && entry.targetThreadId === botThreadId) continue;
-        const inactiveTarget =
-          activeTargetIds !== null && !activeTargetIds.has(String(entry.targetThreadId));
-        const shell = byId.get(entry.targetThreadId);
-        const staleMilestone =
-          (shell !== undefined || activeTargetIds !== null) &&
-          isMilestoneReadyStale(entry, shell, nowEpochMs);
-        if (inactiveTarget || staleMilestone) {
-          entry.resolvedAtMs = nowEpochMs;
-          inboxMutationSeq += 1;
-          resolved = true;
-        }
+        if (entry.resolvedAtMs === null) active.push(entry);
       }
-      for (const id of deferredLocalThreadIds) {
-        if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
-        if (isDeferredHoldStale(id, deferredLocalHolds.get(id))) {
-          markDeferralCleared(id);
-          deferredLocalThreadIds.delete(id);
-          deferredLocalHolds.delete(id);
-          lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
-          inboxMutationSeq += 1;
-          resolved = true;
+      if (mutate) {
+        for (const id of deferredLocalThreadIds) {
+          if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
+          if (isDeferredHoldStale(id, deferredLocalHolds.get(id))) {
+            markDeferralCleared(id);
+            deferredLocalThreadIds.delete(id);
+            deferredLocalHolds.delete(id);
+            lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            inboxMutationSeq += 1;
+            resolved = true;
+          }
         }
-      }
-      for (const id of deferredLocalHolds.keys()) {
-        if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
-        if (
-          !deferredLocalThreadIds.has(id) &&
-          isDeferredHoldStale(id, deferredLocalHolds.get(id))
-        ) {
-          markDeferralCleared(id);
-          deferredLocalHolds.delete(id);
-          lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
-          inboxMutationSeq += 1;
-          resolved = true;
+        for (const id of deferredLocalHolds.keys()) {
+          if ((deferredLocalHolds.get(id)?.updatedSeq ?? 0) > snapshotSeq) continue;
+          if (
+            !deferredLocalThreadIds.has(id) &&
+            isDeferredHoldStale(id, deferredLocalHolds.get(id))
+          ) {
+            markDeferralCleared(id);
+            deferredLocalHolds.delete(id);
+            lastEscalatedByKey.delete(`${String(id)}\0defer_local`);
+            inboxMutationSeq += 1;
+            resolved = true;
+          }
         }
       }
       return {
-        activeInboxEntries: inbox
-          .filter((entry) => entry.resolvedAtMs === null)
-          .map((entry) => toInboxItemOf(entry, byId)),
+        activeInboxEntries: active.map((entry) => toInboxItemOf(entry, byId)),
         resolvedStale: resolved,
       };
     });
-    if (resolvedStale) {
+    if (mutate && resolvedStale) {
       yield* schedulePersistInbox();
     }
 
@@ -4554,7 +4554,7 @@ const make = Effect.gen(function* () {
       ThreadId,
       ReadonlyArray<BotRouterInboxRecentMessage>
     >();
-    if (typeof projections.getThreadRecords === "function") {
+    if (mutate && typeof projections.getThreadRecords === "function") {
       const threadIdsToRead = new Set<ThreadId>();
       for (const item of sortedInboxItems) {
         const previewThreadId =
@@ -4619,6 +4619,17 @@ const make = Effect.gen(function* () {
     } satisfies BotRouterOverviewSnapshot;
   });
 
+  const getRouterOverview: BotSupervisionLaneService["Service"]["getRouterOverview"] = Effect.fn(
+    "BotSupervisionLaneService.getRouterOverview",
+  )(function* () {
+    return yield* buildRouterOverview(true);
+  });
+
+  const getRouterOverviewReadOnly: BotSupervisionLaneService["Service"]["getRouterOverviewReadOnly"] =
+    Effect.fn("BotSupervisionLaneService.getRouterOverviewReadOnly")(function* () {
+      return yield* buildRouterOverview(false);
+    });
+
   // Warm persisted inbox entries on startup so the first hot-path escalation never stalls on fs I/O.
   yield* loadInbox();
 
@@ -4634,6 +4645,7 @@ const make = Effect.gen(function* () {
     dismissInboxItem,
     dismissInboxItems,
     getRouterOverview,
+    getRouterOverviewReadOnly,
     proposeIssueCreate,
     confirmIssueCreate,
     executeIssueCreateProposal,

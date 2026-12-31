@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   type BotRouterInboxItemKind,
   type ChatAttachment,
@@ -434,7 +435,7 @@ function isCompletedRunTargetEligible(
     thread !== null &&
     thread.id !== settings.botThreadId &&
     !isBotLaneThreadId(thread.id) &&
-    thread.workflowRun === undefined &&
+    !isManagedExecutionThread(thread) &&
     thread.deletedAt === null &&
     thread.archivedAt === null &&
     !isSettledThreadShell(thread) &&
@@ -458,7 +459,7 @@ function isThreadEligibleForWake(
   return (
     shell !== null &&
     !isBotLaneThreadId(shell.id) &&
-    shell.workflowRun === undefined &&
+    !isManagedExecutionThread(shell) &&
     shell.deletedAt === null &&
     shell.archivedAt === null &&
     !isSettledThreadShell(shell) &&
@@ -5405,6 +5406,7 @@ const make = Effect.gen(function* () {
     if (
       event.type.startsWith("workflow.") ||
       event.workflowRunId !== undefined ||
+      event.verificationRunId !== undefined ||
       event.threadId === null
     ) {
       return;
@@ -5736,7 +5738,7 @@ const make = Effect.gen(function* () {
       thread === null ||
       thread.deletedAt !== null ||
       thread.archivedAt !== null ||
-      thread.workflowRun !== undefined ||
+      isManagedExecutionThread(thread) ||
       isSettledThreadShell(thread) ||
       thread.lineage.relationshipToParent === "subagent" ||
       thread.lineage.sideChat === true

@@ -275,6 +275,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
+  | "verificationRun"
   | "snoozedUntil"
 >;
 
@@ -294,6 +295,7 @@ export type ProjectionThreadPullRequests = Pick<
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "verificationRun"
   | "id"
   | "projectId"
   | "branch"
@@ -2199,6 +2201,7 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  verificationRun: fields.verificationRun,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -2816,6 +2819,9 @@ export function threadShellFromProjection(
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
+    ...(projection.thread.verificationRun === undefined
+      ? {}
+      : { verificationRun: projection.thread.verificationRun }),
     ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
     ...(projection.thread.movedFrom === undefined
       ? {}
@@ -3237,6 +3243,9 @@ function shellFromState(input: {
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
+    ...(input.state.thread.verificationRun === undefined
+      ? {}
+      : { verificationRun: input.state.thread.verificationRun }),
     ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
     ...(input.state.thread.movedFrom === undefined
       ? {}
@@ -8006,6 +8015,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
+            ...(thread.verificationRun === undefined
+              ? {}
+              : { verificationRun: thread.verificationRun }),
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
           });
