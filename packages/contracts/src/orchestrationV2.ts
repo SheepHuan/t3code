@@ -47,6 +47,8 @@ import {
   NonBlankString,
   TrimmedNonEmptyString,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
@@ -203,6 +205,12 @@ export const OrchestrationV2WorkflowOrigin = Schema.Struct({
   step: TrimmedNonEmptyString,
 });
 export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
+
+export const VerificationThreadOrigin = Schema.Struct({
+  workItemId: WorkItemId,
+  runId: VerificationRunId,
+});
+export type VerificationThreadOrigin = typeof VerificationThreadOrigin.Type;
 
 /** A subagent branch the move sent, kept on the bundle so a retry resends it unchanged. */
 const OrchestrationV2ThreadHandoffSubagentBranch = Schema.Struct({
@@ -695,6 +703,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
   launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   /** Local branches from a previous move. The original child threads stay on the source. */
@@ -2937,6 +2946,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   latestRunId: Schema.NullOr(RunId),
@@ -3056,6 +3066,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
+  verificationRun: OrchestrationV2ThreadShell.fields.verificationRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
   movedFrom: OrchestrationV2ThreadShell.fields.movedFrom,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
