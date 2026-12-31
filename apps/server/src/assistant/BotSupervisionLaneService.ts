@@ -1,3 +1,4 @@
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import {
   BOT_ROUTER_INBOX_KIND_PRIORITY,
   BotLaneEnsureError,
@@ -445,7 +446,7 @@ function usesLiveThreadTitle(kind: BotRouterInboxItemKind): boolean {
 function isSupervisedTarget(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "workflowRun"
+    "id" | "deletedAt" | "archivedAt" | "lineage" | "workflowRun" | "verificationRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -456,7 +457,7 @@ function isSupervisedTarget(
   if (shell.id === settings.botThreadId) return false;
   if (isBotLaneThreadId(shell.id)) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
-  if (shell.workflowRun !== undefined) return false;
+  if (isManagedExecutionThread(shell)) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }

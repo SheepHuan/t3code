@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   CommandId,
+  VerificationRunId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
@@ -110,6 +111,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
@@ -1568,6 +1570,13 @@ describe("BotWatchReactor", () => {
           yield* hub.publish(runSettled(workerThreadId, "completed", true));
           yield* hub.publish(runSettled(subagentThreadId, "completed"));
           yield* hub.publish(runSettled(excludedThreadId, "completed"));
+
+          yield* hub.publish({
+            ...runSettled(workerThreadId, "failed"),
+            verificationRunId: "verification",
+          });
+          yield* advanceCoalesce;
+          assert.equal(yield* Queue.size(wakes), 0);
 
           // Two supervised events within the 2-second coalesce window.
           yield* hub.publish(runSettled(workerThreadId, "completed"));
@@ -7743,7 +7752,19 @@ describe("BotWatchdogService", () => {
             botGlobalSupervision: true,
             botAutoRemediate: true,
           },
-          shells: [botShell, failingShell, snoozedShell],
+          shells: [
+            botShell,
+            failingShell,
+            snoozedShell,
+            {
+              ...failingShell,
+              id: ThreadId.make("verification"),
+              verificationRun: {
+                runId: VerificationRunId.make("verification"),
+                workItemId: WorkItemId.make("item"),
+              },
+            },
+          ],
           recordsByThread: new Map([
             [failingId, makeWatchdogRecords(failingShell)],
             [snoozedId, makeWatchdogRecords(snoozedShell)],
@@ -7770,6 +7791,7 @@ describe("BotWatchdogService", () => {
             yield* TestClock.adjust("45 seconds");
           }
           let snapshot = yield* watchdog.getSnapshot();
+          assert.isFalse(snapshot.targets.some((entry) => entry.threadId === "verification"));
           let target = snapshot.targets.find((entry) => entry.threadId === failingId);
           assert.equal(target?.circuitState, "closed");
           assert.equal(target?.recoveryCount, 0);
@@ -22019,6 +22041,8 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         botThreadId,
         botLaunchedThreadsRef,
       });
+      const rollbackCalls: string[] = [];
+      let rejectAttachOnce = false;
       const workItems = Layer.mock(WorkItems.WorkItemService)({
         mutate: (input) =>
           Effect.sync(() => {
@@ -22048,7 +22072,14 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               .slice(0, input.limit ?? 100),
           ),
         attachTodoThread: (input) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            if (rejectAttachOnce) {
+              rejectAttachOnce = false;
+              return yield* new WorkItemError({
+                code: "invalid_state",
+                message: "Cannot start Todo while verification is active.",
+              });
+            }
             const current = store.get(input.id)!;
             const next = {
               ...current,
@@ -22078,6 +22109,25 @@ describe("Bot delivery blockers and zero-form Todos", () => {
               Effect.succeed(
                 id === botThreadId ? botShell : id === codingThreadId ? codingShell : null,
               ),
+            interruptThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("interrupt");
+                return { type: "no_active_run" as const };
+              }),
+            stopDelegatedTasks: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("stopDelegated");
+              }),
+            forceStopThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("forceStop");
+                return { status: "idle" } as never;
+              }),
+            closeThread: () =>
+              Effect.sync(() => {
+                rollbackCalls.push("archive");
+                return { sequence: 1 };
+              }),
           }),
         ),
         Layer.provide(
@@ -22170,6 +22220,35 @@ describe("Bot delivery blockers and zero-form Todos", () => {
       const listed = yield* call({ action: "list" });
       assert.equal((JSON.parse(listed.text) as { items: ReadonlyArray<WorkItem> }).items.length, 1);
 
+      store.set(createdItem.id, {
+        ...createdItem,
+        verification: {
+          runId: VerificationRunId.make("verification"),
+          mode: "agent_loop",
+          parentRunId: null,
+          threadId: null,
+          specRevision: 1,
+          status: "stopping",
+          attemptCount: 1,
+          maxAttempts: 3,
+          latestReasonCode: null,
+          verifiedAttemptId: null,
+          verifiedBundleSha: null,
+          staleReason: null,
+          stale: false,
+          updatedAt: NOW_ISO,
+          repoCount: 1,
+        },
+      });
+      const blocked = yield* call({
+        action: "start",
+        id: createdItem.id,
+        projectId: codeProjectId,
+      });
+      assert.isTrue(blocked.result.isError);
+      assert.include(blocked.text, "verification");
+      assert.isEmpty(launchInputs);
+      store.set(createdItem.id, createdItem);
       const started = yield* call({
         action: "start",
         id: createdItem.id,
@@ -22224,6 +22303,23 @@ describe("Bot delivery blockers and zero-form Todos", () => {
 
       const archived = yield* call({ action: "archive", id: createdItem.id });
       assert.notEqual(archived.result.isError, true, archived.text);
+
+      const racedCreated = yield* call({ action: "create", title: "Raced todo" });
+      const racedItem = (JSON.parse(racedCreated.text) as { item: WorkItem }).item;
+      const watchedBefore = updateSettingsCalls.length;
+      const supervisedBefore = (yield* Ref.get(botLaunchedThreadsRef)).length;
+      rejectAttachOnce = true;
+      const raced = yield* call({
+        action: "start",
+        id: racedItem.id,
+        projectId: codeProjectId,
+        prompt: "Race test",
+      });
+      assert.isTrue(raced.result.isError);
+      assert.deepEqual(rollbackCalls, ["interrupt", "stopDelegated", "forceStop", "archive"]);
+      assert.equal(updateSettingsCalls.length, watchedBefore);
+      assert.equal((yield* Ref.get(botLaunchedThreadsRef)).length, supervisedBefore);
+      yield* call({ action: "archive", id: racedItem.id });
       assert.equal((JSON.parse(archived.text) as { item: WorkItem }).item.archived, true);
       const empty = yield* call({ action: "list" });
       assert.equal((JSON.parse(empty.text) as { items: ReadonlyArray<WorkItem> }).items.length, 0);
@@ -43543,6 +43639,7 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           Sqlite.layerMemory,
         );
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(ThreadIssueService.layer),
           Layer.provideMerge(ProjectStore.layer),
           Layer.provide(workItemsDeps),

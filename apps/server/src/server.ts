@@ -1,3 +1,4 @@
+import * as VerificationCommandApprovalWrites from "./verification/VerificationCommandApprovalWrites.ts";
 import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as MeituanOidcLogin from "./meituan/MeituanOidcLoginService.ts";
 import * as WechatBridge from "./communication/WechatBridge.ts";
@@ -1103,7 +1104,14 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(layerSkillManager))),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
-  Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      layerTaskFolders,
+      LayoutCommandApprovalWrites.layer,
+      VerificationCommandApprovalWrites.layer,
+      T3ProjectFileLoader.layer,
+    ),
+  ),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.
   Layer.provideMerge(

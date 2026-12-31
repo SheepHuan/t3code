@@ -315,6 +315,7 @@ export const make = Effect.gen(function* () {
       serverResolvedCommandContext: true,
       threadStop: true,
       threadTerminalCleanup: true,
+      verifiedRuns: true,
       meituanRelease: true,
       meituanIntegration: true,
       meituanOidcAuth: true,

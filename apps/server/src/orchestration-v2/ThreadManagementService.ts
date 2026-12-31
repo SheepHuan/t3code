@@ -161,6 +161,7 @@ export function withCreationProvenance(
         launchedFrom: _launchedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        verificationRun: _verificationRun,
         scratchTags: _scratchTags,
         ...rest
       } = command;
