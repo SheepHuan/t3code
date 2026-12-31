@@ -12596,6 +12596,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         tags: inheritedTags,
         ...childWithoutProjectBindings
       } = baseChildThread;
+      const fallbackWorkspaceConfiguration =
+        inheritedWorkspaceConfiguration ??
+        (crossProjectId === undefined && command.workspaceStrategy !== undefined
+          ? Option.getOrUndefined(
+              yield* projects.get(parentProjection.thread.projectId).pipe(
+                mapDispatchError(command),
+                Effect.map((project) =>
+                  Option.flatMap(project, (row) => Option.fromNullishOr(row.workspaceConfig)),
+                ),
+              ),
+            )
+          : undefined);
       const childThread: OrchestrationV2AppThread = {
         ...childWithoutProjectBindings,
         ...(crossProjectId !== undefined
@@ -12617,9 +12629,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ...(inheritedProjectWorkspaceRoot === undefined
                 ? {}
                 : { projectWorkspaceRoot: inheritedProjectWorkspaceRoot }),
-              ...(inheritedWorkspaceConfiguration === undefined
+              ...(fallbackWorkspaceConfiguration === undefined
                 ? {}
-                : { workspaceConfiguration: inheritedWorkspaceConfiguration }),
+                : { workspaceConfiguration: fallbackWorkspaceConfiguration }),
               ...(inheritedBranchPullRequest === undefined
                 ? {}
                 : { branchPullRequest: inheritedBranchPullRequest }),

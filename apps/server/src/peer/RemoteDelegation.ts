@@ -41,6 +41,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
@@ -671,9 +672,18 @@ const make = Effect.gen(function* () {
       )
         return sent;
       // The message id there is the send's, so a retry that reached the same send records once.
-      const commandId = CommandId.make(
+      const legacyCommandId = CommandId.make(
         `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(sent.messageId)}`,
       );
+      const legacyTaskId = IdAllocator.derive.delegatedTaskNode({ commandId: legacyCommandId });
+      const existingLegacyTask = parent?.subagents.find(
+        (task) => task.id === legacyTaskId && isThere(task),
+      );
+      const commandId =
+        existingLegacyTask !== undefined
+          ? legacyCommandId
+          : CommandId.make(`command-remote-followup-${IdAllocator.compactDigest(legacyCommandId)}`);
+      const expectedTaskId = IdAllocator.derive.delegatedTaskNode({ commandId });
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -722,6 +732,7 @@ const make = Effect.gen(function* () {
             yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
               Effect.map(
                 ({ subagents }) =>
+                  subagents.find((task) => task.id === expectedTaskId)?.id ??
                   subagents.find((task) => isThere(task) && task.remoteChild?.runId === sent.runId)
                     ?.id,
               ),
