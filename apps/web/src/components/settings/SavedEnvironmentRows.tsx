@@ -64,11 +64,11 @@ import {
   resolveServerSelfUpdateCapability,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
-import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { hasCloudPublicConfig, hasRelayConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
 import { accessSettingTarget, tunnelOffQuestion } from "@t3tools/client-runtime/access-settings";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { useAccessSettingsEnvironment } from "./AccessSettingsSection";
+import { SignInButton, useAccessSettingsEnvironment } from "./AccessSettingsSection";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { t3ConnectMcpUrl } from "@t3tools/client-runtime/t3-connect-state";
@@ -90,7 +90,6 @@ import {
   ServerUpdateProgress,
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
-import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -751,7 +750,6 @@ function ConfiguredCloudLinkRow({
     needsRelayConfiguration,
     reconcileCloudState,
   } = useCloudLinkController(environmentId);
-  const { openAuthPrompt } = useT3ConnectAuthPrompt();
   // The server unlinks and refuses relay changes under such a policy; unlinking stays possible.
   const messages = useMessages();
   const connectDenial = managedCapabilityDenial(
@@ -789,15 +787,8 @@ function ConfiguredCloudLinkRow({
     managedTunnel: managedTunnelActive,
     publish: !publishAgentActivity,
   });
-  // `isSignedIn` is undefined until Clerk loads. Signed out, one row shows a
-  // sign-in button instead of its switch; the onboarding dialog that opens after
-  // a fresh sign-in offers both linking and publishing.
-  const signedOut = isSignedIn === false;
-  const signInButton = (
-    <Button size="sm" variant="outline" onClick={openAuthPrompt}>
-      {t("Sign in")}
-    </Button>
-  );
+  const signedOut = !isSignedIn;
+  const signInButton = hasCloudPublicConfig() ? <SignInButton /> : null;
   const refreshLinkState = useEffectEvent(cloudLinkState.refresh);
   // The onboarding dialog keeps this atom mounted from app start, so its revalidate-on-mount never
   // fires for this row. Refresh on open, but leave a read that is still running to answer.
@@ -950,7 +941,7 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
-          {signedOut || connectDenial !== undefined ? null : (
+          {signedOut || !hasCloudPublicConfig() || connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}
         </SettingsRow>
@@ -1045,7 +1036,7 @@ export function CloudLinkRow({
   readonly connectDeviceApproval: ConnectDeviceApprovalControl | null;
 }) {
   const gt = useGT();
-  if (!hasCloudPublicConfig()) return null;
+  if (!hasRelayConfig()) return null;
   if (!canReadRelay) {
     return (
       <SettingsRow
@@ -1102,7 +1093,7 @@ export function CloudRemoteEnvironmentRows({
       />
     );
   }
-  return hasCloudPublicConfig() ? (
+  return hasRelayConfig() ? (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}
       savedEnvironments={savedEnvironments}

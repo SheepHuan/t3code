@@ -60,3 +60,72 @@ describe("web runtime tracing", () => {
     expect(fetchFn.mock.calls.map(([input]) => String(input))).toEqual([listUrl]);
   });
 });
+
+it("binds the personal session, relay requests and cache namespace together until reload", async () => {
+  vi.resetModules();
+  vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example");
+  vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "t3-relay");
+  vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://official.example.test");
+  const values = new Map<string, string>();
+  vi.stubGlobal("window", {
+    sessionStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  });
+  const relayUrl = "https://personal.example.test";
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        accountId: "personal",
+        refreshToken: `pr_${"a".repeat(64)}`,
+        fcmProjectId: null,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ accessToken: "personal-token" }))
+    .mockResolvedValueOnce(Response.json({ environments: [] }))
+    .mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("fetch", request);
+  const official = await import("../cloud/personalRelay");
+  const original = await import("../cloud/publicConfig");
+  await official.signInPersonalRelay(relayUrl, "personal-key");
+  expect([...values.values()].join("")).not.toContain("personal-key");
+  expect(original.resolveCloudPublicConfig().relayUrl).toBe("https://official.example.test");
+
+  vi.resetModules();
+  const personal = await import("../cloud/personalRelay");
+  const config = await import("../cloud/publicConfig");
+  expect(config.hasCloudPublicConfig()).toBe(false);
+  expect(config.hasRelayConfig()).toBe(true);
+  expect(personal.relayStorageKey("catalog")).not.toBe(official.relayStorageKey("catalog"));
+  const { runtime } = await import("./runtime");
+  const { ManagedRelay } = await import("@t3tools/client-runtime/relay");
+  try {
+    const clerkToken = await personal.personalRelay!.readClerkToken();
+    await runtime.runPromise(
+      ManagedRelay.ManagedRelayClient.pipe(
+        Effect.flatMap((client) => client.listEnvironments({ clerkToken })),
+      ),
+    );
+    await personal.signOutPersonalRelay();
+    expect(config.resolveCloudPublicConfig().relayUrl).toBe(relayUrl);
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
+      `${relayUrl}/v1/personal/login`,
+      `${relayUrl}/v1/personal/refresh`,
+      `${relayUrl}/v1/environments`,
+      `${relayUrl}/v1/personal/logout`,
+    ]);
+    const init = request.mock.calls[2]?.[1];
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer personal-token");
+  } finally {
+    await runtime.dispose();
+  }
+
+  vi.resetModules();
+  const restored = await import("../cloud/publicConfig");
+  expect(restored.hasCloudPublicConfig()).toBe(true);
+  expect(restored.resolveCloudPublicConfig().relayUrl).toBe("https://official.example.test");
+});

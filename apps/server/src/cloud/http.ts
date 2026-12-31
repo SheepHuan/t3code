@@ -137,7 +137,7 @@ export const layer = HttpApiBuilder.group(
           const linkableHere =
             principal.scopes.has(AuthRelayConfigureScope) &&
             principal.scopes.has(AuthRelayWriteScope);
-          return { ...state, linkableHere };
+          return { ...state, linkableHere, supportsPersonalRelay: true };
         }),
       )
       .handle("checkReachability", () =>

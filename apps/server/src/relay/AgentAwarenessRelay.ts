@@ -59,7 +59,7 @@ import {
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   isAgentActivityPublishingEnabledValue,
   PUBLISH_AGENT_ACTIVITY_SECRET,
-  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+  readBoundRelay,
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
@@ -632,17 +632,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       );
 
   const readRelayConfig = Effect.gen(function* () {
-    const [url, issuer, environmentCredential] = yield* Effect.all(
-      [
-        readSecretString(RELAY_URL_SECRET),
-        readSecretString(RELAY_ISSUER_SECRET),
-        readSecretString(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
-      ],
-      { concurrency: "unbounded" },
+    const connection = yield* readBoundRelay.pipe(
+      Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     );
-    return url && environmentCredential
-      ? { url, issuer: issuer ?? url, environmentCredential }
-      : null;
+    if (!connection) return null;
+    const issuer = yield* readSecretString(RELAY_ISSUER_SECRET);
+    return { ...connection, issuer: issuer ?? connection.url };
   });
 
   const readPublishAgentActivityEnabled = readSecretString(PUBLISH_AGENT_ACTIVITY_SECRET).pipe(

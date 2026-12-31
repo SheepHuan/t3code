@@ -1,11 +1,14 @@
 import "./browserPolyfills";
 import "./i18n/initializeI18n";
 import React from "react";
+import { setManagedRelaySession } from "@t3tools/client-runtime/relay";
 import ReactDOM from "react-dom/client";
 
 import "@fontsource-variable/inter";
 import "./index.css";
 
+import { personalRelay } from "./cloud/personalRelay";
+import { appAtomRegistry } from "./rpc/atomRegistry";
 import { trackKeyboardLayout } from "./keyboardLayout";
 import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicConfig";
 import { isElectron } from "./env";
@@ -18,6 +21,7 @@ import { chunkLoadState } from "./lib/chunkReloadGuard";
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
 
+if (personalRelay) setManagedRelaySession(appAtomRegistry, personalRelay);
 const router = startAppServices();
 
 const cloudConfig = resolveCloudPublicConfig();

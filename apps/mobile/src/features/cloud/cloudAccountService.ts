@@ -1,3 +1,10 @@
+import type { PersonalRelaySession } from "@t3tools/shared/personalRelay";
+import {
+  personalRelaySession,
+  saveNextMobileRelay,
+  personalRelayToken,
+  signOutPersonalRelay,
+} from "./mobileRelay";
 import type { getClerkInstance } from "@clerk/expo";
 import {
   createCloudAccountService,
@@ -63,9 +70,8 @@ function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
 }
 
 const cleanUpCloudAccount = async (
-  clerk: ClerkInstance,
   accountId: string | null,
-  wasActive: boolean,
+  unregisterWith?: () => Promise<string | null>,
 ) => {
   const removal = await runAtomCommand(appAtomRegistry, removeCloudEnvironments, accountId, {
     reportFailure: false,
@@ -78,12 +84,10 @@ const cleanUpCloudAccount = async (
         ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
       ),
     ),
-    ...(wasActive
+    ...(unregisterWith
       ? [
           settleAsyncResult(() =>
-            runtime.runPromiseExit(
-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
-            ),
+            runtime.runPromiseExit(unregisterAgentAwarenessDeviceForCurrentUser(unregisterWith)),
           ),
         ]
       : []),
@@ -103,11 +107,12 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   },
   // A not-yet-presented onboarding request belongs to the account that left.
   onSignOutTransition: clearConnectOnboardingRequest,
-  cleanUp: ({ source, accountId, wasActive }) => cleanUpCloudAccount(source, accountId, wasActive),
-  prepare: async ({ source, accountId, isCurrent }) => {
+  cleanUp: ({ source, accountId, wasActive }) =>
+    cleanUpCloudAccount(accountId, wasActive ? clerkTokenReader(source) : undefined),
+  prepare: async ({ accountId, isCurrent }) => {
     const storedAccount = await getComposerCloudAccountId();
     if (storedAccount !== null && storedAccount !== accountId) {
-      await cleanUpCloudAccount(source, storedAccount, false);
+      await cleanUpCloudAccount(storedAccount);
     }
     if (!isCurrent()) return;
     await restoreCloudComposerDrafts(accountId);
@@ -122,3 +127,55 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },
 });
+
+let detachClerk: (() => void) | undefined;
+let switching = false;
+let activatingPersonal: Promise<void> | undefined;
+
+export function startMobileAccount(clerk: ClerkInstance | null) {
+  const personal = personalRelaySession();
+  if (personal) {
+    activatingPersonal = restorePersonalAccount(personal);
+    void activatingPersonal.catch(() => deactivateCloudRelayAccount());
+  } else if (clerk) {
+    detachClerk = cloudAccountService.attach(clerk);
+  } else {
+    deactivateCloudRelayAccount();
+  }
+}
+
+async function restorePersonalAccount(personal: PersonalRelaySession) {
+  const owner = JSON.stringify([personal.relayUrl, personal.accountId]);
+  const stored = await getComposerCloudAccountId();
+  if (stored !== null && stored !== owner) await cleanUpCloudAccount(stored);
+  await restoreCloudComposerDrafts(owner);
+  if (!switching) activateCloudRelayAccount(personal.accountId, () => personalRelayToken(personal));
+}
+
+export async function switchMobileRelay(
+  clerk: ClerkInstance | null,
+  next: PersonalRelaySession | null,
+) {
+  if (switching) return;
+  switching = true;
+  const previous = personalRelaySession();
+  detachClerk?.();
+  deactivateCloudRelayAccount();
+  clearConnectOnboardingRequest();
+  try {
+    await activatingPersonal?.catch(() => undefined);
+    await cleanUpCloudAccount(
+      await getComposerCloudAccountId(),
+      previous ? () => personalRelayToken(previous) : clerk ? clerkTokenReader(clerk) : undefined,
+    );
+    await saveNextMobileRelay(next);
+  } catch (error) {
+    switching = false;
+    startMobileAccount(clerk);
+    if (next) await signOutPersonalRelay(next).catch(() => undefined);
+    throw error;
+  }
+  if (previous) await signOutPersonalRelay(previous).catch(() => undefined);
+  const { reloadAppAsync } = await import("expo");
+  await reloadAppAsync();
+}

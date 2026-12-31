@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { RelayOkResponse } from "@t3tools/contracts/relay";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { loginPersonalRelay, logoutPersonalRelay } from "@t3tools/shared/personalRelay";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -23,10 +24,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as References from "effect/References";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -50,6 +53,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import { relayUrlConfig } from "../cloud/publicConfig.ts";
+import { publicRelayOrigin } from "../cloud/linkChecks.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
@@ -68,6 +72,76 @@ const jsonFlag = Flag.Boolean("json").pipe(
   Flag.withDescription("Emit JSON instead of human-readable output."),
   Flag.withDefault(false),
 );
+
+export const personalRelayFlag = Flag.String("relay").pipe(
+  Flag.withDescription(
+    "Use a personal HTTPS relay. Enter its access key privately or set T3CODE_RELAY_TOKEN.",
+  ),
+  Flag.optional,
+);
+
+export const checkRelayChoice = Effect.fn("cloud.cli.checkRelayChoice")(function* (
+  relay: Option.Option<string>,
+) {
+  const personalRelayUrl = Option.isSome(relay) ? publicRelayOrigin(relay.value) : null;
+  if (Option.isSome(relay) && !personalRelayUrl) {
+    return yield* new CliError.UserError({
+      cause: "invalid-relay",
+      userMessage:
+        "Use a public HTTPS origin for --relay, without credentials, path, query or fragment.",
+    });
+  }
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const session = yield* (yield* CliTokenManager.CloudCliTokenManager).personalSession;
+  const installed = yield* secrets.get(RELAY_URL_SECRET);
+  const target = personalRelayUrl ?? (yield* relayUrlConfig.pipe(Effect.orElseSucceed(() => null)));
+  if (
+    (session && session.relayUrl !== personalRelayUrl) ||
+    (Option.isSome(installed) && bytesToString(installed.value) !== target) ||
+    (personalRelayUrl &&
+      !session &&
+      Option.isNone(installed) &&
+      (yield* CliState.readCliDesiredCloudLink))
+  ) {
+    return yield* new CliError.UserError({
+      cause: "relay-switch",
+      userMessage: "Run `t3 connect unlink` before switching relays.",
+    });
+  }
+  return personalRelayUrl;
+});
+
+const encodePersonalSession = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const authorizePersonalRelay = Effect.fn("cloud.cli.authorizePersonalRelay")(function* (
+  relayUrl: string,
+) {
+  const key = yield* Config.Redacted("T3CODE_RELAY_TOKEN").pipe(Config.option);
+  if (Option.isNone(key) && !(process.stdin.isTTY && process.stdout.isTTY)) {
+    return yield* new CliError.UserError({
+      cause: "missing-relay-key",
+      userMessage:
+        "Set T3CODE_RELAY_TOKEN or run in a terminal to enter the personal relay access key.",
+    });
+  }
+  const credential = Option.isSome(key)
+    ? key.value
+    : yield* Prompt.run(Prompt.Hidden({ message: "Personal relay access key" }));
+  const session = yield* Effect.tryPromise({
+    try: () => loginPersonalRelay(relayUrl, Redacted.value(credential)),
+    catch: () =>
+      new CliError.UserError({
+        cause: "personal-relay-login",
+        userMessage: "Personal relay sign-in failed. Check the HTTPS origin and access key.",
+      }),
+  });
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  yield* secrets.set(
+    CliState.CLOUD_CLI_PERSONAL_RELAY_SECRET,
+    stringToBytes(yield* encodePersonalSession(session)),
+  );
+  return session.accountId;
+});
 
 export const headlessFlag = Flag.Boolean("headless").pipe(
   Flag.withDescription(
@@ -409,28 +483,30 @@ const logCloudDisconnectFailure = (
     Effect.annotateLogs({
       operation,
       clearAuthorization,
-      cause: Cause.pretty(cause),
+      cause: operation === "live-server-unlink" ? Cause.pretty(cause) : "Relay request failed",
     }),
   );
 
-const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* () {
-  const tokens = yield* CliTokenManager.CloudCliTokenManager;
-  const token = yield* tokens.getExisting;
-  if (Option.isNone(token)) {
+const unlinkRelayEnvironment = Effect.fn("cloud.cli.unlink_relay_environment")(function* (
+  token: Effect.Success<CliTokenManager.CloudCliTokenManager["Service"]["relayAuthorization"]>,
+) {
+  if (!token) {
     return { status: "not-authenticated" } satisfies RelayUnlinkResult;
   }
 
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const environmentId = yield* environment.getEnvironmentId;
-  const relayUrl = yield* relayUrlConfig;
+  const { relayUrl } = token;
   const httpClient = yield* HttpClient.HttpClient;
   const response = yield* HttpClientRequest.delete(
     `${relayUrl}/v1/client/environment-links/${encodeURIComponent(environmentId)}`,
   ).pipe(
-    HttpClientRequest.bearerToken(token.value.accessToken),
+    HttpClientRequest.bearerToken(token.accessToken),
     httpClient.execute,
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.flatMap(filterRelayResponse),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(RelayOkResponse)),
+    Effect.timeout("15 seconds"),
   );
   return response.ok
     ? ({ status: "revoked" } satisfies RelayUnlinkResult)
@@ -504,12 +580,21 @@ export const disconnectCloud = Effect.fn("cloud.cli.disconnect")(function* (opti
       Effect.ignore,
     );
   }
+  // The live server forgets the personal session as part of unlinking.
+  const tokens = yield* CliTokenManager.CloudCliTokenManager;
+  const personal = yield* tokens.personalSession.pipe(Effect.orElseSucceed(() => null));
+  const auth = yield* Effect.exit(tokens.relayAuthorization);
   const liveResult = yield* runLiveCloudUnlink();
-  const relayResult = yield* Effect.exit(unlinkRelayEnvironment());
+  const relayResult = yield* Effect.exit(Effect.flatMap(auth, unlinkRelayEnvironment));
+  if (personal) {
+    yield* Effect.tryPromise({
+      try: () => logoutPersonalRelay(personal),
+      catch: (cause) => new CliTokenManager.CloudCliCredentialRemovalError({ cause }),
+    }).pipe(Effect.catch(() => Console.warn("The personal relay could not confirm sign-out.")));
+  }
   yield* CliState.clearPersistedCloudLink;
 
   if (options.clearAuthorization) {
-    const tokens = yield* CliTokenManager.CloudCliTokenManager;
     yield* tokens.clear;
   }
 
@@ -586,10 +671,12 @@ function formatRelayClientReady(version: string): string {
 
 const linkEnvironmentForConnect = Effect.fn("cloud.cli.link_environment")(function* (options: {
   readonly headless: boolean;
+  readonly relay?: Option.Option<string>;
   readonly publishOnly?: boolean;
   /** For `t3 up`, where the user already chose T3 Connect: install it quietly, without asking. */
   readonly installRelayClient?: boolean;
 }) {
+  const personalRelayUrl = yield* checkRelayChoice(options.relay ?? Option.none());
   const publishOnly = options.publishOnly ?? false;
   if (!publishOnly) {
     const relayClient = yield* RelayClient.RelayClient;
@@ -612,7 +699,9 @@ const linkEnvironmentForConnect = Effect.fn("cloud.cli.link_environment")(functi
     }
   }
 
-  const identity = yield* authorizeCli(options);
+  const identity = personalRelayUrl
+    ? yield* authorizePersonalRelay(personalRelayUrl)
+    : yield* authorizeCli(options);
   yield* CliState.setCliDesiredCloudLink(true, publishOnly ? "publish_only" : "managed");
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   yield* secrets.set(CliState.CLOUD_CLI_LINK_REQUESTED_SECRET, stringToBytes("true"));
@@ -645,6 +734,7 @@ const connectLoginCommand = Command.make("login", {
 );
 
 const connectLinkCommand = Command.make("link", {
+  relay: personalRelayFlag,
   ...projectLocationFlags,
   headless: headlessFlag,
   publishOnly: Flag.Boolean("publish-only").pipe(
@@ -802,7 +892,9 @@ const connectStatusCommand = Command.make("status", {
         // A link made in the desktop, web, or mobile app saves the tunnel config but no CLI marker.
         const desired = cliDesired || Option.isSome(managedTunnel);
         // Such a link authorizes the environment with its relay credential, not a CLI sign-in.
-        const authenticated = cliAuthenticated || Option.isSome(relayCredential);
+        const session = yield* tokens.personalSession;
+        const authenticated =
+          session !== null || cliAuthenticated || Option.isSome(relayCredential);
         // A publish-only link has no tunnel for other devices to reach.
         const reachability =
           desired && linkMode === "managed" ? yield* checkLiveReachability() : null;
@@ -812,7 +904,9 @@ const connectStatusCommand = Command.make("status", {
           linked: Option.isSome(cloudUserId),
           revoked: Option.isSome(cloudUserId) && Option.isSome(revoked),
           cloudUserId: Option.isSome(cloudUserId) ? bytesToString(cloudUserId.value) : null,
-          relayUrl: Option.isSome(relayUrl) ? bytesToString(relayUrl.value) : null,
+          relayUrl: Option.isSome(relayUrl)
+            ? bytesToString(relayUrl.value)
+            : (session?.relayUrl ?? null),
           publishAgentActivity: isAgentActivityPublishingEnabledValue(
             Option.isSome(publishAgentActivity) ? bytesToString(publishAgentActivity.value) : null,
           ),
@@ -899,7 +993,9 @@ const connectPublishCommand = Command.make("publish", {
 const connectUnlinkCommand = Command.make("unlink", {
   ...projectLocationFlags,
 }).pipe(
-  Command.withDescription("Disable T3 Connect while retaining the stored authorization."),
+  Command.withDescription(
+    "Disable T3 Connect. Personal relay sessions are cleared. T3 account sign-in is retained.",
+  ),
   Command.withHandler((flags) =>
     runCloudCommand(flags, disconnectCloud({ clearAuthorization: false })),
   ),

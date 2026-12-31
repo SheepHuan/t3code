@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { getMessages } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { personalRelay } from "./personalRelay";
 import { resolveCloudPublicConfig } from "./publicConfig";
 import { ensureRelayClientAvailable } from "./relayClientInstall";
 
@@ -13,6 +14,7 @@ export const cloudLinkCommands = createCloudLinkCommands(
     Effect.promise(() => getMessages()),
     (m) => ({
       relayUrl: resolveCloudPublicConfig().relayUrl,
+      ...(personalRelay ? { personalRelayUrl: personalRelay.relayUrl } : {}),
       m,
       prepareTunnel: ensureRelayClientAvailable,
     }),

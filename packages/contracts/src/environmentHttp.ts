@@ -628,6 +628,7 @@ export function connectReachabilityHelpUrl(cause: EnvironmentConnectReachability
 }
 
 export const EnvironmentCloudLinkStateResult = Schema.Struct({
+  supportsPersonalRelay: Schema.optional(Schema.Boolean),
   linked: Schema.Boolean,
   cloudUserId: Schema.NullOr(Schema.String),
   relayUrl: Schema.NullOr(Schema.String),
