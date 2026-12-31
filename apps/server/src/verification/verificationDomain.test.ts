@@ -7,12 +7,16 @@ import {
   ProjectId,
   VerificationError,
   VerificationReasonCode,
+  VerificationRunId,
+  WorkItemId,
   type VerificationRepoSnapshot,
   type VerificationSpec,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Store from "./VerificationStore.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import { decideVerificationAttempt, formatReworkFeedback } from "./decide.ts";
 import {
@@ -323,4 +327,80 @@ it.effect("migration 230 keeps paused runs exclusive and frees the work item on 
     yield* sql`DELETE FROM verification_runs WHERE id = 'second'`;
     expect(yield* sql`SELECT id FROM verification_attempts`).toEqual([]);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "serializes active runs, replays requests, and projects one latest summary per task",
+  () =>
+    Effect.gen(function* () {
+      yield* migration;
+      const store = yield* Store.VerificationStore;
+      const workItemId = WorkItemId.make("task");
+      const input = {
+        id: VerificationRunId.make("first"),
+        workItemId,
+        mode: "agent_loop",
+        spec,
+        projectId: ProjectId.make("project"),
+        specRevision: 1,
+        requestKey: "first",
+        deadlineAt: "2026-12-01T10:00:00.000Z",
+      } as const;
+      expect(yield* store.listActiveRunsForRecovery()).toEqual([]);
+      const run = yield* store.createRun(input);
+      const second = { ...input, id: VerificationRunId.make("second"), requestKey: "second" };
+      expect(yield* store.createRun({ ...input, id: second.id })).toEqual(run);
+      const cas = {
+        runId: run.id,
+        expectedVersion: run.version,
+        expectedStatus: run.status,
+        patch: { status: "paused" },
+      } as const;
+      const paused = yield* store.transitionRun(cas);
+      expect((yield* Effect.flip(store.transitionRun(cas))).code).toBe("conflict");
+      expect(
+        (yield* Effect.flip(store.transitionRun({ ...cas, expectedVersion: paused.version }))).code,
+      ).toBe("conflict");
+      expect(yield* store.listActiveRunsForRecovery()).toEqual([]);
+      expect((yield* Effect.flip(store.createRun(second))).code).toBe("conflict");
+      const stopping = yield* store.transitionRun({
+        ...cas,
+        expectedVersion: paused.version,
+        expectedStatus: "paused",
+        patch: { status: "stopping" },
+      });
+      expect((yield* Effect.flip(store.createRun(second))).code).toBe("conflict");
+      expect(yield* store.listActiveRunsForRecovery()).toEqual([stopping]);
+      yield* store.transitionRun({
+        ...cas,
+        expectedVersion: stopping.version,
+        expectedStatus: "stopping",
+        patch: { status: "cancelled" },
+      });
+      const latest = yield* store.createRun(second);
+      const other = yield* store.createRun({
+        ...input,
+        id: VerificationRunId.make("other"),
+        workItemId: WorkItemId.make("other"),
+        requestKey: "other",
+      });
+      const summaries = yield* store.getLatestSummariesByWorkItemIds([
+        workItemId,
+        other.workItemId,
+      ]);
+      expect(summaries.size).toBe(2);
+      expect(summaries.get(workItemId)).toMatchObject({
+        runId: latest.id,
+        status: "queued",
+        repoCount: 2,
+        maxAttempts: spec.budget.maxAttempts,
+        stale: false,
+      });
+      expect(yield* store.getLatestRunForWorkItem(workItemId)).toEqual(latest);
+      expect(yield* store.getActiveRunForWorkItem(workItemId)).toEqual(latest);
+    }).pipe(
+      Effect.provide(
+        Store.layer.pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
+      ),
+    ),
 );

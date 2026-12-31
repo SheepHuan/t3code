@@ -35,6 +35,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import { verificationBlock } from "../../../work-items/decide.ts";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
 import * as BotMemoryEvolutionService from "../../../assistant/BotMemoryEvolutionService.ts";
 import * as BotMemoryService from "../../../assistant/BotMemoryService.ts";
@@ -1013,6 +1014,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 code: "invalid_request",
                 message: "Start a conversation from an open Todo.",
               });
+            const blocked = verificationBlock(item, "bot_todo");
+            if (blocked) return yield* workItemFailure(blocked);
             const projectId = input.projectId ?? item.projectId;
             const botThreadId = context.scope.botThreadId ?? null;
             const botShell =

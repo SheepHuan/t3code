@@ -2,40 +2,26 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, VerificationRunId } from "@t3tools/contracts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
-import { workspaceFoldersTestLayer } from "../../testkit/CheckpointFixtures.ts";
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import migration from "../persistence/Migrations/230_VerificationRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { verificationGit } from "./git.ts";
 import * as Materializer from "./VerificationWorkspaceMaterializer.ts";
 
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 const layer = Materializer.layer.pipe(
-  Layer.provideMerge(CheckpointService.layer),
+  Layer.provideMerge(verificationCheckpoints),
   Layer.provideMerge(
-    Layer.mergeAll(
-      WorkspaceRepositoryResolver.layer,
-      CheckpointStore.layer,
-      IdAllocator.layer,
-      workspaceFoldersTestLayer(),
-      ServerSettings.layerTest(),
-      NodeSqliteClient.layer({ filename: ":memory:" }),
-    ),
+    Layer.mergeAll(ServerSettings.layerTest(), NodeSqliteClient.layer({ filename: ":memory:" })),
   ),
-  Layer.provideMerge(Layer.mergeAll(VcsDriverRegistry.layer, GitVcsDriver.layer)),
-  Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "verification-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
 );

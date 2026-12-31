@@ -2,6 +2,10 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DEFAULT_VERIFICATION_BUDGET,
+  VerificationRunId,
+  VerificationAttemptId,
+  type WorkItemCommandInput,
   ChatAttachmentId,
   CommandId,
   botLaneThreadIdFor,
@@ -44,6 +48,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
+import * as VerificationStore from "../verification/VerificationStore.ts";
+import * as Checkpoints from "../orchestration-v2/CheckpointService.ts";
+import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
+import { verificationGit } from "../verification/git.ts";
 import * as WorkItems from "./WorkItemService.ts";
 import * as AttachmentTransfer from "../assets/AttachmentTransfer.ts";
 import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
@@ -373,6 +382,8 @@ function setup(
     }),
   );
   const layer = WorkItems.layer.pipe(
+    Layer.provideMerge(VerificationStore.layer),
+    Layer.provideMerge(verificationCheckpoints),
     Layer.provideMerge(dependencies),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-work-items-" })),
     Layer.provideMerge(DocumentText.layer),
@@ -452,6 +463,11 @@ it.effect(
           url: "https://github.com/acme/app/issues/1",
         },
       });
+      assert.equal(
+        (yield* Effect.flip(service.beginVerification(verificationInput(linked.item, "delivery"))))
+          .code,
+        "invalid_state",
+      );
       const confirmed = yield* service.mutate({
         type: "confirm_scope",
         commandId: command("confirm"),
@@ -4992,3 +5008,312 @@ it.effect("records Bot-launched provenance and watches started work item threads
     assert.notInclude(afterRecover.botWatchedThreadIds, recoverExecution.threadId);
   }).pipe(Effect.provide(test.layer), Effect.scoped);
 });
+
+const verificationInput = (item: WorkItem, key: string): VerificationStore.NewRun => ({
+  id: VerificationRunId.make(key),
+  requestKey: key,
+  workItemId: item.id,
+  projectId: item.projectId,
+  mode: "agent_loop",
+  participant,
+  specRevision: item.specRevision,
+  deadlineAt: "2027-01-01T10:00:00.000Z",
+  spec: {
+    digestVersion: 1,
+    repositories: [{ repoKey: "app", repoIdentity: { kind: "local", canonicalId: "app" } }],
+    checks: [{ id: "test", name: "Test", command: "vp test", repoKey: "app", timeoutSeconds: 10 }],
+    budget: DEFAULT_VERIFICATION_BUDGET,
+    protectBaselineTests: true,
+    baselineTestPresetVersion: 1,
+    protectedPaths: [],
+    requireChanges: true,
+  },
+});
+
+const checkVerificationExclusion = Effect.fn("test.checkVerificationExclusion")(function* (
+  service: WorkItems.WorkItemService["Service"],
+  item: WorkItem,
+) {
+  const existing = { id: item.id, expectedVersion: item.version, commandId: command("blocked") };
+  const commands: WorkItemCommandInput[] = [
+    { ...existing, type: "start", specRevision: 1, participants: [participant] },
+    {
+      ...existing,
+      type: "submit",
+      specRevision: 1,
+      summary: "manual",
+      executionIds: [],
+      artifacts: [],
+    },
+    {
+      ...existing,
+      type: "link_issue",
+      issue: {
+        provider: "github",
+        repository: "acme/app",
+        id: "1",
+        url: "https://github.com/acme/app/issues/1",
+      },
+    },
+    completeTodo(item),
+  ];
+  for (const input of commands)
+    assert.equal((yield* Effect.flip(service.mutate(input))).code, "invalid_state");
+  assert.equal(
+    (yield* Effect.flip(
+      service.attachTodoThread({
+        id: item.id,
+        projectId,
+        threadId: ThreadId.make("todo"),
+        title: item.title,
+      }),
+    )).code,
+    "invalid_state",
+  );
+  assert.equal(
+    (yield* Effect.flip(service.archiveTodo({ id: item.id, archived: true }))).code,
+    "invalid_state",
+  );
+});
+
+it.effect(
+  "keeps a stopping verification exclusive until cleanup and invalidates runs on a spec edit",
+  () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const store = yield* VerificationStore.VerificationStore;
+      const { item } = yield* create(service);
+      const input = verificationInput(item, "first");
+      const run = yield* service.beginVerification(input);
+      assert.deepEqual(yield* service.beginVerification(input), run);
+      const active = yield* service.get(item.id);
+      assert.equal(active.version, 2);
+      assert.equal(active.status, "in_progress");
+      yield* checkVerificationExclusion(service, active);
+      const stopped = yield* service.requestVerificationStop({
+        runId: run.id,
+        expectedVersion: run.version,
+      });
+      assert.isNotNull(stopped.stopRequestedAt);
+      assert.equal(stopped.status, "stopping");
+      assert.equal(
+        (yield* Effect.flip(
+          service.mutate({
+            type: "archive",
+            id: item.id,
+            expectedVersion: active.version,
+            commandId: command("archive"),
+            archived: true,
+          }),
+        )).code,
+        "invalid_state",
+      );
+      const next = verificationInput(active, "next");
+      assert.equal((yield* Effect.flip(service.beginVerification(next))).code, "invalid_state");
+      yield* store.transitionRun({
+        runId: run.id,
+        expectedStatus: "stopping",
+        expectedVersion: stopped.version,
+        patch: { status: "cancelled" },
+      });
+      yield* service.beginVerification(next);
+      const updated = yield* service.mutate({
+        ...createInput("edit"),
+        type: "update",
+        id: item.id,
+        expectedVersion: (yield* service.get(item.id)).version,
+        description: "changed",
+      });
+      assert.equal(updated.item.specRevision, 2);
+      const stale = yield* store.getRun(next.id);
+      assert.equal(stale?.status, "stopping");
+      assert.isNotNull(stale?.stopRequestedAt);
+      assert.equal(stale?.staleReason, "spec_changed");
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.live(
+  "rechecks the actual Git tree on ordinary review, refusing drift until a successful recheck",
+  () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const store = yield* VerificationStore.VerificationStore;
+      const fs = yield* FileSystem.FileSystem;
+      const checkpoints = yield* Checkpoints.CheckpointServiceV2;
+      const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
+      const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      yield* verificationGit(cwd, ["init"]);
+      yield* verificationGit(cwd, [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      ]);
+      const identity = yield* resolver.inspect(cwd);
+      const target = {
+        repoKey: "app",
+        repoIdentity: { kind: "local", canonicalId: identity.commonDir },
+      } as const;
+      const hostBindings = [{ ...target, cwd, identity }];
+      const { item } = yield* create(service);
+      const input = verificationInput(item, "verified");
+      const baselineManifest = yield* checkpoints.captureVerificationManifest({
+        repositories: hostBindings,
+        runId: input.id,
+        sequence: 0,
+      });
+      yield* fs.writeFileString(cwd + "/app.ts", "candidate");
+      const manifest = yield* checkpoints.captureVerificationManifest({
+        repositories: hostBindings,
+        runId: input.id,
+        sequence: 1,
+        baseline: baselineManifest,
+      });
+      const start = {
+        ...input,
+        hostBindings,
+        baselineManifest,
+        spec: { ...input.spec, repositories: [target] },
+      };
+      const run = yield* service.beginVerification(start);
+      assert.deepEqual(run.baselineManifest, baselineManifest);
+      const finish = (current: VerificationStore.StoredRun, passed: boolean) =>
+        service.finishVerification({
+          runId: current.id,
+          workItemId: item.id,
+          expectedRunVersion: current.version,
+          status: passed ? "passed" : "failed",
+          attempt: {
+            id: VerificationAttemptId.make("attempt-" + current.id),
+            runId: current.id,
+            sequence: 1,
+            phase: "decided",
+            threadId: null,
+            executorRunId: null,
+            manifest,
+            changedPaths: [],
+            violatedPaths: [],
+            checks: [
+              {
+                checkId: "test",
+                passed,
+                exitCode: passed ? 0 : 1,
+                timedOut: false,
+                outputGuardFailed: false,
+                durationMs: 2,
+                logTail: "",
+              },
+            ],
+            passed,
+            reasonCode: passed ? null : "check_failed",
+            decision: passed ? "accept_for_review" : "stop",
+            decisionMessage: null,
+            startedAt: now,
+            finishedAt: now,
+          },
+        });
+      const passed = yield* finish(run, true);
+      assert.deepEqual(yield* finish(run, true), passed);
+      const review = yield* service.get(item.id);
+      assert.equal(review.status, "in_review");
+      assert.equal(review.submission?.verificationEvidence?.runId, run.id);
+      yield* checkVerificationExclusion(service, review);
+      const accept = {
+        type: "review",
+        id: item.id,
+        decision: "accept",
+        note: "",
+        commandId: command("accept"),
+        expectedVersion: review.version,
+      } as const;
+      yield* fs.writeFileString(cwd + "/app.ts", "drift");
+      assert.include((yield* Effect.flip(service.mutate(accept))).message, "verification only");
+      assert.equal((yield* service.get(item.id)).verification?.staleReason, "workspace_changed");
+      yield* fs.writeFileString(cwd + "/app.ts", "candidate");
+      const recheck = (key: string) =>
+        service.beginVerification({
+          ...start,
+          id: VerificationRunId.make(key),
+          requestKey: key,
+          mode: "verify_only",
+          parentRunId: run.id,
+        });
+      const retry = yield* recheck("retry");
+      assert.equal(
+        (yield* Effect.flip(service.mutate({ ...accept, decision: "changes" }))).code,
+        "invalid_state",
+      );
+      assert.equal((yield* Effect.flip(service.mutate(accept))).code, "invalid_state");
+      yield* finish(retry, false);
+      const failed = yield* service.get(item.id);
+      assert.equal(failed.status, "in_review");
+      assert.isTrue(failed.verification?.stale);
+      assert.equal((yield* Effect.flip(service.mutate(accept))).code, "invalid_state");
+      const verified = yield* finish(yield* recheck("retry2"), true);
+      const [attempt] = yield* store.listAttempts({ runId: verified.id, limit: 1 });
+      assert.deepEqual(attempt?.manifest, manifest);
+      assert.isTrue(attempt?.passed);
+      assert.deepEqual(yield* store.listAttempts({ runId: verified.id, cursor: 1 }), []);
+      assert.equal((yield* Effect.flip(service.mutate(accept))).code, "conflict");
+      const done = yield* service.mutate({
+        ...accept,
+        expectedVersion: (yield* service.get(item.id)).version,
+      });
+      assert.equal(done.item.status, "done");
+      assert.equal(
+        done.item.submission?.verificationEvidence?.acceptedBundleSha,
+        manifest.candidateBundleSha,
+      );
+      assert.equal(
+        done.item.submission?.verificationEvidence?.acceptedVerifiedAt,
+        done.item.acceptedAt,
+      );
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "paginates tasks before projecting the latest run and never stores the projection",
+  () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const store = yield* VerificationStore.VerificationStore;
+      const sql = yield* SqlClient.SqlClient;
+      const { item } = yield* create(service);
+      for (let i = 0; i < 100; i++) yield* create(service, "page-" + i);
+      const run = yield* service.beginVerification(verificationInput(item, "before"));
+      yield* store.transitionRun({
+        runId: run.id,
+        expectedVersion: run.version,
+        expectedStatus: run.status,
+        patch: { status: "failed" },
+      });
+      const latest = yield* service.beginVerification(verificationInput(item, "after"));
+      const first = yield* service.list({ limit: 100 });
+      const last = yield* service.list({ limit: 100, cursor: first.nextCursor! });
+      assert.lengthOf(first.items, 100);
+      assert.lengthOf(last.items, 1);
+      const all = [...first.items, ...last.items];
+      assert.equal(new Set(all.map((row) => row.id)).size, 101);
+      assert.deepEqual(
+        all.flatMap((row) => (row.verification ? [row.verification.runId] : [])),
+        [latest.id],
+      );
+      assert.deepEqual(first.candidates, []);
+      const detail = yield* service.list({ id: item.id });
+      assert.deepEqual(detail.item?.verification, (yield* service.get(item.id)).verification);
+      assert.deepEqual(
+        yield* sql`SELECT id FROM work_items WHERE json_type(item_json,'$.verification') IS NOT NULL`,
+        [],
+      );
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);

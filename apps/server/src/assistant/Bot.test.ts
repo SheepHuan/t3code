@@ -111,6 +111,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
@@ -22059,6 +22060,35 @@ describe("Bot delivery blockers and zero-form Todos", () => {
       const listed = yield* call({ action: "list" });
       assert.equal((JSON.parse(listed.text) as { items: ReadonlyArray<WorkItem> }).items.length, 1);
 
+      store.set(createdItem.id, {
+        ...createdItem,
+        verification: {
+          runId: VerificationRunId.make("verification"),
+          mode: "agent_loop",
+          parentRunId: null,
+          threadId: null,
+          specRevision: 1,
+          status: "stopping",
+          attemptCount: 1,
+          maxAttempts: 3,
+          latestReasonCode: null,
+          verifiedAttemptId: null,
+          verifiedBundleSha: null,
+          staleReason: null,
+          stale: false,
+          updatedAt: NOW_ISO,
+          repoCount: 1,
+        },
+      });
+      const blocked = yield* call({
+        action: "start",
+        id: createdItem.id,
+        projectId: codeProjectId,
+      });
+      assert.isTrue(blocked.result.isError);
+      assert.include(blocked.text, "verification");
+      assert.isEmpty(launchInputs);
+      store.set(createdItem.id, createdItem);
       const started = yield* call({
         action: "start",
         id: createdItem.id,
@@ -43432,6 +43462,7 @@ describe("Bot supervision PR handoff and milestone notifications", () => {
           Sqlite.layerMemory,
         );
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(ThreadIssueService.layer),
           Layer.provideMerge(ProjectStore.layer),
           Layer.provide(workItemsDeps),
