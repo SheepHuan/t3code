@@ -5367,7 +5367,27 @@ it.live(
       const multi = ProjectId.make("multi");
       const plain = ProjectId.make("plain");
       const scratchId = ProjectId.make("scratch");
+      const prompts: string[] = [];
+      let suggestedDirectory = "";
       const dependencies = Layer.mergeAll(
+        Layer.succeed(TextGeneration.TextGeneration, {
+          ...(yield* TextGeneration.TextGeneration),
+          generateVerificationDraft: ({ context }) => {
+            prompts.push(context);
+            return Effect.succeed({
+              checks: [
+                {
+                  name: "Tests",
+                  command: "npm test",
+                  timeoutSeconds: 180,
+                  cwd: suggestedDirectory,
+                  outputGuards: { mustContain: [], mustNotContain: [] },
+                },
+              ],
+              rationale: "Run the test target.",
+            });
+          },
+        }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,
           get: (id) =>
@@ -5502,6 +5522,85 @@ it.live(
           reason: null,
           repository: { repoKey: ".", repoIdentity: { kind: "local", canonicalId: cwd + "/.git" } },
         });
+        const configPath = cwd + "/t3.json";
+        const check = { name: "Tests", command: "npm test" };
+        const preset = { id: "quick", name: "Quick", checks: [check] };
+        yield* fs.writeFileString(
+          configPath,
+          JSON.stringify({
+            verification: {
+              presets: [
+                preset,
+                {
+                  ...preset,
+                  id: "full",
+                  checks: [
+                    check,
+                    {
+                      ...check,
+                      cwd: "web",
+                      outputGuards: { mustContain: ["OK"], mustNotContain: [] },
+                    },
+                  ],
+                  protectedPaths: [],
+                  budget: { maxAttempts: 2 },
+                },
+              ],
+            },
+          }),
+        );
+        const templates = (yield* verification.inspectProject({ projectId })).presets!;
+        assert.equal(templates[0]?.checks[0]?.timeoutSeconds, 180);
+        assert.isNotEmpty(templates[0]?.protectedPaths ?? []);
+        assert.deepEqual(templates[1]?.protectedPaths, []);
+        assert.deepEqual(templates[1]?.budget, { ...DEFAULT_VERIFICATION_BUDGET, maxAttempts: 2 });
+        assert.deepEqual(templates[1]?.checks[1], {
+          ...check,
+          id: "check-2",
+          repoKey: ".",
+          timeoutSeconds: 180,
+          cwd: "web",
+          outputGuards: { mustContain: ["OK"], mustNotContain: [] },
+        });
+        for (const bad of [
+          '{"verification":',
+          JSON.stringify({ verification: { presets: [preset, preset] } }),
+          JSON.stringify({
+            verification: { presets: [{ ...preset, checks: [{ ...check, cwd: "../escape" }] }] },
+          }),
+        ]) {
+          yield* fs.writeFileString(configPath, bad);
+          const inspection = yield* verification.inspectProject({ projectId });
+          assert.isTrue(inspection.eligible);
+          assert.isUndefined(inspection.presets);
+          assert.isNotEmpty(inspection.presetError ?? "");
+        }
+        yield* fs.writeFileString(
+          configPath,
+          JSON.stringify({ worktreeLayout: { create: "custom" }, verification: { presets: 1 } }),
+        );
+        const custom = yield* verification.inspectProject({ projectId });
+        assert.isFalse(custom.eligible);
+        assert.include(custom.reason, "Custom worktree layouts");
+        yield* fs.remove(configPath);
+        const request = { projectId, workItemId: item.id };
+        const denied = yield* Effect.flip(
+          verification.suggestSpec({ ...request, projectId: multi }),
+        );
+        assert.equal(denied.code, "invalid_request");
+        assert.isEmpty(prompts);
+        yield* fs.writeFileString(
+          cwd + "/package.json",
+          JSON.stringify({ scripts: { "test:unit": "private-script-body" } }),
+        );
+        const suggestion = yield* verification.suggestSpec(request);
+        assert.deepEqual(suggestion.detectedSources, ["package.json"]);
+        assert.include(prompts[0]!, "test:unit");
+        assert.notInclude(prompts[0]!, "private-script-body");
+        assert.equal(suggestion.draft.checks[0]?.repoKey, ".");
+        suggestedDirectory = "../escape";
+        assert.equal((yield* Effect.flip(verification.suggestSpec(request))).code, "execution");
+        yield* fs.remove(cwd + "/package.json");
         for (const [id, reason] of [
           [multi, "single repository"],
           [scratchId, "Scratch"],

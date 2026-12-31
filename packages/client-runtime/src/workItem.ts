@@ -3,6 +3,7 @@ import {
   DEFAULT_VERIFICATION_BUDGET,
   DEFAULT_VERIFICATION_PROTECTED_PATHS,
   VerificationSpec,
+  type VerificationSuggestedDraft,
   type VerificationRepoTarget,
   type VerificationRun,
   type VerificationRunStatus,
@@ -798,7 +799,9 @@ export function verificationDefaults(name: string) {
   };
 }
 
-export function verificationDraftFromSpec(spec: VerificationSpec): VerificationDraft {
+export function verificationDraftFromSpec(
+  spec: VerificationSpec | VerificationSuggestedDraft,
+): VerificationDraft {
   return {
     checks: spec.checks.map((check) => ({
       id: check.id,
@@ -810,7 +813,9 @@ export function verificationDraftFromSpec(spec: VerificationSpec): VerificationD
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
       mustNotContain: (check.outputGuards?.mustNotContain ?? []).join("\n"),
     })),
-    protectedPaths: spec.protectedPaths.map((entry) => entry.pattern).join("\n"),
+    protectedPaths: spec.protectedPaths
+      .map((entry) => (typeof entry === "string" ? entry : entry.pattern))
+      .join("\n"),
     protectBaselineTests: spec.protectBaselineTests,
     requireChanges: spec.requireChanges,
     budget: { ...spec.budget },

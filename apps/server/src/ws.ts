@@ -5651,6 +5651,7 @@ const layerWsRpc = (
           [WS_METHODS.verificationResume]: (input) => verification.resume(input),
           [WS_METHODS.verificationCancel]: (input) => verification.cancel(input),
           [WS_METHODS.verificationInspectProject]: (input) => verification.inspectProject(input),
+          [WS_METHODS.verificationSuggestSpec]: (input) => verification.suggestSpec(input),
           [WS_METHODS.verificationGetRun]: (input) => verification.getRun(input),
           [WS_METHODS.verificationListAttempts]: (input) => verification.listAttempts(input),
           [WS_METHODS.verificationGetAttemptLog]: (input) => verification.getAttemptLog(input),

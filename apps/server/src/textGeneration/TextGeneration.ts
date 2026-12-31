@@ -52,6 +52,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "generateVerificationDraft"
   | "generateWorkItemDraft"
   | "generatePredictedMessage"
   | "generateCommitMessage"
@@ -505,6 +506,18 @@ export const make = Effect.gen(function* () {
   });
 
   return TextGeneration.of({
+    generateVerificationDraft: Effect.fn("TextGeneration.generateVerificationDraft")(
+      function (input) {
+        return generate(
+          "generateVerificationDraft",
+          input.modelSelection,
+          input.projectId,
+          undefined,
+          (service, modelSelection) =>
+            service.generateVerificationDraft({ ...input, modelSelection }),
+        );
+      },
+    ),
     generateWorkItemDraft: Effect.fn("TextGeneration.generateWorkItemDraft")(function (input) {
       return generate(
         "generateWorkItemDraft",

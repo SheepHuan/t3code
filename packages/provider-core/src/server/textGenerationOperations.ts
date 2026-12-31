@@ -21,7 +21,9 @@ import {
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
+  buildVerificationDraftPrompt,
   buildWorkItemDraftPrompt,
+  VerificationDraftOutput,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
@@ -105,8 +107,13 @@ export const decodeJsonReply = <S extends Schema.Top>(
   provider: string,
   text: string,
 ) => {
-  const decodeOutput = Schema.decodeEffect(fromLenientJson(request.outputSchema));
-  return decodeOutput(extractJsonObject(text)).pipe(
+  const strict = request.operation === "generateVerificationDraft";
+  const decodeOutput = strict
+    ? Schema.decodeEffect(Schema.fromJsonString(request.outputSchema), {
+        onExcessProperty: "error",
+      })
+    : Schema.decodeEffect(fromLenientJson(request.outputSchema));
+  return decodeOutput(strict ? text : extractJsonObject(text)).pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({
@@ -295,6 +302,15 @@ export function fromRunner(
   });
 
   return {
+    generateVerificationDraft: Effect.fn(`${name}.generateVerificationDraft`)(function (input) {
+      return run({
+        operation: "generateVerificationDraft",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        prompt: buildVerificationDraftPrompt(input.context),
+        outputSchema: VerificationDraftOutput,
+      });
+    }),
     generateWorkItemDraft: Effect.fn(`${name}.generateWorkItemDraft`)(function (input) {
       return run({
         operation: "generateWorkItemDraft",
