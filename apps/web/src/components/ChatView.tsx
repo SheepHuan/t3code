@@ -3166,7 +3166,9 @@ export default function ChatView(props: ChatViewProps) {
       !isLocalDraftThread ||
       sendEnvMode !== "worktree" ||
       activeWorktreePath ||
-      worktreeRepositoryChoices.tracksGitRepositories
+      worktreeRepositoryChoices.tracksGitRepositories ||
+      draftRequiresMultipleRoots ||
+      (activeProject !== null && isMultiRootProject(activeProject))
     )
       return;
     createWorktreeWhileTyping(
@@ -4787,7 +4789,7 @@ export default function ChatView(props: ChatViewProps) {
                             : "idle"
                       }
                     />
-                    <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                    <h2 className="sr-only min-w-0 truncate text-sm font-semibold text-foreground @[480px]/chat-header:not-sr-only">
                       {botDisplayName}
                     </h2>
                     {typeof botHeaderAddon === "function"

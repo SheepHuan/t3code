@@ -2324,6 +2324,8 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
       const followUp = sent.structuredContent as { taskId?: NodeId };
       expect(followUp.taskId, JSON.stringify(followUp)).toBeDefined();
+      expect(followUp.taskId).not.toContain("%25");
+      expect(followUp.taskId!.length).toBeLessThan(100);
       const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
       expect(tasks.find((task) => task.id === followUp.taskId)).toMatchObject({
         runId: parentRunId,
@@ -3023,6 +3025,65 @@ it.effect(
           true,
           undefined,
         ]);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "RemoteDelegation.recoverParent forks detached followers without waiting for recovered tasks to finish",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            return yield* delegateToBox(before);
+          }),
+        );
+
+        const recoverEnded = yield* Deferred.make<void>();
+        const followEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector((span) => {
+          if (span.name === "RemoteDelegation.recoverParent") {
+            Deferred.doneUnsafe(recoverEnded, Effect.void);
+          } else if (span.name === "RemoteDelegation.followOnce") {
+            Deferred.doneUnsafe(followEnded, Effect.void);
+          }
+        });
+
+        yield* Effect.gen(function* () {
+          const after = yield* makeLaptop(database, offers);
+          yield* linkTo(after.links, b, "full-access");
+          yield* after.remote.start();
+          // Recovery must finish before the remote task completes, rather than holding recoverParent open.
+          yield* Deferred.await(recoverEnded);
+          yield* Deferred.await(thread.waitStarted);
+
+          yield* Ref.set(thread.reply, "Finished after recovery.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+
+          const task = yield* taskResult(after, delegated.taskId);
+          expect(task).toMatchObject({ status: "completed", result: "Finished after recovery." });
+          yield* Deferred.await(followEnded);
+        }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+
+        const recoverSpans = ended.filter((span) => span.name === "RemoteDelegation.recoverParent");
+        const followSpans = ended.filter((span) => span.name === "RemoteDelegation.followOnce");
+        expect(recoverSpans).toHaveLength(1);
+        expect(followSpans.length).toBeGreaterThanOrEqual(1);
+        expect(followSpans.every((span) => Option.isNone(span.parent))).toBe(true);
+        expect(followSpans.every((span) => span.traceId !== recoverSpans[0]!.traceId)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

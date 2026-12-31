@@ -1921,7 +1921,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  /** Labs beta: prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
+  /** Labs beta: prepare new worktrees while typing and, on macOS, clone them from a cached checkout. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Labs: deletes tool calls and reasoning of idle threads, and tool output from before a compaction. */
   deleteOldToolCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2687,7 +2687,9 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "pi", "opencode", "antigravity"].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "githubCopilot", "pi", "opencode", "antigravity"].map((driver) =>
+    ProviderDriverKind.make(driver),
+  ),
 );
 
 const RETIRED_PROVIDER_DRIVERS: ReadonlySet<string> = new Set(["grok", "fx", "kiro", "muse"]);
