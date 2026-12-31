@@ -594,6 +594,7 @@ function SubagentTimelineLink(props: {
       status={liveStatus}
       result={agent?.result ?? props.result}
       progress={agent?.progress ?? props.progress}
+      contextSource={agent?.contextSource}
     />
   );
   if (props.background) {
@@ -765,6 +766,7 @@ function SubagentTimelineTooltip(
     model: string | null;
     modelSelection: OrchestrationV2Subagent["modelSelection"];
     elapsed: ReactNode;
+    contextSource?: OrchestrationV2Subagent["contextSource"] | undefined;
   },
 ) {
   const environmentId = props.parentRef.environmentId;
@@ -807,6 +809,7 @@ function SubagentTimelineTooltip(
       childThread={child}
       parentProject={parentProject ?? undefined}
       childProject={childProject ?? undefined}
+      contextSource={props.contextSource}
     />
   );
 }
