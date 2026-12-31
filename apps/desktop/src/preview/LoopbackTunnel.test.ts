@@ -930,7 +930,8 @@ it.effect("only the network service can browse, after a binary ack, until its sc
     const { server, requests } = yield* listenEndpoint;
     const port = addressPort(server);
     let access = 0;
-    let pid = process.pid + 1;
+    // On Linux, pid + 1 can be a thread of this process sharing the client's socket.
+    let pid = process.ppid;
     const tunnel = yield* makeTunnel(
       () => `ws://127.0.0.1:${port}/prefix/api/preview/tunnel?wsTicket=${++access}`,
     );
