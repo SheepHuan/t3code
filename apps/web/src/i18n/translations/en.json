@@ -6070,6 +6070,12 @@
     ["title"]
   ],
   "4c67dcaaac41ba4d": "New thread default",
+  "999f795360886d5f": "Preference selection",
+  "f9c66d69f02625c7": "Fixed preferences",
+  "6930dac610cab2dd": "Last selection",
+  "373b91362c6f1519": "Clear last selection",
+  "ebcda7f32ef7966d": "New threads with this tag use the last server you chose.",
+  "08b59c350d2d27e3": "New threads with this tag use the server and repositories you last chose.",
   "0314a661c93fdee2": "Preferred server",
   "ab1fe109073e8bd4": "Default repositories",
   "7129a05dbf7190b9": "Preferred repositories",
@@ -10745,6 +10751,8 @@
       }
     ]
   ],
+  "5d48cc4533cba440": "Choose a tag",
+  "7b8a36e9f822be31": "Remember last selection",
   "873ae13250e5bc5c": "All environments",
   "873edbf8d44ec332": ["Waiting for ", ["host"], " to connect."],
   "874596678e6f3e2c": "Not granted",
@@ -10941,6 +10949,14 @@
   "88ebc386a522f422": "No threads in these projects yet",
   "88f29e56d5447e8d": "Stopping...",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
+  "ffc07d96582e3286": [
+    "Remember last selection for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "88f60e3d23ebcdd8": "Checking T3 Connect…",
   "89052811c1c99cf6": "idle",
   "89070b90c828c15d": [["changeRequest"], " #", ["number"], " already merged"],
@@ -11654,6 +11670,9 @@
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92b3fd4692be3196": "This question was closed somewhere else, so nothing here can answer it. Press J for the next one.",
   "92beda1a69c0e207": "New thread default",
+  "ee9699d46b0a5e90": "Unavailable server",
+  "ea110ab9237eaf7c": "Unavailable repository",
+  "51662f298a073af6": "No selection yet",
   "6b4dc5995f227572": "Preferred server",
   "aae66cfa9680ba02": "Follow default",
   "92dc35c84197a455": "Accent color",
