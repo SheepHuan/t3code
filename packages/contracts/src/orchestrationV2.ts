@@ -47,6 +47,8 @@ import {
   NonBlankString,
   TrimmedNonEmptyString,
   TurnItemId,
+  VerificationRunId,
+  WorkItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
@@ -67,7 +69,12 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { DelegatedTaskAttachedLocalDiff, DelegatedTaskFallbackAttribution } from "./peerModel.ts";
+import {
+  DelegatedTaskAttachedLocalDiff,
+  DelegatedTaskContextForkRequest,
+  DelegatedTaskContextSource,
+  DelegatedTaskFallbackAttribution,
+} from "./peerModel.ts";
 import { ProjectWorkspaceConfig } from "./project.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
@@ -203,6 +210,12 @@ export const OrchestrationV2WorkflowOrigin = Schema.Struct({
   step: TrimmedNonEmptyString,
 });
 export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
+
+export const VerificationThreadOrigin = Schema.Struct({
+  workItemId: WorkItemId,
+  runId: VerificationRunId,
+});
+export type VerificationThreadOrigin = typeof VerificationThreadOrigin.Type;
 
 /** A subagent branch the move sent, kept on the bundle so a retry resends it unchanged. */
 const OrchestrationV2ThreadHandoffSubagentBranch = Schema.Struct({
@@ -692,9 +705,12 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The read-only snapshot a delegated child was warm-started with, when it forked context. */
+  delegatedContextSource: Schema.optional(DelegatedTaskContextSource),
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
   launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   /** Local branches from a previous move. The original child threads stay on the source. */
@@ -1289,6 +1305,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   executedModel: Schema.optional(Schema.String),
   fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
   attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+  contextSource: Schema.optional(DelegatedTaskContextSource),
   // Retained "never" for decoding historical user-delegated subagent records.
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
@@ -2937,6 +2954,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+  verificationRun: Schema.optional(VerificationThreadOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   movedFrom: Schema.optional(OrchestrationV2MovedFrom),
   latestRunId: Schema.NullOr(RunId),
@@ -2976,6 +2994,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ),
   /** Active subagents currently running on this thread, including during an active run. Absent when 0 with no pending subagent tasks, or from older servers. */
   runningSubagentCount: Schema.optional(NonNegativeInt),
+  /** Running native subagents without a thread of their own on this environment. */
+  runningInlineSubagentCount: Schema.optional(NonNegativeInt),
   providerInstanceHistory: Schema.optional(Schema.Array(ProviderInstanceId)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -3056,6 +3076,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
+  verificationRun: OrchestrationV2ThreadShell.fields.verificationRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
   movedFrom: OrchestrationV2ThreadShell.fields.movedFrom,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
@@ -3088,6 +3109,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   ),
   pendingBackgroundTasks: Schema.optionalKey(Schema.Array(OrchestrationV2PendingBackgroundTask)),
   runningSubagentCount: OrchestrationV2ThreadShell.fields.runningSubagentCount,
+  runningInlineSubagentCount: OrchestrationV2ThreadShell.fields.runningInlineSubagentCount,
   providerInstanceHistory: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   goal: OrchestrationV2ThreadShell.fields.goal,
   itemCount: Schema.optionalKey(OrchestrationV2ThreadShell.fields.itemCount),
@@ -3811,6 +3833,7 @@ export const OrchestrationV2Command = Schema.Union([
     launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    verificationRun: Schema.optional(VerificationThreadOrigin),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -4334,6 +4357,7 @@ export const OrchestrationV2Command = Schema.Union([
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
+    contextFork: Schema.optional(DelegatedTaskContextForkRequest),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -4534,6 +4558,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     fallbackAttribution: Schema.optional(DelegatedTaskFallbackAttribution),
     attachedLocalDiff: Schema.optional(DelegatedTaskAttachedLocalDiff),
+    contextSource: Schema.optional(DelegatedTaskContextSource),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
   }),

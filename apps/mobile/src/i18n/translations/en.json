@@ -830,6 +830,9 @@
   "126d8b835b452613": "Trusted Noise pairing link",
   "126fbad19fa72d64": "Old file has no newline at end of file.",
   "127bb80fd8485e4f": "Could not update repository tags",
+  "51662f298a073af6": "No selection yet",
+  "ee9699d46b0a5e90": "Unavailable server",
+  "ea110ab9237eaf7c": "Unavailable repository",
   "127d03b4d22e1c7e": ["The last attempt failed: ", ["reason"]],
   "127f416f5b8ac336": "macOS can include local agents and their tools in T3 Code’s memory total.",
   "128f0ff976464016": "does not equal",
@@ -1562,6 +1565,7 @@
   "2006e6c5be04829c": "new line",
   "200b118f02777c45": "Add",
   "201d23b39a70d0df": "Resume",
+  "d7d74ac6a9f96f6a": "Stop",
   "201fc6ceef9cd6fd": "Global",
   "202218c66cf95127": "Sent by T3 Code",
   "202963f8f7fc9a31": "The review will load as soon as the environment is ready.",
@@ -2075,6 +2079,11 @@
   "29896686c8f8f380": [["host"], " did not respond during connection setup."],
   "298e2b4f7b736140": "archived",
   "29996e99c60908c9": "Context compacted before sending",
+  "1d71de619ed453a1": "Preparing worktree",
+  "df7e02c13d23d80d": "Agent running",
+  "aca6223895871035": "Waiting for checkpoint",
+  "8455fc924871e173": "Verifying",
+  "40f9d6c3ac8b2998": "Finalizing",
   "299fe7df5e9340cb": "Quote is too long",
   "29a061fbe49d10e2": "Failed to update project",
   "29a923a7d62653b4": "closes",
@@ -3081,6 +3090,91 @@
   "4c6d37f663e3031a": ["Fallback from ", ["model"]],
   "85781d6546426524": ["Local diff attached (", ["count"], " files, truncated)"],
   "9257a93aaf06c07c": ["Local diff attached (", ["count"], " files)"],
+  "6e1ef476e3817764": [
+    "Inherited parent context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "6b892ab77c86436c": [
+    "Inherited parent context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "98dfd5da0189e248": [
+    "Context from \"",
+    ["title"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "d3bf114feed36239": [
+    "Context from \"",
+    ["title"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "86c585ce95c3c8f5": [
+    "Inherited thread context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ", ",
+    ["omitted"],
+    " omitted)"
+  ],
+  "8cf74cd6fa4c0f96": [
+    "Inherited thread context (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item"],
+        "other": [["count"], " items"]
+      }
+    ],
+    ")"
+  ],
+  "39e76df76fa76fda": "Inherited parent context",
+  "ec7a855d589e31a3": ["Context from ", ["title"]],
+  "5a76c0c8d0edcd0d": "Inherited thread context",
   "3c857a9759c68dc6": "Regenerating…",
   "3c85d83c78b8d9d5": "Only test files changed",
   "3cb3a5eca2baac54": "Resumed auto-retry",
@@ -3418,6 +3512,7 @@
     ]
   ],
   "432b9348e3be0d06": "The server could not prepare triage.",
+  "4fbeaee0617e74c6": "This environment has no projects yet.",
   "43411429dcf45859": "Take control",
   "434454a0d31e8eab": "Failed to start",
   "4349281c5fbbf97e": "Couldn't save the reaction",
@@ -6029,6 +6124,8 @@
       "v": "v"
     }
   ],
+  "eb9a57c97a973d8c": "Without this project",
+  "d29c5e9fbac21b8a": "Projects only",
   "742cf0f93066bb9e": ["Switch to ", ["machine"], " to review ", ["count"], " pending"],
   "744985ab3a0d1e4e": "Cancel",
   "744a9a7c84032115": "Cancel a queued run",
@@ -7788,6 +7885,10 @@
   "92aea06216a52d30": "Restart and reclaim",
   "92b38d7625968c1e": "Incorrect password. Try again.",
   "92beda1a69c0e207": "New thread default",
+  "25a1866d2a2d1651": "Preference selection",
+  "88aee07d4c74f196": "Fixed preferences",
+  "a102299309acd198": "Last selection",
+  "7a0ce9030a8bdf36": "Clear last selection",
   "6b4dc5995f227572": "Preferred server",
   "aae66cfa9680ba02": "Follow default",
   "a1d3aa660a94d7cc": "Default repositories",
@@ -7843,6 +7944,8 @@
   "93e4cb5e21ff0d3c": ["Move ", ["tab"], " up"],
   "93e7a1cb3567fa04": "Could not create the todo",
   "93efe2d31392f93f": "Paused",
+  "3f3fb47cac945d51": "Stopping",
+  "90ccec40604a0e75": "Passed",
   "94085cbbb38a0351": "Make pane wider",
   "940ee98ee3c7a51e": ["Can't change ", ["count"], " environments"],
   "942cf8575f9f220f": "Skipped",
@@ -8346,6 +8449,9 @@
     ]
   ],
   "99f5c34487ae495c": "No matching single repositories.",
+  "51e394bf67497a2c": ["Run on ", ["server"]],
+  "bd9f8df241111bfc": ["Remember last selection for #", ["tag"]],
+  "5d48cc4533cba440": "Choose a tag",
   "9a0aa0b29b94b524": "Turn off the agents' own copy",
   "9a0dec0467a9d35e": ["Could not connect to ", ["target"], "."],
   "9a26c77caf8469e4": "No active agents",
@@ -9339,7 +9445,18 @@
   "ab1e5c251a7e98be": ["Segment ", ["index"], ", ", ["account"], ", ", ["remaining"], "% left"],
   "ab2634e4754978dc": "No MCP servers",
   "ab3942bf93ba68fc": "Transcribing",
+  "0d40490767282fba": "Rerun verification only",
+  "c965ffd2430e0028": "Open execution chat",
+  "b8624ed7137b8b3c": ["Attempt ", ["number"]],
+  "6860c189420ae5bd": "Protected paths changed",
+  "30a645d2d7e5da0c": "Hide log",
+  "f924ea377e1820e6": "Show log tail",
   "374160429c051199": ["Images (", ["count"], ")"],
+  "3b3483c86625bf8f": "Verified Runs",
+  "1a1f03d1d4ca22d2": "Configure and approve new verification specifications on desktop or web.",
+  "18d08cf4bcee463d": "Host verification",
+  "54db59a6887fa53b": "Specification",
+  "10666fa924280984": "Candidate",
   "8a6100aad96222a6": "Workbench",
   "7ea18c17b46bdc9b": "Daily tools",
   "b05d25f8fb96c6f5": "Quotas · Tokens · Trends",
@@ -10950,6 +11067,7 @@
     ]
   ],
   "ccd37f629ce74639": "Default: No repository",
+  "7b8a36e9f822be31": "Remember last selection",
   "ccd81a802354be9d": [
     [
       "count",
@@ -11129,6 +11247,23 @@
   "cfa7bb72203c70a8": "Add attachment",
   "cfa883244b228f98": "Project icon",
   "cfc3f175863ddf0f": "Stopped",
+  "11d1bcee559817f3": "Check failed",
+  "e17bdc97525af5ab": "Check timed out",
+  "de1f72c14a6833c8": "Output guard failed",
+  "5e23ec9df03ed48a": "No changes",
+  "4361002df2172d99": "Protected path changed",
+  "d188c719c60a2762": "The workspace changed. Rerun verification before accepting.",
+  "9d71e07e70677c04": "Incomplete candidate",
+  "07696935ba18acce": "Execution environment blocked",
+  "03a54f8f5746ed77": "Checkpoint unavailable",
+  "f5474d0042301ce7": "Execution session changed",
+  "7b61c00479c5663f": "Verification interrupted by a crash",
+  "da54047fb7a67568": "Infrastructure error",
+  "5409dd3fca240ab1": "Approval revoked",
+  "2acf0951655b7121": "The task changed. Start a new verified run.",
+  "e0bf3ab6b67a2a90": "Run budget exhausted",
+  "3621b68bdaed7854": "Skipped",
+  "1471c1a627424816": "Timed out",
   "cfc75bebed007935": "Double-tap to use predicted message, tap input to dismiss",
   "cfce15ec99663778": [
     "This device's sign-in to ",

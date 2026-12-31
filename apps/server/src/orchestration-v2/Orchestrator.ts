@@ -1,3 +1,4 @@
+import { makeVerificationGuard, VerificationDispatchRun } from "./managedExecutionThread.ts";
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -195,13 +196,21 @@ import {
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
+  buildDelegatedContextSnapshot,
   ContextHandoffServiceV2,
+  DELEGATED_CONTEXT_BUDGET_REFUSAL,
+  readDelegatedSnapshotSource as readDelegatedSnapshotSourceFromStore,
   readForkHistoryItems,
   readInheritedHandoffItems,
   readSideChatDigest,
   visibleConversationItems,
   visibleDeltaRunOrdinals,
 } from "./ContextHandoffService.ts";
+import type { DelegatedContextSnapshot, DelegatedSnapshotSource } from "./ContextHandoffService.ts";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffTokenCapConfig,
+} from "@t3tools/provider-core/server/handoffBudget";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
 import {
   cancelledBeforeStart,
@@ -711,6 +720,9 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly readDelegatedSnapshotSource: (
+    sourceThreadId: ThreadId,
+  ) => Effect.Effect<DelegatedSnapshotSource | null, OrchestratorProjectionError>;
   readonly getWorkspaceMoveBlocker: (
     records: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
   ) => Effect.Effect<"unfinished-work" | "checkpoint-capture" | null, OrchestratorProjectionError>;
@@ -2221,6 +2233,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
+  const verificationActive = yield* makeVerificationGuard;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
@@ -2530,6 +2543,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     projectionStore
       .getHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  const readDelegatedSnapshot = (sourceThreadId: ThreadId) =>
+    readDelegatedSnapshotSourceFromStore(projectionStore, sourceThreadId).pipe(
+      Effect.mapError(
+        (cause) => new OrchestratorProjectionError({ threadId: sourceThreadId, cause }),
+      ),
+    );
 
   const readInheritedItems = (thread: OrchestrationV2AppThread) =>
     readInheritedHandoffItems(projectionStore, thread).pipe(
@@ -5457,6 +5477,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { launchedFrom: command.launchedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(command.verificationRun === undefined
+        ? {}
+        : { verificationRun: command.verificationRun }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -12642,6 +12665,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      const contextFork = command.contextFork;
+      let delegatedContext: DelegatedContextSnapshot | undefined;
+      if (contextFork !== undefined) {
+        const source = yield* readDelegatedSnapshot(contextFork.sourceThreadId);
+        if (source === null || source.sourceThread.deletedAt !== null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Delegated context source thread ${contextFork.sourceThreadId} was not found.`,
+          });
+        }
+        const serverTokenCap = yield* handoffTokenCapConfig.pipe(
+          Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
+        );
+        delegatedContext = buildDelegatedContextSnapshot({
+          mode: contextFork.mode,
+          sourceThreadId: contextFork.sourceThreadId,
+          sourceThreadTitle: source.sourceThread.title,
+          items: source.items,
+          sourceWasRunning: source.sourceWasRunning,
+          coveredRunOrdinals: source.coveredRunOrdinals,
+          sourceProviderThreadIds: source.sourceProviderThreadIds,
+          sourceProviderInstanceId: source.sourceProviderInstanceId,
+          requestedMaxTokens: contextFork.maxTokens,
+          serverTokenCap,
+        });
+        if (delegatedContext.hasEligibleSourceItems && !delegatedContext.hasContent) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: DELEGATED_CONTEXT_BUDGET_REFUSAL,
+          });
+        }
+      }
+      const delegatedContextSource = delegatedContext?.contextSource;
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -12779,6 +12838,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(delegatedContextSource === undefined ? {} : { delegatedContextSource }),
         ...(command.workspaceStrategy === undefined
           ? {}
           : { branch: null, worktreePath: null, workspace: undefined }),
@@ -12805,6 +12865,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.fallbackAttribution === undefined
           ? {}
           : { fallbackAttribution: command.fallbackAttribution }),
+        ...(delegatedContextSource === undefined ? {} : { contextSource: delegatedContextSource }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -12929,6 +12990,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "subagent_spawn",
         }),
       );
+      const childProviderThreadId = childRun.providerThreadId;
+      const delegatedHandoff =
+        delegatedContext?.hasContent === true && childProviderThreadId !== null
+          ? yield* contextHandoffService
+              .prepareDelegatedContextHandoff({
+                threadId: childThreadId,
+                targetRunId: childRun.id,
+                transferId: spawnTransferId,
+                fromProviderThreadIds: delegatedContext.sourceProviderThreadIds,
+                ...(delegatedContext.sourceProviderInstanceId === undefined
+                  ? {}
+                  : { fromProviderInstanceId: delegatedContext.sourceProviderInstanceId }),
+                toProviderThreadId: childProviderThreadId,
+                toProviderInstanceId: command.modelSelection.instanceId,
+                coveredRunOrdinals: delegatedContext.coveredRunOrdinals,
+                snapshot: delegatedContext,
+                createdAt: now,
+              })
+              .pipe(mapDispatchError(command))
+          : null;
       const spawnTransfer: OrchestrationV2ContextTransfer = {
         id: spawnTransferId,
         type: "subagent_spawn",
@@ -12943,13 +13024,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         targetProviderInstanceId: command.modelSelection.instanceId,
         targetRunId: childRun.id,
         status: "consumed",
-        resolution: null,
+        resolution:
+          delegatedHandoff === null
+            ? null
+            : { strategy: "portable_context", contextHandoffId: delegatedHandoff.id },
         createdBy: command.createdBy,
         error: null,
         createdAt: now,
         updatedAt: now,
         consumedAt: now,
       };
+      if (delegatedHandoff !== null) {
+        yield* emitEvent({
+          type: "context-handoff.updated",
+          threadId: childThreadId,
+          runId: childRun.id,
+          providerInstanceId: command.modelSelection.instanceId,
+          occurredAt: now,
+          payload: delegatedHandoff,
+        });
+      }
       yield* emitEvent({
         type: "context-transfer.created",
         threadId: childThreadId,
@@ -13556,6 +13650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.attachedLocalDiff === undefined
           ? {}
           : { attachedLocalDiff: command.attachedLocalDiff }),
+        ...(command.contextSource === undefined ? {} : { contextSource: command.contextSource }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status,
         result: null,
@@ -14698,6 +14793,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        if (
+          thread.verificationRun &&
+          thread.verificationRun.runId !== (yield* VerificationDispatchRun) &&
+          (yield* verificationActive(thread))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The active verification run owns this thread.",
+          });
+        }
         if (runs.length === 0) answerModel = command.modelSelection;
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
@@ -20880,6 +20986,79 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    if (command.type === "thread.fork" && !command.isolateWorkspace) {
+      const dispatchRun = yield* VerificationDispatchRun;
+      const sourceIds = [
+        ...new Set(
+          command.workspaceThreadId && command.workspaceThreadId !== command.sourceThreadId
+            ? [command.workspaceThreadId, command.sourceThreadId]
+            : [command.sourceThreadId],
+        ),
+      ];
+      for (const sourceId of sourceIds) {
+        const sourceThread = yield* projectionStore
+          .getThread(sourceId)
+          .pipe(mapDispatchError(command));
+        if (
+          sourceThread.verificationRun &&
+          sourceThread.verificationRun.runId !== dispatchRun &&
+          (yield* verificationActive(sourceThread))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The active verification run owns this thread.",
+          });
+        }
+      }
+    }
+
+    if (
+      (command.type === "message.dispatch" && command.delegatedCompletion === undefined) ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-run.edit" ||
+      command.type === "queued-run.cancel" ||
+      command.type === "queued-run.reorder" ||
+      command.type === "queued-run.start" ||
+      command.type === "queue.resume" ||
+      command.type === "checkpoint.rollback" ||
+      command.type === "thread.delete" ||
+      command.type === "thread.archive" ||
+      command.type === "thread.settle" ||
+      command.type === "thread.auto-settle" ||
+      command.type === "thread.handoff.update" ||
+      command.type === "thread.project.adopt-folder" ||
+      command.type === "thread.merge_back" ||
+      command.type === "thread.workspace.move" ||
+      command.type === "thread.workspace.bind" ||
+      command.type === "thread.interaction-mode.set" ||
+      command.type === "thread.runtime-mode.set" ||
+      command.type === "thread.model-selection.set" ||
+      command.type === "thread.tool-overrides.set" ||
+      command.type === "provider.switch" ||
+      command.type === "provider-session.detach" ||
+      (command.type === "thread.metadata.update" &&
+        (command.worktreePath !== undefined ||
+          command.branch !== undefined ||
+          command.continuation !== undefined))
+    ) {
+      const targetThreadId = commandThreadId(command);
+      const thread = yield* projectionStore
+        .getThread(targetThreadId)
+        .pipe(mapDispatchError(command));
+      if (
+        thread.verificationRun &&
+        thread.verificationRun.runId !== (yield* VerificationDispatchRun) &&
+        (yield* verificationActive(thread))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The active verification run owns this thread.",
+        });
+      }
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -22555,6 +22734,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThreadRecords(threadId, fields, filter)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
+    ),
+    readDelegatedSnapshotSource: Effect.fn("OrchestratorV2.readDelegatedSnapshotSource")(
+      readDelegatedSnapshot,
     ),
     getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture,

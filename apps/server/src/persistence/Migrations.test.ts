@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 229 with shared-session subagent indexes and launch_notices",
+    "upgrades from 227 to 230 with shared-session indexes, launch notices and verification runs",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -875,6 +875,7 @@ describe("runMigrations", () => {
         assert.deepStrictEqual(yield* runMigrations(), [
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
+          [230, "VerificationRuns"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql

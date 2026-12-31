@@ -496,6 +496,7 @@ export default defineConfig({
       // Test files only (the rule checks the filename).
       "t3code/no-polling-loop-in-tests": "error",
       "t3code/no-layout-command-approval-writes": "error",
+      "t3code/no-verification-approval-writes": "error",
       "t3code/no-raw-mcp-registration": "error",
       "t3code/no-real-time-wait-in-tests": "error",
       "t3code/no-test-in-loop": "error",
@@ -730,6 +731,14 @@ export default defineConfig({
           "apps/server/src/workspace/TaskFolders.testkit.ts",
         ],
         rules: { "t3code/no-layout-command-approval-writes": "off" },
+      },
+      {
+        files: [
+          "apps/server/src/ws.ts",
+          "apps/server/src/server.ts",
+          "apps/server/src/verification/VerificationCommandApprovalWrites.test.ts",
+        ],
+        rules: { "t3code/no-verification-approval-writes": "off" },
       },
       {
         files: ["apps/web/src/**"],

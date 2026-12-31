@@ -1,3 +1,4 @@
+import { VerificationDispatchRun } from "./managedExecutionThread.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -18,6 +19,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2WorkflowOrigin,
+  type VerificationThreadOrigin,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
@@ -174,6 +176,7 @@ export interface ThreadLaunchInput {
   /** The thread whose agent asked for this launch. */
   readonly launchedFrom?: OrchestrationV2ThreadReference;
   /** The workflow run this thread is an agent step of. */
+  readonly verificationRun?: VerificationThreadOrigin;
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
 }
 
@@ -186,6 +189,7 @@ type PreparationInput = Pick<
   | "forkFrom"
   | "linkOrigin"
   | "projectCheckStartedAt"
+  | "verificationRun"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -1098,21 +1102,38 @@ const make = Effect.gen(function* () {
               Effect.forkChild,
             );
           }
-          yield* setupTracker.markUncancellable(threadId);
-          yield* setupTracker.stageStatus(threadId, "agent", "running");
-          yield* releaseRunAndWorkspace;
-          yield* setupTracker.stageStatus(threadId, "agent", "done");
-          yield* Effect.all(
-            [
-              naming === null ? Effect.void : Fiber.join(naming),
-              prepared.completion.pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+          if (runId === null && input.verificationRun !== undefined) {
+            // Keep verification setup cancellable until async setup scripts finish.
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
                 ),
-              ),
-            ],
-            { concurrency: "unbounded", discard: true },
-          );
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+            yield* setupTracker.markUncancellable(threadId);
+            yield* releaseRunAndWorkspace;
+          } else {
+            yield* setupTracker.markUncancellable(threadId);
+            yield* setupTracker.stageStatus(threadId, "agent", "running");
+            yield* releaseRunAndWorkspace;
+            yield* setupTracker.stageStatus(threadId, "agent", "done");
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
+                ),
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+          }
           yield* setupTracker.finish(threadId, "done");
         }).pipe(
           Effect.onInterrupt(() =>
@@ -1756,24 +1777,33 @@ const make = Effect.gen(function* () {
       }
       // The agent must start on the branch name the thread will show.
       if (branchRename !== null) yield* Fiber.join(branchRename);
-      yield* setupTracker.markUncancellable(threadId);
-      yield* setupTracker.stageStatus(threadId, "agent", "running");
-      yield* Effect.gen(function* () {
-        if (runId !== null) {
-          yield* threads
-            .dispatch({
-              type: "prepared-run.release",
-              commandId: CommandId.make(`${input.commandId}:release`),
-              threadId,
-              runId,
-            })
-            .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
-        }
-        workspaceReleased = true;
-        yield* releaseWorkspace;
-      }).pipe(Effect.uninterruptible);
-      yield* setupTracker.stageStatus(threadId, "agent", "done");
-      yield* awaitAsyncSetup;
+      if (runId === null && input.verificationRun !== undefined) {
+        // Keep verification setup cancellable until async setup scripts finish.
+        yield* awaitAsyncSetup;
+        yield* setupTracker.markUncancellable(threadId);
+        yield* Effect.sync(() => {
+          workspaceReleased = true;
+        }).pipe(Effect.andThen(releaseWorkspace), Effect.uninterruptible);
+      } else {
+        yield* setupTracker.markUncancellable(threadId);
+        yield* setupTracker.stageStatus(threadId, "agent", "running");
+        yield* Effect.gen(function* () {
+          if (runId !== null) {
+            yield* threads
+              .dispatch({
+                type: "prepared-run.release",
+                commandId: CommandId.make(`${input.commandId}:release`),
+                threadId,
+                runId,
+              })
+              .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+          }
+          workspaceReleased = true;
+          yield* releaseWorkspace;
+        }).pipe(Effect.uninterruptible);
+        yield* setupTracker.stageStatus(threadId, "agent", "done");
+        yield* awaitAsyncSetup;
+      }
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,
@@ -2248,6 +2278,9 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.launchedFrom === undefined ? {} : { launchedFrom: input.launchedFrom }),
+                ...(input.verificationRun === undefined
+                  ? {}
+                  : { verificationRun: input.verificationRun }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
@@ -2514,6 +2547,10 @@ const make = Effect.gen(function* () {
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.
     Effect.uninterruptible,
+    (effect, input) =>
+      input.verificationRun === undefined
+        ? effect
+        : Effect.provideService(effect, VerificationDispatchRun, input.verificationRun.runId),
   );
 
   const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(
