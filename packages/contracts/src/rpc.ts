@@ -1,5 +1,11 @@
 import * as Verification from "./verification.ts";
 import {
+  PersonalPromptError,
+  PersonalPromptRead,
+  PersonalPromptResult,
+  PersonalPromptWrite,
+} from "./personalPrompts.ts";
+import {
   BotMemoryListInput,
   BotMemoryListResult,
   BotMemoryMutateInput,
@@ -3496,6 +3502,17 @@ const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.s
   error: Schema.Union([OrchestrationSearchThreadsError, EnvironmentAuthorizationError]),
 });
 
+const ReadPersonalPromptsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts, {
+  payload: PersonalPromptRead,
+  success: PersonalPromptResult,
+  error: Schema.Union([PersonalPromptError, EnvironmentAuthorizationError]),
+});
+const WritePersonalPromptRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt, {
+  payload: PersonalPromptWrite,
+  success: PersonalPromptResult,
+  error: Schema.Union([PersonalPromptError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetArchivedShellSnapshotRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
   {
@@ -4353,6 +4370,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2SearchThreadsRpc,
+  ReadPersonalPromptsRpc,
+  WritePersonalPromptRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,

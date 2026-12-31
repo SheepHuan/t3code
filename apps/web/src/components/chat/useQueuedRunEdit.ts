@@ -61,6 +61,7 @@ import type { TerminalContextDraft } from "../../lib/terminalContext";
 import type { ComposerSubmissionIntent } from "../../composer-logic";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentSession } from "../../state/session";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { readPreparedConnection } from "../../state/session";
 import {
@@ -153,6 +154,9 @@ async function submitQueuedRunEdit(input: {
   readonly draftChanged: () => boolean;
   readonly t: (message: string) => string;
 }): Promise<string | null> {
+  const composerSessionId = appAtomRegistry.get(
+    environmentSession.sessionStateValueAtom(input.environmentId),
+  )?.sessionId;
   const m = await getMessages();
   const { environmentId, draftTarget, editing, content, t } = input;
   const editText = trimMessageText(content.prompt);
@@ -224,6 +228,7 @@ async function submitQueuedRunEdit(input: {
     const result = await input.editQueuedRun({
       environmentId,
       input: {
+        composerSessionId,
         threadId: editing.threadId,
         runId: editing.runId,
         text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),

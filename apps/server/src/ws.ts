@@ -259,6 +259,7 @@ import {
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
+import * as PersonalPrompts from "./orchestration-v2/PersonalPrompts.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import {
   dispatchErrorCode,
@@ -3462,6 +3463,10 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   ).pipe(
                     Effect.provide(intakeContext),
                     Effect.provideService(
+                      PersonalPrompts.Author,
+                      PersonalPrompts.author(currentSession, command),
+                    ),
+                    Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
                     ),
@@ -3910,6 +3915,7 @@ const layerWsRpc = (
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
+        const personalPrompts = yield* PersonalPrompts.PersonalPrompts;
         const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -4289,6 +4295,10 @@ const layerWsRpc = (
                 Effect.map((resolved) => threadManagement.searchThreadStream(resolved)),
               ),
             ).pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
+          [ORCHESTRATION_V2_WS_METHODS.readPersonalPrompts]: (input) =>
+            personalPrompts.access(currentSession, input),
+          [ORCHESTRATION_V2_WS_METHODS.writePersonalPrompt]: (input) =>
+            personalPrompts.access(currentSession, input),
           [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
             ThreadSearch.searchThreadsWithOlderSettledRows({
               request: input,
@@ -4417,7 +4427,13 @@ const layerWsRpc = (
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
                       });
-                    }).pipe(Effect.provide(intakeContext)),
+                    }).pipe(
+                      Effect.provide(intakeContext),
+                      Effect.provideService(
+                        PersonalPrompts.Author,
+                        PersonalPrompts.author(currentSession, input),
+                      ),
+                    ),
                   )
                   .pipe(
                     Effect.map((result) => ({

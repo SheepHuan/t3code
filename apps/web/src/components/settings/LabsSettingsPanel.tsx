@@ -49,8 +49,30 @@ export function LabsSettingsPanel() {
       <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         <MeituanIntegrationBetaRow />
+        <PersonalPromptsRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function PersonalPromptsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("personal-prompts")}
+      devicePreference
+      description={gt`Search your sent prompts and reuse favorites in a draft.`}
+      control={
+        <Switch
+          checked={settings.personalPromptsEnabled}
+          aria-label={gt`Prompt history`}
+          onCheckedChange={(personalPromptsEnabled) => update({ personalPromptsEnabled })}
+        />
+      }
+    />
   );
 }
 

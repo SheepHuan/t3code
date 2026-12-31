@@ -1819,6 +1819,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         Effect.catch(internalError("issue-credential")),
       );
       const issued = yield* environmentAuth.issueConnectCredential({
+        connectAccount: JSON.stringify([normalizeRelayIssuer(relayIssuer), proof.sub]),
         proofKeyThumbprint: proof.clientProofKeyThumbprint,
         requireApproval: settings.requireConnectDeviceApproval,
       });

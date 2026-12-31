@@ -2,6 +2,7 @@ import * as NodeUtil from "node:util";
 
 import {
   CommandId,
+  type MessageId,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderThread,
@@ -53,6 +54,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as PersonalPrompts from "./PersonalPrompts.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<
@@ -119,6 +121,7 @@ export interface ProjectCommandWriteResult {
 }
 
 export interface EventSinkV2Shape {
+  readonly recordPromptDelivery: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
     source: Stream.Stream<A, E, R>,
@@ -1395,6 +1398,24 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          if (
+            input.commandType === "message.dispatch" ||
+            input.commandType === "thread.create" ||
+            input.commandType === "queued-run.edit"
+          ) {
+            const sender = yield* PersonalPrompts.Author;
+            if (
+              sender &&
+              (sender.commandId === input.commandId ||
+                `${sender.commandId}:initial-message` === input.commandId)
+            ) {
+              for (const event of normalized) {
+                if (event.type === "message.updated" && event.threadId === input.threadId) {
+                  yield* PersonalPrompts.record(sql, sender, event.payload);
+                }
+              }
+            }
+          }
           const cancelledEffectIds =
             input.cancelUnsettledEffects === undefined
               ? []
@@ -1801,6 +1822,17 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      recordPromptDelivery: Effect.fn("EventSink.recordPromptDelivery")(function* (
+        threadId: ThreadId,
+        messageId: MessageId,
+      ) {
+        const time = DateTime.formatIso(yield* DateTime.now);
+        // A failed history write must never turn an accepted send into a provider retry.
+        yield* sql`UPDATE personal_prompts SET delivered_at = ${time}
+          WHERE thread_id = ${threadId} AND message_id = ${messageId} AND delivered_at IS NULL`.pipe(
+          Effect.catch(() => Effect.logWarning("Could not record personal prompt delivery.")),
+        );
+      }),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

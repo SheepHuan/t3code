@@ -769,6 +769,12 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "personal-prompts",
+    title: msg("Prompt history"),
+    to: "/settings/labs",
+    searchTerms: [msg("composer search favorites")],
+  },
+  {
     id: "meituan-integration-beta",
     title: msg("Meituan integration"),
     to: "/settings/labs",
@@ -2423,7 +2429,7 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "meituan-integration-beta"],
+    rows: ["thread-popout-windows", "meituan-integration-beta", "personal-prompts"],
   },
   about: {
     title: msg("App"),

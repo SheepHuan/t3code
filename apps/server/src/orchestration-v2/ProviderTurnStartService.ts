@@ -1023,7 +1023,14 @@ export const layer: Layer.Layer<
             occurredAt: now,
           });
       }
-      if (events.length > 0) yield* eventSink.write({ events });
+      if (events.length > 0) {
+        yield* eventSink.write({ events });
+        for (const event of events) {
+          if (event.type === "message.updated") {
+            yield* eventSink.recordPromptDelivery(threadId, event.payload.id);
+          }
+        }
+      }
     });
 
     const applyPreparedCompaction = Effect.fn(
