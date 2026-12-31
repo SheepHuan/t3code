@@ -1110,8 +1110,8 @@ export const layer = Layer.effectContext(
         })),
     });
     const remoteTokenStore = TokenStore.make({
-      get: (environmentId) =>
-        catalog.read.pipe(
+      get: (environmentId, options) =>
+        (options?.fresh ? catalog.readStored : catalog.read).pipe(
           Effect.map((document) =>
             Option.fromUndefinedOr(
               document.remoteDpopTokens.find((token) => token.environmentId === environmentId),

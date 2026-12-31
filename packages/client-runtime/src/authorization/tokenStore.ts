@@ -28,6 +28,7 @@ export class RemoteDpopAccessTokenStore extends Context.Service<
   {
     readonly get: (
       environmentId: EnvironmentId,
+      options?: { readonly fresh: boolean },
     ) => Effect.Effect<Option.Option<RemoteDpopAccessToken>, ConnectionAttemptError>;
     readonly put: (
       token: RemoteDpopAccessToken,
