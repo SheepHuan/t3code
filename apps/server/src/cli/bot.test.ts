@@ -67,6 +67,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as BotHttp from "../assistant/http.ts";
 import { readLocalBotDiagnostics } from "../assistant/botDiagnosticsLocal.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -906,6 +907,7 @@ function makeServiceLayers(input: {
       performAction: () => Effect.die("unused"),
       isCircuitOpen: () => Effect.succeed(false),
       isMuted: () => Effect.succeed(false),
+      getLaneWatchdogState: () => Effect.succeed(null),
     }),
   );
   const laneLayer = Layer.succeed(
@@ -1134,6 +1136,7 @@ describe("readBotDiagnostics", () => {
       const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
       const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
       const workItemsLayer = WorkItems.layer.pipe(
+        Layer.provide(verificationCheckpoints),
         Layer.provide(
           Layer.mergeAll(
             settingsLayer,
@@ -1281,6 +1284,7 @@ describe("readBotDiagnostics", () => {
         const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
         const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(
             Layer.mergeAll(
               settingsLayer,
