@@ -6331,6 +6331,158 @@ it.layer(
       }),
     );
 
+    it.effect(
+      "streams usage probe time advances without persistence or client-visible changes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("codex");
+          const instanceId = ProviderInstanceId.make("codex");
+          const usageWindow = {
+            id: "five_hour",
+            kind: "session" as const,
+            label: "5h",
+            usedPercent: 10,
+          };
+          const initialProvider = {
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-06-10T00:00:00.000Z",
+            version: "1.0.0",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: makeUsageLimits({
+              checkedAt: "2026-06-10T00:00:00.000Z",
+              windows: [usageWindow],
+            }),
+          } satisfies ServerProvider;
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const instance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: {
+              driverKind: driver,
+              continuationKey: "codex:usage-probe-stream",
+            },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(initialProvider),
+              refresh: Effect.succeed(initialProvider),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          } satisfies ProviderInstance;
+          const layerInstanceRegistry = Layer.succeed(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            {
+              getInstance: (requestedId) =>
+                Effect.succeed(requestedId === instanceId ? instance : undefined),
+              listInstances: Effect.succeed([instance]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+            },
+          );
+          const { layer: layerCountingFileSystem, writeCounts } =
+            yield* makeCountingFileSystemLayer;
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const runtimeServices = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(layerInstanceRegistry),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-usage-probe-stream-",
+                }),
+              ),
+              Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
+              Layer.provideMerge(layerCountingFileSystem),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ).pipe(Scope.provide(scope));
+
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            assert.isDefined(registry.streamUsageProbeChanges);
+            const config = yield* ServerConfig.ServerConfig;
+            const filePath = yield* resolveProviderStatusCachePath({
+              cacheDir: config.providerStatusCacheDir,
+              instanceId,
+            });
+            const writesToCache = () =>
+              Ref.get(writeCounts).pipe(Effect.map((counts) => counts.get(filePath) ?? 0));
+            const baselineWrites = yield* writesToCache();
+
+            const changeEvents: Array<ReadonlyArray<ServerProvider>> = [];
+            const probeEvents: Array<ReadonlyArray<ServerProvider>> = [];
+            const probeSeen = yield* Deferred.make<void>();
+            yield* registry.streamChanges.pipe(
+              Stream.runForEach((providers) =>
+                Effect.sync(() => {
+                  changeEvents.push(providers);
+                }),
+              ),
+              Effect.forkScoped,
+            );
+            yield* registry.streamUsageProbeChanges!.pipe(
+              Stream.runForEach((providers) =>
+                Effect.sync(() => {
+                  probeEvents.push(providers);
+                }).pipe(Effect.andThen(Deferred.succeed(probeSeen, undefined))),
+              ),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            // A top-level checkedAt-only update does not advance the usage probe time.
+            const topLevelCheckedAtOnly = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:01:00.000Z",
+            } satisfies ServerProvider;
+            yield* PubSub.publish(changes, topLevelCheckedAtOnly);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            assert.strictEqual(yield* writesToCache(), baselineWrites);
+            assert.strictEqual(changeEvents.length, 0);
+            assert.strictEqual(probeEvents.length, 0);
+
+            const usageProbeAdvanced = {
+              ...initialProvider,
+              checkedAt: "2026-06-10T00:02:00.000Z",
+              usageLimits: makeUsageLimits({
+                checkedAt: "2026-06-10T00:02:00.000Z",
+                windows: [usageWindow],
+              }),
+            } satisfies ServerProvider;
+            yield* PubSub.publish(changes, usageProbeAdvanced);
+            yield* Deferred.await(probeSeen);
+            yield* Effect.yieldNow;
+            assert.strictEqual(yield* writesToCache(), baselineWrites);
+            assert.strictEqual(changeEvents.length, 0);
+            assert.strictEqual(probeEvents.length, 1);
+            assert.strictEqual(
+              probeEvents[0]?.[0]?.usageLimits?.checkedAt,
+              "2026-06-10T00:02:00.000Z",
+            );
+          }).pipe(Effect.provide(runtimeServices));
+        }),
+    );
+
     it.effect("streams a full usage probe confirming a previously streamed partial update", () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");

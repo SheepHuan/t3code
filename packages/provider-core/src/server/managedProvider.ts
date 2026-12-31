@@ -805,10 +805,17 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     },
   );
 
+  // Activity only needs to wake the loop while it sleeps on the slower idle interval; on the
+  // active interval, repeated 0 -> 1 session starts must not keep postponing the check.
+  let sleepingOnIdleInterval = false;
   if (input.idleReadyRefreshInterval !== undefined && host.providerActivityChanges !== undefined) {
     yield* host.providerActivityChanges.pipe(
       Stream.filter((instanceId) => instanceId === initialSnapshot.instanceId),
-      Stream.runForEach(() => Queue.offer(refreshIntervalChanges, undefined).pipe(Effect.asVoid)),
+      Stream.runForEach(() =>
+        sleepingOnIdleInterval
+          ? Queue.offer(refreshIntervalChanges, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      ),
       Effect.forkScoped,
     );
   }
@@ -838,15 +845,26 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       Effect.flatMap(([configuredInterval, recheckPending]) =>
         resolveRefreshInterval(configuredInterval, recheckPending).pipe(
           Effect.flatMap((refreshInterval) =>
-            // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- races the interval against a settings-change signal, not a timeout
-            Effect.raceFirst(
-              Effect.sleep(
-                Duration.toMillis(Duration.fromInputUnsafe(refreshInterval)) <= 0
-                  ? "60 seconds"
-                  : refreshInterval,
-              ).pipe(Effect.as(true)),
-              Queue.take(refreshIntervalChanges).pipe(Effect.as(false)),
-            ).pipe(
+            Effect.suspend(() => {
+              sleepingOnIdleInterval =
+                !recheckPending &&
+                Duration.toMillis(Duration.fromInputUnsafe(refreshInterval)) >
+                  Duration.toMillis(Duration.fromInputUnsafe(configuredInterval));
+              // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- races the interval against a settings-change signal, not a timeout
+              return Effect.raceFirst(
+                Effect.sleep(
+                  Duration.toMillis(Duration.fromInputUnsafe(refreshInterval)) <= 0
+                    ? "60 seconds"
+                    : refreshInterval,
+                ).pipe(Effect.as(true)),
+                Queue.take(refreshIntervalChanges).pipe(Effect.as(false)),
+              );
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  sleepingOnIdleInterval = false;
+                }),
+              ),
               Effect.flatMap((intervalElapsed) =>
                 intervalElapsed && Duration.toMillis(Duration.fromInputUnsafe(refreshInterval)) > 0
                   ? shouldRefreshOnInterval.pipe(

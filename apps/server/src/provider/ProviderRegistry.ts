@@ -172,6 +172,11 @@ export class ProviderRegistry extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly streamChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
+    /**
+     * Emits whenever provider snapshots are published or any provider's confirmed usage probe
+     * time advances, including background probes suppressed from `streamChanges`.
+     */
+    readonly streamUsageProbeChanges?: Stream.Stream<ReadonlyArray<ServerProvider>>;
   }
 >()("t3/provider/ProviderRegistry") {}
 
@@ -539,6 +544,22 @@ const haveProvidersChanged = (
   );
 };
 
+const hasUsageProbeTimeChanged = (
+  previousProviders: ReadonlyArray<ServerProvider>,
+  nextProviders: ReadonlyArray<ServerProvider>,
+): boolean => {
+  if (previousProviders.length !== nextProviders.length) return true;
+  return nextProviders.some((provider, index) => {
+    const previous = previousProviders[index];
+    return (
+      previous === undefined ||
+      previous.instanceId !== provider.instanceId ||
+      previous.usageLimits?.checkedAt !== provider.usageLimits?.checkedAt ||
+      usageProbeTime(previous) !== usageProbeTime(provider)
+    );
+  });
+};
+
 const readAdapterCapabilities = (
   instance: ProviderInstance,
 ): Effect.Effect<
@@ -647,6 +668,10 @@ export const layer = Layer.effect(
       PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
       PubSub.shutdown,
     );
+    const usageProbeChangesPubSub = yield* Effect.acquireRelease(
+      PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
+      PubSub.shutdown,
+    );
     const persistedInstances = new Set<ProviderInstanceId>();
 
     const bootInstances = yield* instanceRegistry.listInstances;
@@ -735,7 +760,17 @@ export const layer = Layer.effect(
     const publishProviders = (providers: ReadonlyArray<ServerProvider>) =>
       Effect.sync(() => {
         lastPublishedProviders = providers;
-      }).pipe(Effect.andThen(PubSub.publish(changesPubSub, providers)));
+      }).pipe(
+        Effect.andThen(
+          Effect.all(
+            [
+              PubSub.publish(changesPubSub, providers),
+              PubSub.publish(usageProbeChangesPubSub, providers),
+            ],
+            { discard: true },
+          ),
+        ),
+      );
     const workspaceRefreshesRef = yield* Ref.make<
       ReadonlyMap<ProviderInstance, ReadonlyMap<string, Deferred.Deferred<void>>>
     >(new Map());
@@ -843,7 +878,7 @@ export const layer = Layer.effect(
       },
     ) {
       const manifest = yield* manifestService.current;
-      const { shouldPublish, providers, providersToPersist } = yield* Ref.modify(
+      const { shouldPublish, usageProbeChanged, providers, providersToPersist } = yield* Ref.modify(
         providersRef,
         (previousProviders) => {
           const source = options?.source;
@@ -854,6 +889,7 @@ export const layer = Layer.effect(
                   shouldPublish:
                     options?.publishCheckStamps === true &&
                     !Equal.equals(lastPublishedProviders, previousProviders),
+                  usageProbeChanged: false,
                   providers: previousProviders,
                   providersToPersist: [] as Array<ServerProvider>,
                 },
@@ -905,7 +941,12 @@ export const layer = Layer.effect(
             latestToPersist.set(snapshotInstanceKey(provider), provider);
           }
           return [
-            { shouldPublish: changed || checkStampChanged, providers, providersToPersist },
+            {
+              shouldPublish: changed || checkStampChanged,
+              usageProbeChanged: hasUsageProbeTimeChanged(previousProviders, providers),
+              providers,
+              providersToPersist,
+            },
             providers,
           ];
         },
@@ -920,6 +961,10 @@ export const layer = Layer.effect(
       if (shouldPublish && options?.publish !== false) {
         // A newer upsert may have committed and published during the cache write; never republish an older array.
         yield* publishProviders(yield* Ref.get(providersRef));
+      } else if (usageProbeChanged && options?.publish !== false) {
+        // Confirmed usage probe times advance without a user-visible provider change; wake
+        // quota-hold reconciliation without broadcasting a client-visible snapshot.
+        yield* PubSub.publish(usageProbeChangesPubSub, yield* Ref.get(providersRef));
       }
 
       return providers;
@@ -2106,6 +2151,9 @@ export const layer = Layer.effect(
       get streamChanges() {
         return Stream.fromPubSub(changesPubSub);
       },
+      get streamUsageProbeChanges() {
+        return Stream.fromPubSub(usageProbeChangesPubSub);
+      },
     } satisfies ProviderRegistry["Service"];
   }),
 );
@@ -2141,5 +2189,6 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
       "ProviderRegistry.setProviderMaintenanceActionState",
     )(() => Effect.succeed([])),
     streamChanges: Stream.empty,
+    streamUsageProbeChanges: Stream.empty,
   }),
 );

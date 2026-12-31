@@ -300,6 +300,18 @@ const make = Effect.gen(function* () {
     }
     return results;
   });
+  const decodeSnapshotForGroup = Effect.fnUntraced(function* (
+    groupId: string,
+    payloadJson: string,
+  ) {
+    const snapshot = yield* decodeSnapshot(payloadJson);
+    if (snapshot.id !== groupId) {
+      return yield* new ManagedWorktreeError({
+        detail: `Saved worktree snapshot ${snapshot.id} does not match group ${groupId}.`,
+      });
+    }
+    return snapshot;
+  });
   const findSnapshotByGroupId = Effect.fn("ManagedWorktrees.findSnapshotByGroupId")(function* (
     groupId: string,
   ) {
@@ -309,22 +321,25 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
     );
     const row = rows[0];
-    return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
+    return row === undefined ? undefined : yield* decodeSnapshotForGroup(groupId, row.payload_json);
   });
   const findSnapshotForThread = Effect.fn("ManagedWorktrees.findSnapshotForThread")(function* (
     threadId: ThreadId,
   ) {
     const rows = yield* sql<{
-      payload_json: string;
+      readonly group_id: string;
+      readonly payload_json: string;
     }>`
-      SELECT s.payload_json
+      SELECT s.group_id, s.payload_json
       FROM managed_worktree_snapshot_threads AS st
       JOIN managed_worktree_snapshots AS s ON s.group_id = st.group_id
       WHERE st.thread_id = ${threadId}
       LIMIT 1
     `.pipe(NodeSqliteClient.readOnly);
     const row = rows[0];
-    return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
+    return row === undefined
+      ? undefined
+      : yield* decodeSnapshotForGroup(row.group_id, row.payload_json);
   });
   const snapshotCheckoutRoots = Effect.fn("ManagedWorktrees.snapshotCheckoutRoots")(function* () {
     const rows = yield* sql<{
@@ -380,6 +395,13 @@ const make = Effect.gen(function* () {
             WHERE r.type IS NOT 'object'
               OR json_type(r.value, '$.identity') IS NOT 'object'
               OR json_type(r.value, '$.identity.checkoutRoot') IS NOT 'text'
+              OR (
+                json_type(r.value, '$.restoredIdentity') IS NOT NULL
+                AND (
+                  json_type(r.value, '$.restoredIdentity') IS NOT 'object'
+                  OR json_type(r.value, '$.restoredIdentity.checkoutRoot') IS NOT 'text'
+                )
+              )
           )
       )
     `.pipe(NodeSqliteClient.readOnly);
@@ -481,10 +503,19 @@ const make = Effect.gen(function* () {
           WHEN json_type(t.payload_json, '$.id') IS NOT 'text'
             OR json_extract(t.payload_json, '$.id') IS NOT t.thread_id THEN 1
           WHEN json_type(t.payload_json, '$.projectId') IS NOT 'text' THEN 1
+          WHEN json_type(t.payload_json, '$.worktreePath') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.worktreePath') NOT IN ('text', 'null')
+              OR (
+                json_type(t.payload_json, '$.worktreePath') = 'text'
+                AND trim(json_extract(t.payload_json, '$.worktreePath'), char(9, 10, 13, 32)) = ''
+              )
+            ) THEN 1
           WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
             AND (
               json_type(t.payload_json, '$.workspace') IS NOT 'object'
               OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR json_array_length(t.payload_json, '$.workspace.resources') NOT BETWEEN 1 AND 16
               OR EXISTS (
                 SELECT 1
                 FROM json_each(t.payload_json, '$.workspace.resources') AS r
@@ -503,14 +534,18 @@ const make = Effect.gen(function* () {
     const invalidIds = new Set<ThreadId>();
     const entries: Array<ThreadPathIndexEntry> = [];
     for (const row of rows) {
-      if (row.invalid !== 0 || row.project_id === null) {
+      if (
+        row.invalid !== 0 ||
+        row.project_id === null ||
+        (row.worktree_path !== null && row.worktree_path.trim().length === 0)
+      ) {
         invalidIds.add(ThreadId.make(row.thread_id));
         continue;
       }
       let paths: string[];
       if (row.workspace_roots_json !== null) {
         const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
-        if (Option.isNone(parsed)) {
+        if (Option.isNone(parsed) || parsed.value.some((root) => root.trim().length === 0)) {
           invalidIds.add(ThreadId.make(row.thread_id));
           continue;
         }
@@ -567,11 +602,18 @@ const make = Effect.gen(function* () {
           WHEN json_valid(t.payload_json) IS NOT 1 THEN 1
           WHEN json_type(t.payload_json) IS NOT 'object' THEN 1
           WHEN json_type(t.payload_json, '$.worktreePath') IS NOT NULL
-            AND json_type(t.payload_json, '$.worktreePath') IS NOT 'text' THEN 1
+            AND (
+              json_type(t.payload_json, '$.worktreePath') NOT IN ('text', 'null')
+              OR (
+                json_type(t.payload_json, '$.worktreePath') = 'text'
+                AND trim(json_extract(t.payload_json, '$.worktreePath'), char(9, 10, 13, 32)) = ''
+              )
+            ) THEN 1
           WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
             AND (
               json_type(t.payload_json, '$.workspace') IS NOT 'object'
               OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR json_array_length(t.payload_json, '$.workspace.resources') NOT BETWEEN 1 AND 16
               OR EXISTS (
                 SELECT 1
                 FROM json_each(t.payload_json, '$.workspace.resources') AS r
@@ -591,10 +633,17 @@ const make = Effect.gen(function* () {
       readThreadsByIds(new Set([threadId])).pipe(
         Effect.map(([thread]) => (thread ? threadPaths(thread) : [])),
       );
-    if (row.invalid !== 0) return yield* fallback();
+    if (
+      row.invalid !== 0 ||
+      (row.worktree_path !== null && row.worktree_path.trim().length === 0)
+    ) {
+      return yield* fallback();
+    }
     if (row.workspace_roots_json !== null) {
       const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
-      if (Option.isNone(parsed)) return yield* fallback();
+      if (Option.isNone(parsed) || parsed.value.some((root) => root.trim().length === 0)) {
+        return yield* fallback();
+      }
       return [...parsed.value];
     }
     if (row.worktree_path !== null && row.worktree_path.length > 0) return [row.worktree_path];

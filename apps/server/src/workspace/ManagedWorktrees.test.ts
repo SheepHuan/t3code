@@ -6,6 +6,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   GitCommandError,
+  ManagedWorktreeError,
   MessageId,
   NodeId,
   OrchestrationV2AppThread,
@@ -2379,6 +2380,28 @@ it.live(
               },
             ],
           }),
+          // A malformed restoredIdentity must mark the snapshot invalid even when its
+          // identity.checkoutRoot is a valid, unrelated path.
+          JSON.stringify({
+            id: group!.id,
+            threads: [],
+            resources: [
+              {
+                identity: {
+                  checkoutRoot: path.join(temp, "unrelated-corrupt-restored-identity"),
+                  gitDir: "/tmp/git",
+                  commonDir: "/tmp/git",
+                  gitDirIdentity: "id",
+                  commonDirIdentity: "id",
+                },
+                branch: null,
+                commit: "sha",
+                ref: "refs/heads/main",
+                removed: true,
+                restoredIdentity: "invalid",
+              },
+            ],
+          }),
         ];
         for (const payload of corruptPayloads) {
           yield* sql`
@@ -2392,6 +2415,230 @@ it.live(
 
           yield* service.restore({ threadId: unrelatedThread.id });
         }
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore fails closed when a saved snapshot row id disagrees with its payload id", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, persist, sql, temp, thread, workspace } = context;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const source = workspace.bindings[0]!.sourcePathAtBind;
+    const secondRoot = path.join(temp, "worktrees", "second-snapshot-group");
+    yield* git.execute({
+      operation: "test.addSecondWorktree",
+      cwd: source,
+      args: ["worktree", "add", "-b", "second-snapshot-branch", secondRoot, "HEAD"],
+    });
+    const { workspace: _omitWorkspace, ...threadWithoutWorkspace } = thread;
+    const secondThread = {
+      ...threadWithoutWorkspace,
+      id: ThreadId.make("second-snapshot-thread"),
+      title: "Second snapshot thread",
+      branch: "second-snapshot-branch",
+      worktreePath: secondRoot,
+    };
+    yield* persist(secondThread);
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const groups = yield* service.list({});
+      const groupA = groups.find((entry) =>
+        entry.threads.some((member) => member.id === thread.id),
+      );
+      const groupB = groups.find((entry) =>
+        entry.threads.some((member) => member.id === secondThread.id),
+      );
+      assert.isDefined(groupA);
+      assert.isDefined(groupB);
+      const removed = yield* service.remove({
+        targets: [groupA!, groupB!],
+        deleteIgnoredFiles: true,
+      });
+      assert.isTrue(removed.every((entry) => entry.outcome === "removed"));
+
+      const row = (yield* sql<{ payload_json: string }>`
+            SELECT payload_json FROM managed_worktree_snapshots WHERE group_id = ${groupA!.id}
+          `)[0];
+      assert.isDefined(row);
+      const payload = JSON.parse(row!.payload_json) as {
+        id: string;
+        threads: ReadonlyArray<{ id: string }>;
+      };
+      // Point group A's payload id at valid group B while keeping group A's thread index intact:
+      // findSnapshotForThread must fail closed instead of restoring group B.
+      payload.id = groupB!.id;
+      yield* sql`
+          UPDATE managed_worktree_snapshots
+          SET payload_json = ${JSON.stringify(payload)}
+          WHERE group_id = ${groupA!.id}
+        `;
+
+      const indexedError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+      assert.instanceOf(indexedError, ManagedWorktreeError);
+      assert.include(indexedError.message, groupB!.id);
+      assert.include(indexedError.message, `does not match group ${groupA!.id}`);
+      assert.isFalse(yield* fs.exists(secondRoot));
+
+      // Also drop the thread index entries so restore must resolve group A via inventory
+      // and findSnapshotByGroupId, failing closed there too.
+      yield* sql`
+          DELETE FROM managed_worktree_snapshot_threads
+          WHERE group_id = ${groupA!.id}
+        `;
+      const fallbackError = yield* Effect.flip(service.restore({ threadId: thread.id }));
+      assert.instanceOf(fallbackError, ManagedWorktreeError);
+      assert.include(fallbackError.message, groupB!.id);
+      assert.include(fallbackError.message, `does not match group ${groupA!.id}`);
+      assert.isFalse(yield* fs.exists(secondRoot));
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("restore fails closed when a target thread has an empty workspace.resources array", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { path, sql, temp, thread } = context;
+    const malformedId = ThreadId.make("empty-workspace-resources-thread");
+    const malformedPayload = JSON.stringify({
+      id: malformedId,
+      projectId: thread.projectId,
+      title: "Malformed workspace",
+      branch: null,
+      worktreePath: null,
+      deletedAt: null,
+      archivedAt: null,
+      settledAt: null,
+      settledOverride: null,
+      workspace: {
+        ...thread.workspace,
+        resources: [],
+      },
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode,
+        interaction_mode, created_at, updated_at, payload_json
+      ) VALUES (
+        ${malformedId}, ${thread.projectId}, 'Malformed workspace', 'codex', 'full-access',
+        'default', 'now', 'now', ${malformedPayload}
+      )
+    `;
+    yield* sql`
+      INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+      VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+        id: "unrelated-snapshot",
+        threads: [],
+        resources: [
+          {
+            identity: {
+              checkoutRoot: path.join(temp, "unrelated-checkout"),
+              gitDir: path.join(temp, "unrelated-checkout", ".git"),
+              commonDir: path.join(temp, "unrelated-checkout", ".git"),
+              gitDirIdentity: "unrelated",
+              commonDirIdentity: "unrelated",
+            },
+            branch: null,
+            commit: "unrelated",
+            ref: "refs/heads/unrelated",
+            removed: true,
+          },
+        ],
+      })})
+    `;
+
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const error = yield* Effect.flip(service.restore({ threadId: malformedId }));
+      assert.instanceOf(error, ManagedWorktreeError);
+      yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${malformedId}`;
+
+      // Blank or non-text worktreePath values must also fail closed in both readThreadPaths and readThreadPathIndex.
+      for (const [suffix, badWorktreePath] of [
+        ["blank", "   "],
+        ["unicode-blank", "\u00a0"],
+        ["number", 123],
+      ] as const) {
+        const badId = ThreadId.make(`malformed-worktree-path-${suffix}`);
+        const badPayload = JSON.stringify({
+          id: badId,
+          projectId: thread.projectId,
+          title: `Malformed worktreePath ${suffix}`,
+          branch: null,
+          worktreePath: badWorktreePath,
+          deletedAt: null,
+          archivedAt: null,
+          settledAt: null,
+          settledOverride: null,
+        });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode,
+            interaction_mode, created_at, updated_at, payload_json
+          ) VALUES (
+            ${badId}, ${thread.projectId}, 'Malformed worktreePath', 'codex', 'full-access',
+            'default', 'now', 'now', ${badPayload}
+          )
+        `;
+        const restoreError = yield* Effect.flip(service.restore({ threadId: badId }));
+        assert.instanceOf(restoreError, ManagedWorktreeError);
+        const listError = yield* Effect.flip(service.list({}));
+        assert.instanceOf(listError, ManagedWorktreeError);
+        yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${badId}`;
+      }
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restore on a normal project thread only runs the PK thread path lookup without full payload decode",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { path, persist, sql, temp, thread } = context;
+      const normalThread = {
+        ...thread,
+        id: ThreadId.make("normal-project-thread"),
+        title: "Normal project thread",
+        workspace: undefined,
+        worktreePath: null,
+        branch: null,
+      };
+      yield* persist(normalThread);
+      yield* sql`
+        INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES (${"unrelated-snapshot"}, ${JSON.stringify({
+          id: "unrelated-snapshot",
+          threads: [],
+          resources: [
+            {
+              identity: {
+                checkoutRoot: path.join(temp, "unrelated-checkout"),
+                gitDir: path.join(temp, "unrelated-checkout", ".git"),
+                commonDir: path.join(temp, "unrelated-checkout", ".git"),
+                gitDirIdentity: "unrelated",
+                commonDirIdentity: "unrelated",
+              },
+              branch: null,
+              commit: "unrelated",
+              ref: "refs/heads/unrelated",
+              removed: true,
+            },
+          ],
+        })})
+      `;
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const { queries, trace } = traceSqlRouting();
+        yield* trace(service.restore({ threadId: normalThread.id }));
+        const threadQueries = queries.filter((entry) =>
+          entry.query.includes("orchestration_v2_projection_threads"),
+        );
+        assert.lengthOf(threadQueries, 1);
+        assert.include(threadQueries[0]!.query, "WHERE t.thread_id =");
+        assert.notMatch(threadQueries[0]!.query, /SELECT\s+payload_json\s+FROM/i);
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

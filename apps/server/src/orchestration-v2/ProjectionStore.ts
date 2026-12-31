@@ -15175,7 +15175,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             CASE WHEN json_valid(t.payload_json) = 1 THEN t.payload_json END,
             '$.pullRequests'
           ) AS entry
-          WHERE entry.type IS NOT 'object'
+          WHERE CASE
+            WHEN entry.type IS NOT 'object' THEN 1
+            WHEN json_type(entry.value, '$.watch') IS NOT NULL
+              AND json_type(entry.value, '$.watch') IS NOT 'object' THEN 1
+            WHEN json_type(entry.value, '$.snapshot') IS NOT NULL
+              AND json_type(entry.value, '$.snapshot') NOT IN ('object', 'null') THEN 1
+            ELSE 0
+          END = 1
         )
       THEN 'null'
       WHEN (CASE WHEN json_valid(t.payload_json) = 1 THEN json_type(t.payload_json, '$.pullRequests') END) = 'array'
@@ -15457,7 +15464,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${cleanupJsonField("$.title")} AS title,
               ${cleanupJsonField("$.branch")} AS branch,
               ${cleanupJsonField("$.worktreePath")} AS worktree_path,
-              CASE WHEN ${cleanupJsonField("$.workspace", "json_type")} = 'object'
+              CASE WHEN ${cleanupJsonField("$.workspace", "json_type")} IS NOT NULL
                 THEN ${cleanupJsonValue("$.workspace")} END AS workspace_json,
               ${cleanupJsonField("$.archivedAt")} AS archived_at,
               ${cleanupJsonField("$.deletedAt")} AS deleted_at,
@@ -15467,9 +15474,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${cleanupJsonField("$.settledOverride")} AS settled_override,
               ${cleanupJsonField("$.pinnedAt")} AS pinned_at,
               ${cleanupJsonValue("$.lineage")} AS lineage_json,
-              CASE WHEN ${cleanupJsonField("$.linkOrigin", "json_type")} = 'object'
+              CASE WHEN ${cleanupJsonField("$.linkOrigin", "json_type")} IS NOT NULL
                 THEN ${cleanupJsonValue("$.linkOrigin")} END AS link_origin_json,
-              CASE WHEN ${cleanupJsonField("$.limitRecovery", "json_type")} = 'object'
+              CASE WHEN ${cleanupJsonField("$.limitRecovery", "json_type")} IS NOT NULL
                 THEN ${cleanupJsonValue("$.limitRecovery")} END AS limit_recovery_json,
               ${cleanupJsonField("$.activeProviderThreadId")} AS active_provider_thread_id,
               ${cleanupWatchedPullRequestsJson} AS watched_pull_requests_json,

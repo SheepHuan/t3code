@@ -5318,10 +5318,40 @@ it.effect(
         sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${payload}
           WHERE thread_id = ${threadId}`;
       const storedThread = JSON.parse(stored!.payload_json) as Record<string, unknown>;
+      const nowIso = DateTime.formatIso(now);
+      const watchedLink = {
+        host: "github.com",
+        repository: "acme/project",
+        number: 7,
+        url: "https://github.com/acme/project/pull/7",
+        source: "agent",
+        linkedAt: nowIso,
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt: nowIso,
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: nowIso,
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
+      };
       const invalidPayloads = [
         "{",
         JSON.stringify({ ...storedThread, pullRequests: "invalid" }),
         JSON.stringify({ ...storedThread, pullRequests: ["invalid"] }),
+        JSON.stringify({ ...storedThread, workspace: "invalid" }),
+        JSON.stringify({ ...storedThread, workspace: [] }),
+        JSON.stringify({ ...storedThread, limitRecovery: "invalid" }),
+        JSON.stringify({ ...storedThread, linkOrigin: "invalid" }),
+        JSON.stringify({
+          ...storedThread,
+          pullRequests: [{ ...watchedLink, watch: "invalid" }],
+        }),
       ];
       for (const payload of invalidPayloads) {
         yield* setPayload(payload);

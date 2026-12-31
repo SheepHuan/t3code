@@ -278,14 +278,41 @@ export const make = Effect.gen(function* () {
     readonly hasRemoteTrackingRef: boolean;
   } | null> {
     if (Option.isNone(gitVcs)) return null;
-    const refPatterns = /[*?[\]]/.test(branch)
-      ? ["refs/heads", "refs/remotes"]
-      : [`refs/heads/${branch}`, `refs/remotes/*/${branch}`];
+    const remotesResult = yield* gitVcs.value
+      .execute({
+        operation: "ThreadPullRequestServiceV2.readBranchRemotes",
+        cwd,
+        args: ["remote"],
+        allowNonZeroExit: true,
+        routine: true,
+      })
+      .pipe(Effect.option);
+    if (
+      Option.isNone(remotesResult) ||
+      remotesResult.value.exitCode !== 0 ||
+      remotesResult.value.stdoutTruncated
+    ) {
+      return null;
+    }
+    const remoteNames = remotesResult.value.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const expectedRemoteRefs = new Set(remoteNames.map((name) => `refs/remotes/${name}/${branch}`));
+    const hasGlobChars = /[*?[\]]/.test(branch) || remoteNames.some((name) => /[*?[\]]/.test(name));
+    const candidateLength = remoteNames.reduce(
+      (sum, name) => sum + name.length + branch.length + 15,
+      0,
+    );
+    const refPatterns =
+      hasGlobChars || candidateLength > 16_000
+        ? ["refs/heads", "refs/remotes"]
+        : [`refs/heads/${branch}`, ...expectedRemoteRefs];
     const result = yield* gitVcs.value
       .execute({
         operation: "ThreadPullRequestServiceV2.readBranchHeadFingerprint",
         cwd,
-        args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...refPatterns],
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)", ...refPatterns],
         allowNonZeroExit: true,
         routine: true,
       })
@@ -295,28 +322,59 @@ export const make = Effect.gen(function* () {
     }
     const localRef = `refs/heads/${branch}`;
     let localSha: string | null = null;
+    let localUpstreamRef = "";
     const remoteEntries: Array<string> = [];
     for (const line of result.value.stdout.split("\n")) {
-      const separator = line.indexOf("\0");
-      if (separator === -1) continue;
-      const ref = line.slice(0, separator);
-      const sha = line.slice(separator + 1).trim();
+      const fields = line.split("\0");
+      const ref = fields[0] ?? "";
+      const sha = fields[1]?.trim() ?? "";
       if (sha.length === 0) continue;
       if (ref === localRef) {
         localSha = sha;
+        localUpstreamRef = fields[2]?.trim() ?? "";
         continue;
       }
-      if (!ref.startsWith("refs/remotes/")) continue;
-      const remainder = ref.slice("refs/remotes/".length);
-      const slash = remainder.indexOf("/");
-      if (slash === -1 || remainder.slice(slash + 1) !== branch) continue;
+      if (!expectedRemoteRefs.has(ref)) continue;
       remoteEntries.push(`${ref}=${sha}`);
     }
     if (localSha === null) return null;
+    if (localUpstreamRef.length > 0) {
+      const upstreamPrefix = `${localUpstreamRef}=`;
+      if (!remoteEntries.some((entry) => entry.startsWith(upstreamPrefix))) {
+        const upstreamPattern = /[*?[\]]/.test(localUpstreamRef)
+          ? localUpstreamRef.startsWith("refs/heads/")
+            ? "refs/heads"
+            : "refs/remotes"
+          : localUpstreamRef;
+        const upstreamResult = yield* gitVcs.value
+          .execute({
+            operation: "ThreadPullRequestServiceV2.readBranchUpstreamRef",
+            cwd,
+            args: ["for-each-ref", "--format=%(refname)%00%(objectname)", upstreamPattern],
+            allowNonZeroExit: true,
+            routine: true,
+          })
+          .pipe(Effect.option);
+        let upstreamSha = "";
+        if (
+          Option.isSome(upstreamResult) &&
+          upstreamResult.value.exitCode === 0 &&
+          !upstreamResult.value.stdoutTruncated
+        ) {
+          for (const line of upstreamResult.value.stdout.split("\n")) {
+            const fields = line.split("\0");
+            if (fields[0] !== localUpstreamRef) continue;
+            upstreamSha = fields[1]?.trim() ?? "";
+            break;
+          }
+        }
+        remoteEntries.push(`${localUpstreamRef}=${upstreamSha}`);
+      }
+    }
     remoteEntries.sort();
     return {
-      fingerprint: `${localSha}\0${remoteEntries.join("\0")}`,
-      hasRemoteTrackingRef: remoteEntries.length > 0,
+      fingerprint: `${localSha}\0${localUpstreamRef}\0${remoteEntries.join("\0")}`,
+      hasRemoteTrackingRef: remoteEntries.length > 0 || localUpstreamRef.length > 0,
     };
   });
 
@@ -559,6 +617,7 @@ export const make = Effect.gen(function* () {
           if (first.branch !== null && repository === null) return finishBackfill(group);
           const cwd = lookupCwds.get(first.id) ?? project.workspaceRoot;
           let headFingerprint: string | null = null;
+          const cachedNoPr = noPullRequestHeadCache.get(key);
           if (first.branch !== null) {
             const hasNoLinkedBranchPr =
               group.every((thread) => thread.branchPullRequest == null) &&
@@ -571,7 +630,6 @@ export const make = Effect.gen(function* () {
                 headInfo !== null &&
                 !(request.refresh && headInfo.hasRemoteTrackingRef)
               ) {
-                const cachedNoPr = noPullRequestHeadCache.get(key);
                 const negativeTtlMs =
                   request.threadId === null
                     ? NO_PR_UNCHANGED_HEAD_SWEEP_TTL_MS
@@ -588,13 +646,25 @@ export const make = Effect.gen(function* () {
               }
             }
           }
+          // A changed commit/upstream fingerprint must bypass GitManager's outer lookup cache,
+          // otherwise a stale negative result would be re-cached under the new fingerprint.
+          const fingerprintChanged =
+            cachedNoPr !== undefined &&
+            headFingerprint !== null &&
+            cachedNoPr.headFingerprint !== headFingerprint;
+          const freshGitState =
+            cachedNoPr === undefined && headFingerprint !== null && request.threadId !== null;
           // A detected PR is confirmed against fresh git state before it is saved.
           const detected =
             first.branch === null
               ? null
               : yield* git.branchPullRequest(
                   { cwd, branch: first.branch },
-                  { refresh: request.refresh, confirmTerminal: false },
+                  {
+                    refresh: request.refresh || fingerprintChanged,
+                    ...(freshGitState ? { freshGitState: true } : {}),
+                    confirmTerminal: false,
+                  },
                 );
           if (
             detected !== null &&
@@ -876,9 +946,6 @@ export const make = Effect.gen(function* () {
       }
       for (const key of openBranchPullRequests.keys()) {
         if (!groups.has(key)) openBranchPullRequests.delete(key);
-      }
-      for (const key of noPullRequestHeadCache.keys()) {
-        if (!groups.has(key)) noPullRequestHeadCache.delete(key);
       }
     }
   });
