@@ -3018,17 +3018,25 @@ function isCompletionSilentRunForShell(
   return true;
 }
 
-const SILENT_NO_OP_EXACT_PATTERN = /^(?:\[?(?:SILENT_)?NO[_-]?OP\]?|HEARTBEAT_OK)\.?$/iu;
-const SILENT_NO_OP_PREFIX_PATTERN = /^\[(?:SILENT_)?NO[_-]?OP\](?:[\s:：-]|$)/iu;
+const SILENT_NO_OP_EXACT_PATTERN = /^(?:\[?(?:SILENT_)?NO[_-]?OP\]?|HEARTBEAT_OK)\.?$/u;
+const SILENT_NO_OP_PREFIX_PATTERN = /^\[(?:SILENT_)?NO[_-]?OP\](?:[\s:：-]|$)/u;
+const toAsciiUpper = (value: string): string =>
+  value.replace(/[a-z]/gu, (char) => char.toUpperCase());
 
 /** A reply (or its first line) that says the run changed nothing worth notifying about. */
+function isUnwrappedSilentNoOpText(unwrapped: string): boolean {
+  if (unwrapped.includes("\0")) return false;
+  const normalized = toAsciiUpper(unwrapped);
+  if (SILENT_NO_OP_EXACT_PATTERN.test(normalized)) return true;
+  const firstLine = normalized.split(/\r?\n/u, 1)[0]?.trim() ?? "";
+  return SILENT_NO_OP_PREFIX_PATTERN.test(firstLine);
+}
+
 export function isSilentNoOpAssistantText(text: string): boolean {
+  if (text.includes("\0")) return false;
   const trimmed = text.trim();
   if (trimmed === "") return true;
-  const unwrapped = trimmed.replace(/^`+|`+$/gu, "").trim();
-  if (SILENT_NO_OP_EXACT_PATTERN.test(unwrapped)) return true;
-  const firstLine = unwrapped.split(/\r?\n/u, 1)[0]?.trim() ?? "";
-  return SILENT_NO_OP_PREFIX_PATTERN.test(firstLine);
+  return isUnwrappedSilentNoOpText(trimmed.replace(/^`+|`+$/gu, "").trim());
 }
 
 /**
@@ -3094,7 +3102,7 @@ const quietRunFromToolsJson = (json: string | null) =>
             Effect.map(
               (report) =>
                 !report.tools.some(isToolReply) &&
-                report.texts.every((text) => isSilentNoOpAssistantText(text)),
+                report.texts.every((text) => isUnwrappedSilentNoOpText(text)),
             ),
             Effect.orElseSucceed(() => false),
           )
@@ -13047,12 +13055,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    const jsTrimChars = sql`char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
+          8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)`;
     // A message's text trimmed of JavaScript trim whitespace.
     const trimmedMessageText = (alias: string) =>
-      sql`trim(json_extract(${sql.literal(`${alias}.payload_json`)}, '$.text'),
-        char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
-          8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
-      )`;
+      sql`trim(json_extract(${sql.literal(`${alias}.payload_json`)}, '$.text'), ${jsTrimChars})`;
+    // Mirrors isSilentNoOpAssistantText's trimmed, de-backticked, trimmed text.
+    const unwrappedSilentText = (alias: string) =>
+      sql`trim(trim(${trimmedMessageText(alias)}, char(96)), ${jsTrimChars})`;
 
     // Mirror idleCompactionOf, sharing its SQL with migration 225's partial indexes.
     const isIdleCompactionMessage = (alias: string) => sql`(
@@ -13196,12 +13206,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       END`;
     };
 
-    // Mirrors isSilentNoOpAssistantText's trimmed, de-backticked, uppercased no-op prefix.
+    // Mirrors isUnwrappedSilentNoOpText's uppercased no-op prefix.
     const hasSilentNoOpPrefix = (alias: string) => {
-      const prefix = sql`upper(ltrim(${trimmedMessageText(alias)},
-        char(96, 9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
-          8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287,
-          12288, 65279)))`;
+      const prefix = sql`upper(${unwrappedSilentText(alias)})`;
       return sql`(
         substr(${prefix}, 1, 7) IN ('[NO_OP]', '[NO-OP]')
         OR substr(${prefix}, 1, 6) = '[NOOP]'
@@ -13252,13 +13259,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT 1 FROM orchestration_v2_projection_messages said
             WHERE said.run_id = ${run}.run_id
               AND said.message_id <> ${userMessageId}
-              AND length(${trimmedMessageText("said")}) > 64
+              AND (
+                instr(lower(replace(coalesce(said.payload_json -> '$.text', ''), '\\\\', '')), '\\u0000') > 0
+                OR instr(CAST(coalesce(json_extract(said.payload_json, '$.text'), '') AS BLOB), X'00') > 0
+              )
+          ) THEN NULL
+          WHEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages said
+            WHERE said.run_id = ${run}.run_id
+              AND said.message_id <> ${userMessageId}
+              AND length(${unwrappedSilentText("said")}) > 32
               AND NOT ${hasSilentNoOpPrefix("said")}
           ) THEN NULL
           ELSE json_object(
             'tools', json(${toolsJson}),
             'texts', json((
-              SELECT json_group_array(substr(${trimmedMessageText("said")}, 1, 128))
+              SELECT json_group_array(substr(${unwrappedSilentText("said")}, 1, 32))
               FROM orchestration_v2_projection_messages said
               WHERE said.run_id = ${run}.run_id
                 AND said.message_id <> ${userMessageId}
@@ -14841,8 +14857,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : sql`${matchesOn("t")} AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`;
         }
         if (threadIds !== undefined) {
-          const mergedIds = [...new Set([...threadIds, ...includeIds])];
-          return sql`t.thread_id IN (SELECT value FROM json_each(${encodeIdList(mergedIds)}))`;
+          return sql`t.thread_id IN (
+            SELECT t2.thread_id
+            FROM orchestration_v2_projection_threads t2
+            WHERE t2.deleted_at IS NULL
+              AND t2.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+              AND ${matchesOn("t2")}
+            UNION
+            SELECT value FROM json_each(${encodeIdList(includeIds)})
+          )`;
         }
         // Never pair include ids with OR at the top level: SQLite then abandons the partial
         // active shell index and scans every thread. A UNION keeps both candidate sets indexable.

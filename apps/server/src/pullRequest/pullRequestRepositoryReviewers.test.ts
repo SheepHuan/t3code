@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as SourceControlRepositoryReviewers from "../persistence/SourceControlRepositoryReviewers.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import type * as ServerSettingsService from "../serverSettings.ts";
@@ -1139,6 +1140,79 @@ describe("pullRequestRepositoryReviewers", () => {
         assert.isFalse(yield* Fiber.join(first));
 
         // The stale empty read must not mask the new manual config via the negative cache.
+        assert.isTrue(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+        assert.deepEqual(assigned, [["bob"]]);
+      }).pipe(Effect.provide(layerStore)),
+  );
+
+  it.effect(
+    "does not write a negative cache entry when the first reviewer store read fails transiently",
+    () =>
+      Effect.gen(function* () {
+        const store =
+          yield* SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository;
+        yield* store.upsertManualConfig({
+          provider: meituan,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          manualReviewers: ["bob"],
+          ignoredChecks: [],
+          updatedAt: IsoDateTime.make("2026-12-20T09:00:00.000Z"),
+        });
+        let getCalls = 0;
+        const flakyStore: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRepository["Service"] =
+          {
+            ...store,
+            get: (key) =>
+              Effect.suspend(() => {
+                getCalls += 1;
+                return getCalls === 1
+                  ? Effect.fail(
+                      new PersistenceSqlError({
+                        operation: "getSourceControlRepositoryReviewers",
+                        detail: "transient store read failure",
+                      }),
+                    )
+                  : store.get(key);
+              }),
+          };
+        const project = makeProject();
+        const ref: PullRequestRef = {
+          projectId,
+          host: "git.sankuai.com",
+          repository: "team/service",
+          number: 42,
+        };
+        const assigned: Array<ReadonlyArray<string>> = [];
+        const service = yield* RepoReviewers.make({
+          store: Option.some(flakyStore),
+          serverSettings: makeServerSettings({ autoAssignOnChecksPass: true }),
+          listImportedProjects: () => Effect.succeed([project]),
+          requireProject: () => Effect.succeed(project),
+          readDetail: () => Effect.succeed(makeDetail()),
+          viewerOf: () => Effect.succeed("alice"),
+          requestReviewers: ({ reviewers }) =>
+            Effect.sync(() => {
+              assigned.push(reviewers);
+            }),
+          notifyReaders: () => Effect.void,
+          runFork: () => {},
+        });
+
+        // The first read fails transiently, so nothing can be negatively cached.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: makeDetail(),
+          }),
+        );
+
+        // The retry reads the configured manual reviewers and assigns them.
         assert.isTrue(
           yield* service.maybeAutoAssignDefaultReviewers({
             reference: ref,

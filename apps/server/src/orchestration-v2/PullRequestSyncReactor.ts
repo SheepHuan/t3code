@@ -589,6 +589,12 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
 
   const lastSyncedAt = new Map<string, number>();
+  // The observation time of the last host read per group, so a read whose own observedAt lands
+  // after the sweep start still counts as a self-cache hit on the next sweep.
+  const lastObservedAt = new Map<string, number>();
+  // Groups whose latest open GitHub read reported unknown mergeability, so a snapshot preserved
+  // by withKnownSnapshotFields does not hide the transient answer from the next sweep.
+  const githubUnknownMergeability = new Set<string>();
   const requested = new Set<string>();
   // Requests arriving during a host read wait for the next sweep.
   const pendingRequests = new Set<string>();
@@ -685,7 +691,37 @@ export const make = Effect.gen(function* () {
       requested.size === 0
     )
       return;
-    const threads = yield* projections.getThreadsWithPullRequests();
+    // Split the pending work before awaiting projections or identities, so requests arriving
+    // while this sweep groups stay in the pending sets for the next requested sweep.
+    const sweepPendingRequests = new Set(pendingRequests);
+    const sweepPendingUnsynced = new Set(pendingUnsynced);
+    const sweepPendingStateChanges = new Map<string, Map<string, ObservedPullRequestState>>();
+    for (const [key, states] of pendingStateChanges) {
+      sweepPendingStateChanges.set(key, new Map(states));
+    }
+    pendingRequests.clear();
+    pendingUnsynced.clear();
+    pendingStateChanges.clear();
+    const restorePendingOnFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            for (const key of sweepPendingRequests) pendingRequests.add(key);
+            for (const key of sweepPendingUnsynced) pendingUnsynced.add(key);
+            for (const [key, states] of sweepPendingStateChanges) {
+              let existing = pendingStateChanges.get(key);
+              if (existing === undefined) {
+                existing = new Map();
+                pendingStateChanges.set(key, existing);
+              }
+              for (const [variant, observed] of states) {
+                if (!existing.has(variant)) existing.set(variant, observed);
+              }
+            }
+          }).pipe(Effect.andThen(Effect.failCause(cause))),
+        ),
+      );
+    const threads = yield* restorePendingOnFailure(projections.getThreadsWithPullRequests());
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
@@ -716,7 +752,7 @@ export const make = Effect.gen(function* () {
           const ref = referenceOf({ thread, link });
           identity =
             typeof pullRequests.syncGroupIdentity === "function"
-              ? yield* pullRequests.syncGroupIdentity(ref)
+              ? yield* restorePendingOnFailure(pullRequests.syncGroupIdentity(ref))
               : null;
           resolvedIdentities.set(projectPrKey, identity);
         }
@@ -754,17 +790,18 @@ export const make = Effect.gen(function* () {
       const link = normalizeThreadPullRequestKey(entries[0]!.link);
       const exactKey = threadPullRequestKeyOf(link);
       const untargetedKey = threadPullRequestKeyOf({ ...link, target: undefined });
-      const explicitRequest = pendingRequests.has(exactKey) || pendingRequests.has(untargetedKey);
+      const explicitRequest =
+        sweepPendingRequests.has(exactKey) || sweepPendingRequests.has(untargetedKey);
       if (!explicitRequest) {
         const unsyncedRequested =
-          (pendingUnsynced.has(exactKey) || pendingUnsynced.has(untargetedKey)) &&
+          (sweepPendingUnsynced.has(exactKey) || sweepPendingUnsynced.has(untargetedKey)) &&
           entries.some((entry) => entry.link.snapshot === null);
         if (!unsyncedRequested) {
           const observed = [
-            ...(pendingStateChanges.get(exactKey)?.values() ?? []),
+            ...(sweepPendingStateChanges.get(exactKey)?.values() ?? []),
             ...(untargetedKey === exactKey
               ? []
-              : (pendingStateChanges.get(untargetedKey)?.values() ?? [])),
+              : (sweepPendingStateChanges.get(untargetedKey)?.values() ?? [])),
           ];
           if (!observed.some((state) => groupNeedsObservedStateSync(entries, state))) continue;
         }
@@ -774,11 +811,11 @@ export const make = Effect.gen(function* () {
       const failed = failedReads.get(key);
       if (failed !== undefined) failedReads.set(key, { ...failed, retryAtMs: nowMs });
     }
-    pendingRequests.clear();
-    pendingUnsynced.clear();
-    pendingStateChanges.clear();
 
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
+    for (const key of lastObservedAt.keys()) if (!groups.has(key)) lastObservedAt.delete(key);
+    for (const key of githubUnknownMergeability)
+      if (!groups.has(key)) githubUnknownMergeability.delete(key);
     for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
     for (const key of failedReads.keys()) if (!groups.has(key)) failedReads.delete(key);
     for (const key of unchangedReads.keys()) if (!groups.has(key)) unchangedReads.delete(key);
@@ -865,6 +902,7 @@ export const make = Effect.gen(function* () {
       const ref = { ...referenceOf(first), projectId: info.canonicalProjectId };
       const refreshRequested = requested.has(key);
       const previousLastSyncedAt = lastSyncedAt.get(key);
+      const previousObservedAt = lastObservedAt.get(key);
       // A held merged summary is served without asking the host, so a snapshot still missing its
       // merge time has to drop it or the slow-cadence re-read would hand back the same gap.
       const missingMergedAt = entries.some(
@@ -875,12 +913,15 @@ export const make = Effect.gen(function* () {
       );
       // GitHub briefly answers `unknown` while it recomputes mergeability after a base push; a
       // cache hit would keep handing back the same stale answer instead of asking the host again.
-      const githubMergeabilityUnknown = entries.some(
-        (entry) =>
-          !isMeituanPullRequestLink(entry.link) &&
-          entry.link.snapshot?.state === "open" &&
-          entry.link.snapshot.mergeability === "unknown",
-      );
+      const githubMergeabilityUnknown =
+        githubUnknownMergeability.has(key) ||
+        entries.some(
+          (entry) =>
+            (entry.link.target?.provider === "github" ||
+              entry.link.host.trim().toLowerCase() === "github.com") &&
+            entry.link.snapshot?.state === "open" &&
+            entry.link.snapshot.mergeability === "unknown",
+        );
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
       const invalidated =
         refreshRequested || missingMergedAt || retryStacks.has(key) || githubMergeabilityUnknown;
@@ -899,13 +940,22 @@ export const make = Effect.gen(function* () {
         ),
       );
       missing.delete(key);
+      if (
+        summary.provider === "github" &&
+        summary.state === "open" &&
+        summary.mergeability === "unknown"
+      ) {
+        githubUnknownMergeability.add(key);
+      } else {
+        githubUnknownMergeability.delete(key);
+      }
       // A fresh summary served from this sweep's own earlier read is a cache hit, not a host
       // read: it must not move the cadence clock or advance the backoff.
       const reusedStaleSelfRead =
         !invalidated &&
-        previousLastSyncedAt !== undefined &&
+        previousObservedAt !== undefined &&
         summary.observedAt !== undefined &&
-        summary.observedAt <= previousLastSyncedAt;
+        summary.observedAt <= previousObservedAt;
       const fields = snapshotFieldsOf(summary);
       const needsStack =
         refreshRequested ||
@@ -984,7 +1034,12 @@ export const make = Effect.gen(function* () {
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
       // A reused fresh summary made no host request, so the cadence clock stays where it was.
-      lastSyncedAt.set(key, reusedStaleSelfRead ? (previousLastSyncedAt ?? nowMs) : nowMs);
+      if (!reusedStaleSelfRead) {
+        lastSyncedAt.set(key, nowMs);
+        if (summary.observedAt !== undefined) lastObservedAt.set(key, summary.observedAt);
+      } else if (previousLastSyncedAt !== undefined) {
+        lastSyncedAt.set(key, previousLastSyncedAt);
+      }
       failedReads.delete(key);
       requested.delete(key);
       const outcome = { changed: false };
@@ -1014,8 +1069,8 @@ export const make = Effect.gen(function* () {
         if (
           outcome.changed ||
           refreshRequested ||
-          (summary.state === "open" &&
-            summary.provider !== "meituan" &&
+          (summary.provider === "github" &&
+            summary.state === "open" &&
             summary.mergeability === "unknown")
         ) {
           unchangedReads.delete(key);

@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type PullRequestListEntry,
+  type PullRequestListResult,
   type ServerSettings,
   type ThreadId,
   type ThreadPullRequestKey,
@@ -117,7 +118,6 @@ interface DiscoveryTargetState {
   readonly nextSweepAtMs: number;
   readonly activitySignature: string;
   readonly watchedPrIdentities: ReadonlyArray<PullRequestWatchIdentity>;
-  readonly hasActiveThreads: boolean;
 }
 
 interface ActionableOrphanPullRequest {
@@ -964,7 +964,6 @@ const make = Effect.gen(function* () {
 
       type ClassifiedDiscoveryTarget = DiscoveryTarget & {
         readonly activitySignature: string;
-        readonly hasActiveThreads: boolean;
       };
       const activeTargetKeys = new Set<string>();
       const dirtyDiscoveryTargets: Array<ClassifiedDiscoveryTarget> = [];
@@ -978,7 +977,6 @@ const make = Effect.gen(function* () {
         const classified: ClassifiedDiscoveryTarget = {
           ...target,
           activitySignature,
-          hasActiveThreads,
         };
         const previous = discoveryStateByTarget.get(target.targetKey);
         if (previous === undefined) {
@@ -1041,6 +1039,67 @@ const make = Effect.gen(function* () {
 
       const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
       const actionableDiscoveryTargetKeys = new Set<string>();
+      const watchedOpenPrIdentitiesOf = (listed: PullRequestListResult) => {
+        const identities: PullRequestWatchIdentity[] = [];
+        for (const entry of listed.entries) {
+          if (entry.state !== "open" || entry.isDraft === true) continue;
+          const identity: PullRequestWatchIdentity = {
+            host: entry.host,
+            repository: entry.repository,
+            number: entry.number,
+            ...(entry.target === undefined ? {} : { target: entry.target }),
+          };
+          if (isPullRequestWatched(identity)) identities.push(identity);
+        }
+        return identities;
+      };
+      const recordDiscoveryTargetState = (input: {
+        readonly targetKey: string;
+        readonly activitySignature: string;
+        readonly listed: PullRequestListResult | null;
+        readonly actionable: boolean;
+      }) => {
+        const { targetKey, activitySignature, listed, actionable } = input;
+        const previous = discoveryStateByTarget.get(targetKey);
+        const sameSignature =
+          previous !== undefined && previous.activitySignature === activitySignature;
+        const backoffState = (sweeps: number) => ({
+          sweeps,
+          recordedAtMs: sweepStartedAtMs,
+          nextSweepAtMs:
+            sweepStartedAtMs +
+            Math.min(PR_SWEEP_INTERVAL_MS * 2 ** Math.min(sweeps, 3), PR_DISCOVERY_MAX_BACKOFF_MS),
+          activitySignature,
+        });
+        if (listed === null || listed.errors.length > 0) {
+          const sweeps = sameSignature ? previous.sweeps + 1 : 1;
+          rememberDiscoveryTargetState(targetKey, {
+            ...backoffState(sweeps),
+            // A watch lost during a failed listing must not keep the target dirty forever: only
+            // identities still watched now survive, so normal backoff resumes after this failure.
+            watchedPrIdentities: sameSignature
+              ? previous.watchedPrIdentities.filter((identity) => isPullRequestWatched(identity))
+              : [],
+          });
+          return;
+        }
+        const watchedPrIdentities = watchedOpenPrIdentitiesOf(listed);
+        if (actionable) {
+          rememberDiscoveryTargetState(targetKey, {
+            sweeps: 0,
+            recordedAtMs: sweepStartedAtMs,
+            nextSweepAtMs: sweepStartedAtMs + PR_SWEEP_INTERVAL_MS,
+            activitySignature,
+            watchedPrIdentities,
+          });
+          return;
+        }
+        const sweeps = sameSignature ? previous.sweeps + 1 : 1;
+        rememberDiscoveryTargetState(targetKey, {
+          ...backoffState(sweeps),
+          watchedPrIdentities,
+        });
+      };
 
       yield* pullRequests.withSharedProjectReads(
         Effect.gen(function* () {
@@ -1068,31 +1127,16 @@ const make = Effect.gen(function* () {
           for (const {
             targetKey,
             activitySignature,
-            hasActiveThreads,
             project,
             projectIds,
             listed,
           } of listedByTarget) {
             if (listed === null) {
-              const previous = discoveryStateByTarget.get(targetKey);
-              const sweeps =
-                previous !== undefined && previous.activitySignature === activitySignature
-                  ? previous.sweeps + 1
-                  : 1;
-              const delayMs = Math.min(
-                PR_SWEEP_INTERVAL_MS * 2 ** Math.min(sweeps, 3),
-                PR_DISCOVERY_MAX_BACKOFF_MS,
-              );
-              rememberDiscoveryTargetState(targetKey, {
-                sweeps,
-                recordedAtMs: sweepStartedAtMs,
-                nextSweepAtMs: sweepStartedAtMs + delayMs,
+              recordDiscoveryTargetState({
+                targetKey,
                 activitySignature,
-                watchedPrIdentities:
-                  previous !== undefined && previous.activitySignature === activitySignature
-                    ? previous.watchedPrIdentities
-                    : [],
-                hasActiveThreads,
+                listed,
+                actionable: false,
               });
               continue;
             }
@@ -1469,64 +1513,13 @@ const make = Effect.gen(function* () {
                 actionableOrphanPrs.push({ project, pr, issues });
               }
             }
-            const failed = listed.errors.length > 0;
-            if (!failed && actionableDiscoveryTargetKeys.has(targetKey)) {
-              const watchedOpenPrIdentities: PullRequestWatchIdentity[] = [];
-              for (const entry of listed.entries) {
-                if (entry.state !== "open" || entry.isDraft === true) continue;
-                const identity: PullRequestWatchIdentity = {
-                  host: entry.host,
-                  repository: entry.repository,
-                  number: entry.number,
-                  ...(entry.target === undefined ? {} : { target: entry.target }),
-                };
-                if (isPullRequestWatched(identity)) watchedOpenPrIdentities.push(identity);
-              }
-              rememberDiscoveryTargetState(targetKey, {
-                sweeps: 0,
-                recordedAtMs: sweepStartedAtMs,
-                nextSweepAtMs: sweepStartedAtMs + PR_SWEEP_INTERVAL_MS,
-                activitySignature,
-                watchedPrIdentities: watchedOpenPrIdentities,
-                hasActiveThreads,
-              });
-            } else {
-              const previous = discoveryStateByTarget.get(targetKey);
-              const sweeps =
-                previous !== undefined && previous.activitySignature === activitySignature
-                  ? previous.sweeps + 1
-                  : 1;
-              const delayMs = Math.min(
-                PR_SWEEP_INTERVAL_MS * 2 ** Math.min(sweeps, 3),
-                PR_DISCOVERY_MAX_BACKOFF_MS,
-              );
-              const watchedPrIdentities: PullRequestWatchIdentity[] = [];
-              if (!failed) {
-                for (const entry of listed.entries) {
-                  if (entry.state !== "open" || entry.isDraft === true) continue;
-                  const identity: PullRequestWatchIdentity = {
-                    host: entry.host,
-                    repository: entry.repository,
-                    number: entry.number,
-                    ...(entry.target === undefined ? {} : { target: entry.target }),
-                  };
-                  if (isPullRequestWatched(identity)) watchedPrIdentities.push(identity);
-                }
-              } else if (
-                previous !== undefined &&
-                previous.activitySignature === activitySignature
-              ) {
-                watchedPrIdentities.push(...previous.watchedPrIdentities);
-              }
-              rememberDiscoveryTargetState(targetKey, {
-                sweeps,
-                recordedAtMs: sweepStartedAtMs,
-                nextSweepAtMs: sweepStartedAtMs + delayMs,
-                activitySignature,
-                watchedPrIdentities,
-                hasActiveThreads,
-              });
-            }
+            recordDiscoveryTargetState({
+              targetKey,
+              activitySignature,
+              listed,
+              actionable:
+                listed.errors.length === 0 && actionableDiscoveryTargetKeys.has(targetKey),
+            });
           }
         }),
       );

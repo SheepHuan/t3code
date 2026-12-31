@@ -482,13 +482,15 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     const excludeLogins = options?.excludeLogins ?? [];
     const triggerBackgroundSync = options?.triggerBackgroundSync !== false;
     const repositoryStore = Option.getOrUndefined(store);
-    const [record, policy, nowMs] = yield* Effect.all([
-      repositoryStore === undefined
-        ? Effect.succeed(null)
-        : repositoryStore.get(repoKey).pipe(Effect.orElseSucceed(() => null)),
-      readSettings,
-      Clock.currentTimeMillis,
-    ]);
+    const loadedRecord = yield* repositoryStore === undefined
+      ? Effect.succeed({ loaded: true as boolean, record: null })
+      : repositoryStore.get(repoKey).pipe(
+          Effect.map((record) => ({ loaded: true, record })),
+          Effect.orElseSucceed(() => ({ loaded: false, record: null })),
+        );
+    const [policy, nowMs] = yield* Effect.all([readSettings, Clock.currentTimeMillis]);
+    const record = loadedRecord.record;
+    const recordLoaded = loadedRecord.loaded;
 
     const ignoredChecks = record?.ignoredChecks ?? [];
 
@@ -497,6 +499,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         reviewers: normalizeReviewersList(record.manualReviewers, excludeLogins),
         ignoredChecks,
         record,
+        recordLoaded,
       };
     }
 
@@ -512,6 +515,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           reviewers: normalizeReviewersList(record.autoReviewers, excludeLogins),
           ignoredChecks,
           record,
+          recordLoaded,
         };
       }
       if (triggerBackgroundSync && options?.allowRemoteFallback !== true && policy.autoSync) {
@@ -525,6 +529,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         reviewers: normalizeReviewersList(synced.autoReviewers, excludeLogins),
         ignoredChecks,
         record,
+        recordLoaded,
       };
     }
 
@@ -543,6 +548,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       reviewers: [] as Array<string>,
       ignoredChecks,
       record,
+      recordLoaded,
     };
   });
 
@@ -902,7 +908,9 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     )(function* (
       record: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRecord | null,
       readEpoch: number,
+      recordLoaded: boolean,
     ) {
+      if (!recordLoaded) return;
       if (record !== null && effectiveReviewersOf(record).length > 0) return;
       if (
         project.api.listRepositoryDefaultReviewers !== undefined &&
@@ -967,7 +975,11 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
             triggerBackgroundSync: false,
           });
           preResolvedEpoch = readEpoch;
-          yield* rememberNoDefaultReviewers(preResolved.record, readEpoch);
+          yield* rememberNoDefaultReviewers(
+            preResolved.record,
+            readEpoch,
+            preResolved.recordLoaded,
+          );
           const hasDefaultSource =
             preResolved.reviewers.length > 0 ||
             (project.api.listRepositoryDefaultReviewers !== undefined &&
@@ -1047,7 +1059,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
             allowRemoteFallback: false,
             triggerBackgroundSync: false,
           }));
-        yield* rememberNoDefaultReviewers(resolved.record, resolvedEpoch);
+        yield* rememberNoDefaultReviewers(resolved.record, resolvedEpoch, resolved.recordLoaded);
         if (resolved.reviewers.length === 0) {
           const coldStartFallback =
             project.api.listRepositoryDefaultReviewers !== undefined &&

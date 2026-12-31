@@ -4068,6 +4068,26 @@ export const OrchestrationV2Command = Schema.Union([
         repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
       }),
     ),
+    /**
+     * With `!watching`, skip the stop when the link's active watch started at a different time,
+     * so a stop based on an older read never clears a newly started watch.
+     */
+    expectedWatchStartedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop when the active watch was requested or renewed at a
+     * different time, so a stop never clears a watch the user just extended.
+     */
+    expectedWatchRequestedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop unless this other thread still actively watches the same
+     * pull request; checked under both thread locks so a concurrent cancel cannot be outrun.
+     */
+    requireActiveWatchOnThreadId: Schema.optional(ThreadId),
+    /**
+     * With `!watching`, skip the stop when the active watch has auto-merge armed, so a concurrent
+     * user decision is never cleared.
+     */
+    skipIfAutoMerge: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),

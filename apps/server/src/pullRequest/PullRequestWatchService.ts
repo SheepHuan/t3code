@@ -4,6 +4,7 @@ import {
   PullRequestOperationError,
   resolveWorkspaceSummaryBinding,
   ThreadId,
+  type IsoDateTime,
   type OrchestrationV2ThreadShell,
   type PullRequestAutoMergeSettleInput,
   type PullRequestAutoMergeSettleResult,
@@ -17,6 +18,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -90,6 +92,14 @@ export class PullRequestWatchService extends Context.Service<
       readonly skipIfPreviouslyWatched?: boolean | undefined;
       readonly requireExistingLink?: boolean | undefined;
       readonly verifyStillEligible?: (() => Effect.Effect<boolean>) | undefined;
+      /** With `!watching`, only stop a watch that still started at this time. */
+      readonly expectedWatchStartedAt?: IsoDateTime | undefined;
+      /** With `!watching`, only stop a watch still requested or renewed at this time. */
+      readonly expectedWatchRequestedAt?: IsoDateTime | undefined;
+      /** With `!watching`, never stop a watch that has auto-merge armed. */
+      readonly skipIfAutoMerge?: boolean | undefined;
+      /** With `!watching`, only stop while this other thread still actively watches the PR. */
+      readonly requireActiveWatchOnThreadId?: ThreadId | undefined;
     }) => Effect.Effect<
       ResolvedTarget & {
         readonly watching: boolean;
@@ -130,7 +140,20 @@ const make = Effect.gen(function* () {
   const stoppedBy = new Map<string, number>();
   // The last stop from this service per thread and pull request, and the last call that had
   // arrived when it finished, so a start that arrived after it does not take it for a later stop.
-  const lastStop = new Map<string, { readonly call: number; readonly through: number }>();
+  const lastStop = new Map<
+    string,
+    {
+      readonly call: number;
+      readonly through: number;
+      readonly stoppedWatchStartedAt?: IsoDateTime | undefined;
+    }
+  >();
+  // Conditional stops that have dispatched but not yet finished, so a later start can wait for
+  // one that stopped its watch and retry after the engine rejects the stale read.
+  const inFlightConditionalStops = new Map<
+    string,
+    Set<{ readonly call: number; readonly done: Deferred.Deferred<void> }>
+  >();
 
   const requireThread = Effect.fn("PullRequestWatchService.requireThread")(function* (
     threadId: ThreadId,
@@ -154,20 +177,45 @@ const make = Effect.gen(function* () {
     readonly skipIfPreviouslyWatched?: boolean | undefined;
     readonly requireExistingLink?: boolean | undefined;
     readonly verifyStillEligible?: (() => Effect.Effect<boolean>) | undefined;
+    readonly expectedWatchStartedAt?: IsoDateTime | undefined;
+    readonly expectedWatchRequestedAt?: IsoDateTime | undefined;
+    readonly skipIfAutoMerge?: boolean | undefined;
+    readonly requireActiveWatchOnThreadId?: ThreadId | undefined;
   }) {
     const { watching } = input;
+    const isConditionalStop =
+      !watching &&
+      (input.expectedWatchStartedAt !== undefined ||
+        input.expectedWatchRequestedAt !== undefined ||
+        input.skipIfAutoMerge === true ||
+        input.requireActiveWatchOnThreadId !== undefined);
     const call = ++lastCall;
     inFlight.add(call);
     let stopping: string | undefined;
+    let conditionalStop:
+      | {
+          readonly key: string;
+          readonly entry: { readonly call: number; readonly done: Deferred.Deferred<void> };
+        }
+      | undefined;
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         inFlight.delete(call);
-        if (stopping !== undefined && lastStop.get(stopping)?.call === call) {
-          lastStop.set(stopping, { call, through: lastCall });
+        if (stopping !== undefined) {
+          const current = lastStop.get(stopping);
+          if (current?.call === call) lastStop.set(stopping, { ...current, through: lastCall });
         }
         const oldest = Math.min(...inFlight);
         for (const [key, stop] of stoppedBy) if (stop < oldest) stoppedBy.delete(key);
         for (const [key, stop] of lastStop) if (stop.through < oldest) lastStop.delete(key);
+        if (conditionalStop !== undefined) {
+          const entries = inFlightConditionalStops.get(conditionalStop.key);
+          entries?.delete(conditionalStop.entry);
+          if (entries !== undefined && entries.size === 0) {
+            inFlightConditionalStops.delete(conditionalStop.key);
+          }
+          Deferred.doneUnsafe(conditionalStop.entry.done, Effect.void);
+        }
       }),
     );
     const thread = yield* requireThread(input.threadId);
@@ -251,11 +299,23 @@ const make = Effect.gen(function* () {
       });
     const key = before ?? target;
     const callKey = `${thread.id}\u0000${threadPullRequestKeyOf(key)}`;
-    if (!watching) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
       );
+    if (
+      isConditionalStop &&
+      (before?.watch === undefined ||
+        (input.expectedWatchStartedAt !== undefined &&
+          before.watch.startedAt !== input.expectedWatchStartedAt) ||
+        (input.expectedWatchRequestedAt !== undefined &&
+          (before.watch.requestedAt ?? before.watch.startedAt) !==
+            input.expectedWatchRequestedAt) ||
+        (input.skipIfAutoMerge === true && before.watch.autoMerge !== undefined))
+    ) {
+      const wasWatching = before?.watch !== undefined;
+      return { ...target, watching: wasWatching, wasWatching };
+    }
     if (watching && thread.lineage.relationshipToParent === "subagent") {
       return yield* new PullRequestWatchFromSubagentError();
     }
@@ -315,7 +375,7 @@ const make = Effect.gen(function* () {
       checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;
     }
-    if (watching && input.verifyStillEligible !== undefined) {
+    if (input.verifyStillEligible !== undefined) {
       const stillEligible = yield* input.verifyStillEligible();
       if (!stillEligible) return { ...target, watching: wasWatching, wasWatching };
     }
@@ -334,43 +394,113 @@ const make = Effect.gen(function* () {
         : before?.watch !== undefined &&
             earlierStop !== undefined &&
             earlierStop.call < call &&
-            earlierStop.through >= call
+            earlierStop.through >= call &&
+            (earlierStop.stoppedWatchStartedAt === undefined ||
+              earlierStop.stoppedWatchStartedAt === before.watch.startedAt)
           ? before.watch.startedAt
           : (before?.endedWatch?.startedAt ?? null);
-    if (!watching) {
+    if (!watching && !isConditionalStop) {
+      stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
       stopping = callKey;
       lastStop.set(callKey, { call, through: Infinity });
     }
-    const uuid = yield* random.uuidV4().pipe(Effect.orDie);
-    yield* engine
-      .dispatch({
-        type: "thread.pull-request.watch",
-        commandId: CommandId.make(`server:mcp-pr-watch:${thread.id}:${uuid}`),
-        threadId: thread.id,
-        host: key.host,
-        target: before?.target ?? target.target,
-        repository: key.repository,
-        number: key.number,
-        watching,
-        ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
-        ...(watching && input.until !== undefined && { until: input.until }),
-        ...(watching && { expectedEndedWatch }),
-        ...(watching && input.skipIfPreviouslyWatched === true
-          ? { skipIfAlreadyWatched: true }
-          : {}),
-        ...(watching && input.requireExistingLink === true ? { requireExistingLink: true } : {}),
-        ...(watching && checksPendingAtStart !== undefined
-          ? { checksPending: checksPendingAtStart }
-          : {}),
-      })
-      .pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause as Cause.Cause<never>)
-            : Effect.fail(new PullRequestWatchFailedError({ cause })),
-        ),
+    if (isConditionalStop) {
+      const stopDone = Deferred.makeUnsafe<void>();
+      const entry = { call, done: stopDone };
+      let entries = inFlightConditionalStops.get(callKey);
+      if (entries === undefined) {
+        entries = new Set();
+        inFlightConditionalStops.set(callKey, entries);
+      }
+      entries.add(entry);
+      conditionalStop = { key: callKey, entry };
+    }
+    const dispatchWatch = Effect.fn("PullRequestWatchService.dispatchWatch")(
+      function* (expectedEndedWatchForDispatch: IsoDateTime | null) {
+        const uuid = yield* random.uuidV4().pipe(Effect.orDie);
+        return yield* engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`server:mcp-pr-watch:${thread.id}:${uuid}`),
+          threadId: thread.id,
+          host: key.host,
+          target: before?.target ?? target.target,
+          repository: key.repository,
+          number: key.number,
+          watching,
+          ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
+          ...(watching && input.until !== undefined && { until: input.until }),
+          ...(watching && { expectedEndedWatch: expectedEndedWatchForDispatch }),
+          ...(watching && input.skipIfPreviouslyWatched === true
+            ? { skipIfAlreadyWatched: true }
+            : {}),
+          ...(watching && input.requireExistingLink === true ? { requireExistingLink: true } : {}),
+          ...(watching && checksPendingAtStart !== undefined
+            ? { checksPending: checksPendingAtStart }
+            : {}),
+          ...(isConditionalStop && input.expectedWatchStartedAt !== undefined
+            ? { expectedWatchStartedAt: input.expectedWatchStartedAt }
+            : {}),
+          ...(isConditionalStop && input.expectedWatchRequestedAt !== undefined
+            ? { expectedWatchRequestedAt: input.expectedWatchRequestedAt }
+            : {}),
+          ...(isConditionalStop && input.skipIfAutoMerge === true ? { skipIfAutoMerge: true } : {}),
+          ...(isConditionalStop && input.requireActiveWatchOnThreadId !== undefined
+            ? { requireActiveWatchOnThreadId: input.requireActiveWatchOnThreadId }
+            : {}),
+        });
+      },
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause as Cause.Cause<never>)
+          : Effect.fail(new PullRequestWatchFailedError({ cause })),
+      ),
+    );
+    const dispatchResult = yield* dispatchWatch(expectedEndedWatch);
+    if (
+      isConditionalStop &&
+      before?.watch !== undefined &&
+      dispatchResult.storedEvents.length > 0
+    ) {
+      const stoppedWatchStartedAt =
+        dispatchResult.storedEvents
+          .flatMap(({ event }) =>
+            event.type === "thread.pull-request-synced" ? threadPullRequestsOf(event.payload) : [],
+          )
+          .find(
+            (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, key),
+          )?.endedWatch?.startedAt ?? before.watch.startedAt;
+      stopping = callKey;
+      lastStop.set(callKey, { call, through: lastCall, stoppedWatchStartedAt });
+    }
+    let after = yield* requireThread(thread.id);
+    if (
+      watching &&
+      input.skipIfPreviouslyWatched !== true &&
+      before?.watch !== undefined &&
+      watchedLink(after)?.watch === undefined &&
+      watchedLink(after)?.endedWatch?.startedAt === before.watch.startedAt
+    ) {
+      // The engine refused this start because a watch it read as active ended since. If an earlier
+      // conditional stop from this service ended it, retry with that stop's ended watch stamp.
+      const pendingStops = [...(inFlightConditionalStops.get(callKey) ?? [])].filter(
+        (entry) => entry.call < call,
       );
-    const after = yield* requireThread(thread.id);
+      for (const entry of pendingStops) {
+        yield* Deferred.await(entry.done);
+      }
+      const committedStop = lastStop.get(callKey);
+      if (
+        committedStop !== undefined &&
+        committedStop.call < call &&
+        committedStop.through >= call &&
+        (committedStop.stoppedWatchStartedAt === undefined ||
+          committedStop.stoppedWatchStartedAt === before.watch.startedAt) &&
+        (stoppedBy.get(callKey) ?? 0) <= call
+      ) {
+        yield* dispatchWatch(before.watch.startedAt);
+        after = yield* requireThread(thread.id);
+      }
+    }
     const now = yield* DateTime.now;
     const snoozedUntil =
       !watching && after.snoozedUntil != null && DateTime.isGreaterThan(after.snoozedUntil, now)

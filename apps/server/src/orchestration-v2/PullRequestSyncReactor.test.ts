@@ -1054,6 +1054,55 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("keeps a request arriving while identities resolve for the next requested sweep", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const identityStarted = yield* Deferred.make<void>();
+      const identityRelease = yield* Deferred.make<void>();
+      let identityCalls = 0;
+      const fixture = yield* makeHarness({
+        threads: [makeThread("one", { pullRequests: [makeLink(42)] })],
+        syncGroupIdentity: () =>
+          Effect.gen(function* () {
+            identityCalls += 1;
+            if (identityCalls === 1) {
+              yield* Deferred.succeed(identityStarted, undefined);
+              yield* Deferred.await(identityRelease);
+            }
+            return {
+              credentialFingerprint: "credential",
+              pauseKey: "pause",
+              canonicalProjectId: PROJECT_ID,
+            };
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+        yield* reactor.start();
+        yield* Deferred.succeed(fixture.activation, undefined);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* Deferred.await(identityStarted);
+
+        // A link made while the first sweep is grouping must not lose its requested refresh.
+        yield* seedThreads([makeThread("two", { pullRequests: [makeLink(43)] })]);
+        yield* reactor.requestSync({
+          host: "github.com",
+          repository: "owner/repository",
+          number: 43,
+        });
+        yield* Deferred.succeed(identityRelease, undefined);
+        yield* reactor.drain;
+        const numbers = (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number);
+        assert.isTrue(numbers.includes(43));
+        assert.isTrue(
+          (yield* Ref.get(fixture.syncCommands)).some(
+            (command) => command.number === 43 && command.snapshot.title === "Pull request",
+          ),
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("reads a settled thread's links once when it settles, then until unsettled", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -2094,6 +2143,143 @@ describe("PullRequestSyncReactor", () => {
             "invalidate:42",
             "summary:42",
           ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect("treats a cached summary observed after the sweep start as a self-cache hit", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const base = Date.parse(NOW);
+      let remoteAt: number | undefined;
+      const fixture = yield* makeHarness({
+        threads: [makeThread("active", { pullRequests: [makeLink(42)] })],
+        summary: (input) =>
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            // The first host read takes until t=2s, so its observedAt lands after sweep start.
+            const observedAt =
+              remoteAt !== undefined && nowMs - remoteAt < 90_000
+                ? remoteAt
+                : (remoteAt = nowMs === base ? base + 2_000 : nowMs);
+            return makeSummary(input, { updatedAt: NOW, observedAt });
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+        assert.equal(remoteAt, base + 2_000);
+
+        // t=60s: the cached read (observedAt 2s) still counts as this sweep's own read, so the
+        // cadence clock stays put and the backoff is not advanced early.
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+        assert.equal(remoteAt, base + 2_000);
+
+        // t=120s: the 90s cache expired, so the host is read again.
+        yield* sweepAgain(fixture, reactor);
+        assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+        assert.equal(remoteAt, base + 120_000);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect(
+    "retries GitHub unknown mergeability even when the snapshot keeps its known mergeability",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const timeline = yield* Ref.make<ReadonlyArray<string>>([]);
+        const fixture = yield* makeHarness({
+          threads: [
+            makeThread("one", {
+              pullRequests: [makeLink(42, { mergeability: "conflicting", updatedAt: NOW })],
+            }),
+          ],
+          summary: (input) =>
+            Ref.update(timeline, (items) => [...items, `summary:${input.number}`]).pipe(
+              Effect.as(makeSummary(input, { updatedAt: NOW, mergeability: "unknown" })),
+            ),
+          invalidate: ({ reference }) =>
+            Ref.update(timeline, (items) => [...items, `invalidate:${reference?.number ?? -1}`]),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.deepStrictEqual(yield* Ref.get(timeline), ["summary:42"]);
+
+          // The snapshot kept `conflicting` through withKnownSnapshotFields, yet the next sweep
+          // still invalidates and retries the transient GitHub answer.
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* Ref.get(timeline), [
+            "summary:42",
+            "invalidate:42",
+            "summary:42",
+          ]);
+
+          yield* sweepAgain(fixture, reactor);
+          assert.deepStrictEqual(yield* Ref.get(timeline), [
+            "summary:42",
+            "invalidate:42",
+            "summary:42",
+            "invalidate:42",
+            "summary:42",
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
+    "does not force invalidate for a GitLab pull request with unknown mergeability and keeps its backoff",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let invalidations = 0;
+        const fixture = yield* makeHarness({
+          threads: [
+            makeThread("one", {
+              pullRequests: [
+                makeLink(
+                  13,
+                  { mergeability: "conflicting" },
+                  {
+                    host: "gitlab.com",
+                    url: "https://gitlab.com/owner/repository/-/merge_requests/13",
+                  },
+                ),
+              ],
+            }),
+          ],
+          summary: (input) =>
+            Effect.succeed(
+              makeSummary(input, {
+                provider: SourceControlProviderKind.make("gitlab"),
+                updatedAt: NOW,
+                mergeability: "unknown",
+              }),
+            ),
+          invalidate: () =>
+            Effect.sync(() => {
+              invalidations += 1;
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+          assert.strictEqual(invalidations, 0);
+
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+          assert.strictEqual(invalidations, 0);
+
+          // Normal 2m backoff: the next sweep skips, then the following one reads.
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 3);
+          assert.strictEqual(invalidations, 0);
         }).pipe(Effect.provide(fixture.layer));
       }),
   );

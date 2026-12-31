@@ -4973,6 +4973,8 @@ it.effect(
       const runningId = id("running");
       const backgroundId = id("background");
       const botId = id("archived-bot");
+      const archivedWorkerId = id("archived-worker");
+      const settledWorkerId = id("settled-worker");
       const failedRunId = RunId.make("run:watchdog-snapshot:failed");
       const runningRunId = RunId.make("run:watchdog-snapshot:running");
       const backgroundRunId = RunId.make("run:watchdog-snapshot:background");
@@ -5185,6 +5187,27 @@ it.effect(
           }),
         ),
       );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:archived-worker",
+          makeThread(archivedWorkerId, now, {
+            projectId,
+            title: "Archived worker",
+            archivedAt: now,
+          }),
+        ),
+      );
+      yield* store.apply(
+        threadCreatedEvent(
+          "event:watchdog-snapshot:create:settled-worker",
+          makeThread(settledWorkerId, now, {
+            projectId,
+            title: "Settled worker",
+            settledOverride: "settled",
+            settledAt: now,
+          }),
+        ),
+      );
 
       const traced = traceSqlStatements();
       const snapshot = yield* store
@@ -5317,6 +5340,38 @@ it.effect(
         targeted.archivedThreads.map((thread) => thread.id),
         [botId],
       );
+
+      // Thread ids stay subject to the active/listed/unsettled filters while include ids bypass them.
+      const restrictedTrace = traceSqlStatements();
+      const restricted = yield* store
+        .getWatchdogThreadSnapshot({
+          location: "active",
+          listedOnly: true,
+          unsettledOnly: true,
+          threadIds: [failedId, archivedWorkerId, settledWorkerId],
+          includeThreadIds: [botId],
+        })
+        .pipe(Effect.withTracer(restrictedTrace.tracer));
+      assert.sameMembers(
+        restricted.threads.map((thread) => thread.id),
+        [failedId],
+      );
+      assert.sameMembers(
+        restricted.archivedThreads.map((thread) => thread.id),
+        [botId],
+      );
+      const restrictedQuery = restrictedTrace.statements.find(
+        (statement) =>
+          statement.includes("latest_run_stop_requested") &&
+          statement.includes("FROM orchestration_v2_projection_threads t"),
+      );
+      assert.isDefined(restrictedQuery);
+      const restrictedPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${restrictedQuery}`,
+      ))
+        .map((row) => row.detail)
+        .join("\n");
+      assert.notMatch(restrictedPlan, /(?:^|\n)SCAN t2?(?=\n|$)/);
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -20916,6 +20971,32 @@ it.effect(
       });
       yield* assertQuiet({ silent: true, reply: longReport, expected: false });
       yield* assertQuiet({ silent: true, reply: longNoOp, expected: true });
+      // SQL and in-memory no-op detection stay identical across backtick wrapping and length limits.
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(58)}NO_OP\``,
+        expected: true,
+      });
+      yield* assertQuiet({
+        silent: true,
+        reply: `\`${" ".repeat(120)}[NO_OP]X\``,
+        expected: false,
+      });
+      yield* assertQuiet({ silent: true, reply: "```", expected: false });
+      yield* assertQuiet({
+        silent: true,
+        reply: `[NO_OP]${"`".repeat(25)}x`,
+        expected: false,
+      });
+      // NUL bytes and ASCII-only uppercasing stay identical in both paths.
+      yield* assertQuiet({ silent: true, reply: "NO_OP\u0000 important", expected: false });
+      yield* assertQuiet({ silent: true, reply: "  \u0000  ", expected: false });
+      yield* assertQuiet({ silent: true, reply: "[NO_OP] \\u0000 literal", expected: true });
+      yield* assertQuiet({
+        silent: true,
+        reply: "[ſILENT_NO_OP] no changes detected, 123456",
+        expected: false,
+      });
 
       assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("  `NO_OP`  "));
       assert.isTrue(ProjectionStore.isSilentNoOpAssistantText("SILENT_NO_OP"));

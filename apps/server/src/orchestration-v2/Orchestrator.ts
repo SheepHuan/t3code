@@ -579,6 +579,14 @@ type DispatchCommand =
   | RunInterruptCommand
   | QueuedRunEditCommand;
 
+const isConditionalPullRequestWatchStop = (command: DispatchCommand): boolean =>
+  command.type === "thread.pull-request.watch" &&
+  !command.watching &&
+  (command.expectedWatchStartedAt !== undefined ||
+    command.expectedWatchRequestedAt !== undefined ||
+    command.skipIfAutoMerge === true ||
+    command.requireActiveWatchOnThreadId !== undefined);
+
 /** Chips that are words of the sentence. Rewording it may drop them, unlike something attached. */
 const SENTENCE_CHIP_KINDS = new Set(["mention", "skill", "environment"]);
 
@@ -6561,6 +6569,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         canonicalScratchTagIds = resolved;
       }
     }
+    // A cross-thread stop must observe the required thread's active watch under the same locks,
+    // so a watch cancelled while this command queued is never outrun.
+    const requireActiveWatchOnThreadId =
+      command.type === "thread.pull-request.watch" && !command.watching
+        ? command.requireActiveWatchOnThreadId
+        : undefined;
+    let activeWatchStillPresent = true;
+    if (
+      requireActiveWatchOnThreadId !== undefined &&
+      requireActiveWatchOnThreadId !== commandThreadId(command)
+    ) {
+      const requiredThread = yield* findThread(requireActiveWatchOnThreadId);
+      const requiredSnoozed =
+        requiredThread !== null &&
+        requiredThread.snoozedUntil != null &&
+        DateTime.isGreaterThan(requiredThread.snoozedUntil, now);
+      activeWatchStillPresent =
+        command.type === "thread.pull-request.watch" &&
+        requiredThread !== null &&
+        requiredThread.deletedAt === null &&
+        requiredThread.archivedAt === null &&
+        threadPullRequestsOf(requiredThread).some((link) => {
+          const key = normalizeThreadPullRequestKey(
+            command.link !== undefined ? { ...command, url: command.link.url } : command,
+          );
+          return (
+            link.source !== "stack-dismissed" &&
+            link.watch !== undefined &&
+            (!requiredSnoozed || link.watch.autoMerge !== undefined) &&
+            threadPullRequestKeysEqual(link, key)
+          );
+        });
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -7090,13 +7131,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : linked;
           const existing = links.find(visible);
           if (existing === undefined) return thread;
+          const skipStop =
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            (!activeWatchStillPresent ||
+              (command.expectedWatchStartedAt !== undefined &&
+                existing.watch?.startedAt !== command.expectedWatchStartedAt) ||
+              (command.expectedWatchRequestedAt !== undefined &&
+                (existing.watch?.requestedAt ?? existing.watch?.startedAt) !==
+                  command.expectedWatchRequestedAt) ||
+              (command.skipIfAutoMerge === true && existing.watch?.autoMerge !== undefined));
           const watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
                 ? syncedPullRequestWatch(existing.watch, command)
                 : existing.watch
               : !command.watching
-                ? undefined
+                ? skipStop
+                  ? existing.watch
+                  : undefined
                 : command.autoMerge !== undefined
                   ? {
                       startedAt,
@@ -7166,6 +7219,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const clearingRewatchableAutoMergeCancel =
             command.type === "thread.pull-request.watch" &&
             !command.watching &&
+            !skipStop &&
+            !isConditionalPullRequestWatchStop(command) &&
             existing.watch === undefined &&
             isRewatchableAutoMergeCancellation(existing);
           if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
@@ -7275,6 +7330,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    if (isConditionalPullRequestWatchStop(command) && updatedThread === thread) return;
     if (
       command.type === "thread.pull-request-link.sync" ||
       command.type === "thread.pull-request-watch.sync"
@@ -18627,7 +18683,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    */
   const appOwnedSubagentParentThreadId = Effect.fn("Orchestrator.appOwnedSubagentParentThreadId")(
     function* (childThreadId: ThreadId) {
-      const childThread = yield* projectionStore.getThread(childThreadId);
+      const childThread = yield* projectionStore.findThread(childThreadId);
+      if (childThread === null) return undefined;
       const lineage = childThread.lineage;
       return lineage.relationshipToParent === "subagent" &&
         lineage.parentThreadId !== null &&
@@ -20807,6 +20864,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
+          // A conditional stop whose watch an external client already ended is a valid no-op.
+          isConditionalPullRequestWatchStop(command) ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
@@ -21240,10 +21299,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLatestRunCapture(command.sourceThreadId);
     }
-    const threadCommand = threadDispatch.withLock(
-      commandThreadId(command),
-      dispatchWithReceiptEffect(command),
-    );
+    const requireActiveWatchOnThreadId =
+      command.type === "thread.pull-request.watch" &&
+      !command.watching &&
+      command.requireActiveWatchOnThreadId !== undefined &&
+      command.requireActiveWatchOnThreadId !== command.threadId
+        ? command.requireActiveWatchOnThreadId
+        : undefined;
+    const threadId = commandThreadId(command);
+    const threadCommand =
+      requireActiveWatchOnThreadId === undefined
+        ? threadDispatch.withLock(threadId, dispatchWithReceiptEffect(command))
+        : Effect.gen(function* () {
+            const requiredThreadId = requireActiveWatchOnThreadId;
+            const parentOf = (id: ThreadId) =>
+              appOwnedSubagentParentThreadId(id).pipe(
+                Effect.mapError(
+                  (cause) => new OrchestratorProjectionError({ threadId: id, cause }),
+                ),
+              );
+            // A subagent's follow-up takes its parent's lock first (withSubagentParentLock), so a
+            // stop spanning parent and subagent must use the same order or the two can deadlock.
+            const lockOrder =
+              (yield* parentOf(threadId)) === requiredThreadId
+                ? [requiredThreadId, threadId]
+                : (yield* parentOf(requiredThreadId)) === threadId
+                  ? [threadId, requiredThreadId]
+                  : [threadId, requiredThreadId].toSorted();
+            return yield* threadDispatch.withDeletionLock(
+              threadDispatch.withLock(
+                lockOrder[0]!,
+                threadDispatch.withLock(lockOrder[1]!, dispatchWithReceiptEffect(command)),
+              ),
+            );
+          });
     const dispatch =
       command.type === "thread.create" ||
       command.type === "thread.workspace.move" ||
@@ -21301,7 +21390,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.sideChat === true && source.lineage.sideChat === true);
       return yield* skipsSourceLock
         ? dispatch
-        : lockProjectWorkspace(threadDispatch.withLock(command.sourceThreadId, dispatch));
+        : lockProjectWorkspace(
+            threadDispatch.withDeletionLock(
+              threadDispatch.withLock(command.sourceThreadId, dispatch),
+            ),
+          );
     }
     if (
       command.type === "thread.delete" ||
