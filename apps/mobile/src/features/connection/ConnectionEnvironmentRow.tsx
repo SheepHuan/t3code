@@ -25,6 +25,7 @@ import { serverEnvironment } from "../../state/server";
 import { environmentPresentations } from "../../state/presentation";
 import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { ConnectionFormField } from "./ConnectionFormField";
+import { RemoteBrowsingDetails } from "./RemoteBrowsing";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
 import { environmentStatusText } from "./environmentStatusText";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -325,6 +326,7 @@ export function ConnectionEnvironmentRow(props: {
             />
           ) : null}
 
+          <RemoteBrowsingDetails environmentId={props.environment.environmentId} />
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
               {showRouteEditor ? (
