@@ -1,8 +1,14 @@
 import {
   type BotDeliveryAttentionReason,
+  type BotDiagnosticsInboxItem,
+  type BotDiagnosticsLaneItem,
+  type BotDiagnosticsSource,
+  type BotDiagnosticsSummary,
+  type BotDiagnosticsWatchdogTarget,
   type BotMemorySummarySnapshot,
   type BotRouterOverviewSnapshot,
   type BotWatchdogSnapshot,
+  type BotWatchdogTargetSnapshot,
   type DeliverySummary,
   type IssueProvider,
   type WorkItem,
@@ -22,6 +28,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -125,8 +132,134 @@ export interface BotStatusSnapshot {
 const MAX_DELIVERY_BLOCKERS = 20;
 const MAX_TODOS = 30;
 
+interface BotSelectionSettings {
+  readonly botThreadId: ThreadId | null;
+  readonly botGlobalSupervision: boolean;
+  readonly botWatchedThreadIds: ReadonlyArray<ThreadId>;
+  readonly botExcludedThreadIds: ReadonlyArray<ThreadId>;
+}
+
+const collectShellThreads = Effect.fnUntraced(function* (
+  threads: ThreadManagementService.ThreadManagementServiceShape,
+  settings: BotSelectionSettings,
+  excludedSet: ReadonlySet<ThreadId>,
+  watchedSet: ReadonlySet<ThreadId>,
+) {
+  if (settings.botGlobalSupervision) {
+    return (yield* threads.getShellSnapshot({ location: "active" })).threads;
+  }
+  const neededIds = new Set<ThreadId>();
+  for (const id of watchedSet) {
+    if (!excludedSet.has(id)) neededIds.add(id);
+  }
+  if (settings.botThreadId !== null) neededIds.add(settings.botThreadId);
+  return neededIds.size === 0
+    ? []
+    : (yield* threads.getShellSnapshot({ location: "active", threadIds: [...neededIds] })).threads;
+});
+
+function filterSupervisedShells(
+  shellThreads: ReadonlyArray<OrchestrationV2ThreadShell>,
+  settings: BotSelectionSettings,
+  excludedSet: ReadonlySet<ThreadId>,
+  watchedSet: ReadonlySet<ThreadId>,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  return shellThreads.filter(
+    (shell) =>
+      shell.deletedAt === null &&
+      shell.archivedAt === null &&
+      shell.lineage.relationshipToParent !== "subagent" &&
+      shell.lineage.sideChat !== true &&
+      shell.id !== settings.botThreadId &&
+      !isBotLaneThreadId(shell.id) &&
+      !excludedSet.has(shell.id) &&
+      (settings.botGlobalSupervision || watchedSet.has(shell.id)),
+  );
+}
+
+function resolveBotWorkspaceDir(input: {
+  readonly botShell: OrchestrationV2ThreadShell | undefined;
+  readonly scratchRoot: Option.Option<string>;
+  readonly baseDir: string;
+  readonly path: {
+    join(...parts: ReadonlyArray<string>): string;
+    resolve(...parts: ReadonlyArray<string>): string;
+  };
+}): string {
+  const worktreePath = input.botShell?.worktreePath ?? null;
+  if (worktreePath !== null) return worktreePath;
+  return Option.isSome(input.scratchRoot)
+    ? input.path.join(input.scratchRoot.value, BOT_FOLDER)
+    : input.path.resolve(input.baseDir, BOT_FOLDER);
+}
+
 function threadIdsOf(item: WorkItem): ReadonlyArray<ThreadId> {
   return [...new Set(item.sources.map((source) => source.threadId))];
+}
+
+function toTodoSummary(item: WorkItem): BotTodoSummary {
+  return {
+    workItemId: item.id,
+    projectId: item.projectId,
+    title: item.title,
+    status: item.status,
+    priority: item.priority,
+    threadIds: threadIdsOf(item),
+    updatedAt: item.updatedAt,
+  };
+}
+
+function toDeliveryBlockerSummary(
+  item: WorkItem,
+  attention: NonNullable<ReturnType<typeof deriveDeliveryAttention>>,
+): BotDeliveryBlockerSummary {
+  return {
+    workItemId: item.id,
+    projectId: item.projectId,
+    title: item.title,
+    provider: item.delivery!.issue.provider,
+    issueId: item.delivery!.issue.id,
+    issueUrl: item.delivery!.issue.url,
+    reason: attention.reason,
+    progress: attention.progress,
+    summary: attention.summary,
+    version: item.version,
+    scopeRevision: item.delivery!.scope.revision,
+    requiredPullRequests: attention.requiredPullRequests,
+    mergedPullRequests: attention.mergedPullRequests,
+    changedServices: attention.changedServices,
+    releasedServices: attention.releasedServices,
+    threadIds: threadIdsOf(item),
+    updatedAt: item.updatedAt,
+  };
+}
+
+function collectWorkItemSummaries(
+  persisted: ReadonlyArray<WorkItem>,
+  limits?: {
+    readonly maxDeliveryBlockers: number;
+    readonly maxTodos: number;
+  },
+): {
+  readonly deliveryBlockers: ReadonlyArray<BotDeliveryBlockerSummary>;
+  readonly todos: ReadonlyArray<BotTodoSummary>;
+} {
+  const maxDeliveryBlockers = limits?.maxDeliveryBlockers ?? Infinity;
+  const maxTodos = limits?.maxTodos ?? Infinity;
+  const deliveryBlockers: Array<BotDeliveryBlockerSummary> = [];
+  const todos: Array<BotTodoSummary> = [];
+  for (const item of persisted) {
+    if (item.archived) continue;
+    if (item.delivery === undefined) {
+      if (todos.length < maxTodos && item.status !== "done") todos.push(toTodoSummary(item));
+      continue;
+    }
+    if (deliveryBlockers.length >= maxDeliveryBlockers) continue;
+    const attention = deriveDeliveryAttention(item);
+    if (attention === null) continue;
+    deliveryBlockers.push(toDeliveryBlockerSummary(item, attention));
+  }
+  return { deliveryBlockers, todos };
 }
 
 function priorityTier(entry: {
@@ -197,34 +330,9 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const excludedSet = new Set<ThreadId>(settings.botExcludedThreadIds);
   const watchedSet = new Set<ThreadId>(settings.botWatchedThreadIds);
 
-  let shellThreads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  if (settings.botGlobalSupervision) {
-    shellThreads = (yield* threads.getShellSnapshot({ location: "active" })).threads;
-  } else {
-    const neededIds = new Set<ThreadId>();
-    for (const id of watchedSet) {
-      if (!excludedSet.has(id)) neededIds.add(id);
-    }
-    if (settings.botThreadId !== null) neededIds.add(settings.botThreadId);
-    shellThreads =
-      neededIds.size === 0
-        ? []
-        : (yield* threads.getShellSnapshot({ location: "active", threadIds: [...neededIds] }))
-            .threads;
-  }
+  const shellThreads = yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
 
-  const supervisedThreads = shellThreads
-    .filter(
-      (shell) =>
-        shell.deletedAt === null &&
-        shell.archivedAt === null &&
-        shell.lineage.relationshipToParent !== "subagent" &&
-        shell.lineage.sideChat !== true &&
-        shell.id !== settings.botThreadId &&
-        !isBotLaneThreadId(shell.id) &&
-        !excludedSet.has(shell.id) &&
-        (settings.botGlobalSupervision || watchedSet.has(shell.id)),
-    )
+  const supervisedThreads = filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet)
     .map((shell) => toSummary(shell, scope))
     .toSorted((left, right) => left.tier - right.tier || right.updatedAtMs - left.updatedAtMs)
     .slice(0, MAX_SUPERVISED_THREADS)
@@ -234,15 +342,15 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
     settings.botThreadId === null
       ? undefined
       : shellThreads.find((shell) => shell.id === settings.botThreadId);
-  let botWorkspaceDir = botShell?.worktreePath ?? null;
-  if (botWorkspaceDir === null) {
-    const scratchRoot = Option.isSome(managedFolders)
-      ? yield* managedFolders.value.scratchRoot
-      : Option.none<string>();
-    botWorkspaceDir = Option.isSome(scratchRoot)
-      ? path.join(scratchRoot.value, BOT_FOLDER)
-      : path.resolve(config.baseDir, BOT_FOLDER);
-  }
+  const scratchRoot = Option.isSome(managedFolders)
+    ? yield* managedFolders.value.scratchRoot
+    : Option.none<string>();
+  const botWorkspaceDir = resolveBotWorkspaceDir({
+    botShell,
+    scratchRoot,
+    baseDir: config.baseDir,
+    path,
+  });
   const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
   const memorySummary = Option.isSome(memoryService)
     ? yield* memoryService.value.getL0Summary().pipe(Effect.orElseSucceed(() => null))
@@ -271,46 +379,10 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const persisted = Option.isSome(workItems)
     ? yield* workItems.value.listActiveFull(100).pipe(Effect.orElseSucceed(() => []))
     : [];
-  const deliveryBlockers: Array<BotDeliveryBlockerSummary> = [];
-  const todos: Array<BotTodoSummary> = [];
-  for (const item of persisted) {
-    if (item.archived) continue;
-    if (item.delivery === undefined) {
-      if (todos.length < MAX_TODOS && item.status !== "done")
-        todos.push({
-          workItemId: item.id,
-          projectId: item.projectId,
-          title: item.title,
-          status: item.status,
-          priority: item.priority,
-          threadIds: threadIdsOf(item),
-          updatedAt: item.updatedAt,
-        });
-      continue;
-    }
-    if (deliveryBlockers.length >= MAX_DELIVERY_BLOCKERS) continue;
-    const attention = deriveDeliveryAttention(item);
-    if (attention === null) continue;
-    deliveryBlockers.push({
-      workItemId: item.id,
-      projectId: item.projectId,
-      title: item.title,
-      provider: item.delivery.issue.provider,
-      issueId: item.delivery.issue.id,
-      issueUrl: item.delivery.issue.url,
-      reason: attention.reason,
-      progress: attention.progress,
-      summary: attention.summary,
-      version: item.version,
-      scopeRevision: item.delivery.scope.revision,
-      requiredPullRequests: attention.requiredPullRequests,
-      mergedPullRequests: attention.mergedPullRequests,
-      changedServices: attention.changedServices,
-      releasedServices: attention.releasedServices,
-      threadIds: threadIdsOf(item),
-      updatedAt: item.updatedAt,
-    });
-  }
+  const { deliveryBlockers, todos } = collectWorkItemSummaries(persisted, {
+    maxDeliveryBlockers: MAX_DELIVERY_BLOCKERS,
+    maxTodos: MAX_TODOS,
+  });
 
   const watchdogSnapshot = Option.isSome(watchdogService)
     ? yield* watchdogService.value.getSnapshot().pipe(Effect.orElseSucceed(() => null))
@@ -366,3 +438,337 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
     todos,
   } satisfies BotStatusSnapshot;
 });
+
+const DIAGNOSTICS_MAX_UNHEALTHY_TARGETS = 20;
+const DIAGNOSTICS_MAX_INBOX_ITEMS = 20;
+const DIAGNOSTICS_MAX_LANE_ITEMS = 20;
+
+function incrementCount(counts: Record<string, number>, key: string): void {
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
+interface EffectiveWatchdogTargetState {
+  readonly healthStatus: BotWatchdogTargetSnapshot["healthStatus"];
+  readonly muted: boolean;
+  readonly mutedUntil: string | null;
+}
+
+/** An expired mute is no longer muted; restore muted health to its underlying state. */
+function resolveWatchdogTargetState(
+  target: Pick<BotWatchdogTargetSnapshot, "healthStatus" | "circuitState" | "mutedUntil">,
+  nowMs: number,
+): EffectiveWatchdogTargetState {
+  const mutedUntilMs = target.mutedUntil === null ? null : Date.parse(target.mutedUntil);
+  const muted = mutedUntilMs !== null && Number.isFinite(mutedUntilMs) && mutedUntilMs > nowMs;
+  const healthStatus = muted
+    ? "muted"
+    : target.healthStatus === "muted"
+      ? target.circuitState === "open"
+        ? "circuit_open"
+        : "healthy"
+      : target.healthStatus;
+  return { healthStatus, muted, mutedUntil: muted ? target.mutedUntil : null };
+}
+
+function sanitizeBotDiagnosticsWatchdogTarget(
+  target: BotWatchdogTargetSnapshot,
+  nowMs: number,
+): BotDiagnosticsWatchdogTarget {
+  const effective = resolveWatchdogTargetState(target, nowMs);
+  return {
+    threadId: target.threadId,
+    targetKind: target.targetKind,
+    healthStatus: effective.healthStatus,
+    circuitState: target.circuitState,
+    faultKind: target.faultKind,
+    recoveryCount: target.recoveryCount,
+    maxRecoveryAttempts: target.maxRecoveryAttempts,
+    tier2Status: target.tier2Status ?? null,
+    muted: effective.muted,
+    hasConfirmationReason:
+      target.confirmationReason !== null && target.confirmationReason.trim().length > 0,
+    nextRetryAt: target.nextRetryAt,
+    mutedUntil: effective.mutedUntil,
+    lastCheckedAt: target.lastCheckedAt,
+    lastRecoveredAt: target.lastRecoveredAt,
+  };
+}
+
+export interface BotDiagnosticsSupervisedThreadInput {
+  readonly status: OrchestrationV2ShellThreadStatus;
+  readonly hasPendingApprovals: boolean;
+  readonly hasPendingUserInput: boolean;
+  readonly watchedPullRequests: ReadonlyArray<unknown>;
+}
+
+export interface BotDiagnosticsSanitizeInput {
+  readonly source: BotDiagnosticsSource;
+  readonly generatedAt: IsoDateTime;
+  readonly server: BotDiagnosticsSummary["server"];
+  readonly settings: {
+    readonly botEnabled: boolean;
+    readonly botThreadId: ThreadId | null;
+    readonly botGlobalSupervision: boolean;
+    readonly botAutoRemediate: boolean;
+    readonly botWatchedThreadIds: ReadonlyArray<ThreadId>;
+    readonly botExcludedThreadIds: ReadonlyArray<ThreadId>;
+  };
+  readonly supervisedThreads: ReadonlyArray<BotDiagnosticsSupervisedThreadInput>;
+  readonly deliveryBlockers: ReadonlyArray<BotDeliveryBlockerSummary>;
+  readonly todos: ReadonlyArray<BotTodoSummary>;
+  readonly memorySummary: BotMemorySummarySnapshot | null;
+  readonly memoryExists: boolean;
+  readonly watchdog: BotWatchdogSnapshot | null;
+  readonly routerOverview: BotRouterOverviewSnapshot | null;
+}
+
+/** Builds the redacted diagnostics contract from full live Bot state. */
+export function sanitizeBotDiagnostics(input: BotDiagnosticsSanitizeInput): BotDiagnosticsSummary {
+  const nowMs = Date.parse(input.generatedAt);
+  const supervisedStatusCounts: Record<string, number> = {};
+  let pendingApprovalCount = 0;
+  let pendingUserInputCount = 0;
+  let watchedPullRequestCount = 0;
+  for (const thread of input.supervisedThreads) {
+    incrementCount(supervisedStatusCounts, thread.status);
+    if (thread.hasPendingApprovals) pendingApprovalCount += 1;
+    if (thread.hasPendingUserInput) pendingUserInputCount += 1;
+    watchedPullRequestCount += thread.watchedPullRequests.length;
+  }
+  const deliveryBlockerReasonCounts: Record<string, number> = {};
+  for (const blocker of input.deliveryBlockers) {
+    incrementCount(deliveryBlockerReasonCounts, blocker.reason);
+  }
+
+  let watchdog: BotDiagnosticsSummary["watchdog"] = null;
+  if (input.watchdog !== null) {
+    const snapshot = input.watchdog;
+    const targets = snapshot.targets.map((target) => ({
+      target,
+      effective: resolveWatchdogTargetState(target, nowMs),
+    }));
+    const healthCounts: Record<string, number> = {};
+    const recentLogActionCounts: Record<string, number> = {};
+    for (const { effective } of targets) incrementCount(healthCounts, effective.healthStatus);
+    for (const log of snapshot.logs) incrementCount(recentLogActionCounts, log.action);
+    const unhealthyTargets = targets
+      .filter(
+        ({ target, effective }) =>
+          effective.healthStatus !== "healthy" || target.circuitState === "open" || effective.muted,
+      )
+      .slice(0, DIAGNOSTICS_MAX_UNHEALTHY_TARGETS)
+      .map(({ target }) => sanitizeBotDiagnosticsWatchdogTarget(target, nowMs));
+    watchdog = {
+      enabled: snapshot.enabled,
+      tier1IntervalSeconds: snapshot.tier1IntervalSeconds,
+      tier2Enabled: snapshot.tier2Enabled ?? null,
+      updatedAt: snapshot.updatedAt,
+      botTarget:
+        snapshot.botTarget === null
+          ? null
+          : sanitizeBotDiagnosticsWatchdogTarget(snapshot.botTarget, nowMs),
+      targetCount: snapshot.targets.length,
+      healthCounts,
+      openCircuitCount: snapshot.targets.filter((target) => target.circuitState === "open").length,
+      mutedCount: targets.filter(({ effective }) => effective.muted).length,
+      unhealthyTargets,
+      recentLogCount: snapshot.logs.length,
+      recentLogActionCounts,
+    };
+  }
+
+  let inbox: BotDiagnosticsSummary["inbox"] = null;
+  if (input.routerOverview !== null) {
+    const byKind: Record<string, number> = {};
+    const unresolved: Array<BotDiagnosticsInboxItem> = [];
+    let resolvedCount = 0;
+    for (const item of input.routerOverview.inboxItems) {
+      if (item.resolvedAt !== null) {
+        resolvedCount += 1;
+        continue;
+      }
+      incrementCount(byKind, item.kind);
+      if (unresolved.length >= DIAGNOSTICS_MAX_INBOX_ITEMS) continue;
+      unresolved.push({
+        id: item.id,
+        kind: item.kind,
+        targetThreadId: item.targetThreadId,
+        laneThreadId: item.laneThreadId,
+        createdAt: item.createdAt,
+        watchdogFaultKind: item.watchdog?.faultKind ?? null,
+        laneAttentionReason: item.laneAttention?.reason ?? null,
+      });
+    }
+    inbox = {
+      unresolvedCount: input.routerOverview.inboxItems.length - resolvedCount,
+      resolvedCount,
+      byKind,
+      items: unresolved,
+    };
+  }
+
+  let lanes: BotDiagnosticsSummary["lanes"] = null;
+  if (input.routerOverview !== null) {
+    const byLaneStatus: Record<string, number> = {};
+    const items: Array<BotDiagnosticsLaneItem> = [];
+    let activeLaneCount = 0;
+    let failedLaneCount = 0;
+    for (const lane of input.routerOverview.lanes) {
+      const laneStatus = lane.laneStatus ?? "unknown";
+      incrementCount(byLaneStatus, laneStatus);
+      const active = lane.laneStatus !== null && ACTIVE_SHELL_STATUSES.has(lane.laneStatus);
+      const failed = lane.laneStatus === "failed" || lane.targetStatus === "failed";
+      if (active) activeLaneCount += 1;
+      if (failed) failedLaneCount += 1;
+      if (items.length >= DIAGNOSTICS_MAX_LANE_ITEMS) continue;
+      if (!lane.laneExists && !active && !failed) continue;
+      items.push({
+        targetThreadId: lane.targetThreadId,
+        laneThreadId: lane.laneThreadId,
+        laneExists: lane.laneExists,
+        laneStatus: lane.laneStatus,
+        targetStatus: lane.targetStatus ?? null,
+        bypassedEventCount: lane.bypassedEventCount,
+        escalatedEventCount: lane.escalatedEventCount,
+        lastEventAt: lane.lastEventAt,
+      });
+    }
+    lanes = {
+      routerContextTokens: input.routerOverview.routerContextTokens,
+      routerContextWindowTokens: input.routerOverview.routerContextWindowTokens,
+      totalBypassedEventCount: input.routerOverview.totalBypassedEventCount,
+      totalEscalatedEventCount: input.routerOverview.totalEscalatedEventCount,
+      totalLaneCount: input.routerOverview.lanes.length,
+      activeLaneCount,
+      failedLaneCount,
+      byLaneStatus,
+      items,
+    };
+  }
+
+  return {
+    source: input.source,
+    generatedAt: input.generatedAt,
+    server: input.server,
+    bot: {
+      enabled: input.settings.botEnabled,
+      configured: input.settings.botThreadId !== null,
+      botThreadId: input.settings.botThreadId,
+      globalSupervision: input.settings.botGlobalSupervision,
+      autoRemediate: input.settings.botAutoRemediate,
+      watchedThreadCount: input.settings.botWatchedThreadIds.length,
+      excludedThreadCount: input.settings.botExcludedThreadIds.length,
+      supervisedThreadCount: input.supervisedThreads.length,
+      supervisedStatusCounts,
+      pendingApprovalCount,
+      pendingUserInputCount,
+      watchedPullRequestCount,
+      openDeliveryBlockerCount: input.deliveryBlockers.length,
+      deliveryBlockerReasonCounts,
+      openTodoCount: input.todos.length,
+      memory: {
+        exists: input.memoryExists,
+        totalActive: input.memorySummary?.totalActive ?? null,
+        pinnedCount: input.memorySummary?.pinnedCount ?? null,
+      },
+    },
+    watchdog,
+    inbox,
+    lanes,
+  };
+}
+
+/** Read-only, redacted Bot diagnostics from the running server's in-memory state. */
+export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
+  const watchdogService = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
+  const laneService = yield* Effect.serviceOption(
+    BotSupervisionLaneService.BotSupervisionLaneService,
+  );
+  const memoryService = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
+  const workItems = yield* Effect.serviceOption(WorkItems.WorkItemService);
+
+  const settings = yield* serverSettings.getSettings;
+  const excludedSet = new Set<ThreadId>(settings.botExcludedThreadIds);
+  const watchedSet = new Set<ThreadId>(settings.botWatchedThreadIds);
+
+  const shellThreads = yield* collectShellThreads(threads, settings, excludedSet, watchedSet);
+
+  const supervisedThreads = filterSupervisedShells(
+    shellThreads,
+    settings,
+    excludedSet,
+    watchedSet,
+  ).map(toDiagnosticsSupervisedThread);
+
+  const botShell =
+    settings.botThreadId === null
+      ? undefined
+      : shellThreads.find((shell) => shell.id === settings.botThreadId);
+  const scratchRoot = Option.isSome(managedFolders)
+    ? yield* managedFolders.value.scratchRoot
+    : Option.none<string>();
+  const botWorkspaceDir = resolveBotWorkspaceDir({
+    botShell,
+    scratchRoot,
+    baseDir: config.baseDir,
+    path,
+  });
+  const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
+  const memorySummary = Option.isSome(memoryService)
+    ? yield* memoryService.value.getL0Summary().pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const memoryExists =
+    memorySummary !== null
+      ? memorySummary.totalActive > 0
+      : yield* fileSystem.exists(memoryPath).pipe(Effect.orElseSucceed(() => false));
+
+  const persisted = Option.isSome(workItems)
+    ? yield* workItems.value.listActiveFull(100).pipe(Effect.orElseSucceed(() => []))
+    : [];
+  const { deliveryBlockers, todos } = collectWorkItemSummaries(persisted);
+
+  const watchdogSnapshot = Option.isSome(watchdogService)
+    ? yield* watchdogService.value.getSnapshot().pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const routerOverviewSnapshot = Option.isSome(laneService)
+    ? yield* laneService.value.getRouterOverview().pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const generatedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
+
+  return sanitizeBotDiagnostics({
+    source: "live-server",
+    generatedAt,
+    server: { running: true, pid: process.pid, version: packageJson.version },
+    settings,
+    supervisedThreads,
+    deliveryBlockers,
+    todos,
+    memorySummary,
+    memoryExists,
+    watchdog: watchdogSnapshot,
+    routerOverview: routerOverviewSnapshot,
+  });
+});
+
+/** Only structured fields are needed by diagnostics; the title/link never leave this function. */
+function toDiagnosticsSupervisedThread(
+  shell: OrchestrationV2ThreadShell,
+): BotDiagnosticsSupervisedThreadInput {
+  const hasPendingUserInput = shell.pendingRuntimeRequest?.kind === "user_input";
+  const hasPendingApprovals =
+    shell.pendingRuntimeRequest !== null &&
+    shell.pendingRuntimeRequest.kind !== "user_input" &&
+    shell.pendingRuntimeRequest.kind !== "auth_refresh";
+  return {
+    status: shell.status,
+    hasPendingApprovals,
+    hasPendingUserInput,
+    watchedPullRequests: threadPullRequestsOf(shell).filter((link) => link.watch != null),
+  };
+}

@@ -2421,6 +2421,82 @@ describe("TraceDiagnostics", () => {
         );
       }),
   );
+
+  it.effect("treats a canonical exit as authoritative over legacy status and attributes", () =>
+    Effect.sync(() => {
+      const rawLine = (input: {
+        readonly name: string;
+        readonly spanId: string;
+        readonly exit?: unknown;
+        readonly status?: unknown;
+        readonly attributes?: Readonly<Record<string, unknown>>;
+      }) =>
+        JSON.stringify({
+          type: "otlp-span",
+          name: input.name,
+          traceId: "trace-exit",
+          spanId: input.spanId,
+          startTimeUnixNano: ns(1_000),
+          endTimeUnixNano: ns(1_010),
+          durationMs: 10,
+          ...(input.exit === undefined ? {} : { exit: input.exit }),
+          ...(input.status === undefined ? {} : { status: input.status }),
+          attributes: input.attributes ?? {},
+          events: [],
+          links: [],
+        });
+      const diagnostics = aggregateLines([
+        // Canonical Success wins over a legacy OTLP error status.
+        rawLine({
+          name: "normalized-success",
+          spanId: "span-a",
+          exit: { _tag: "Success" },
+          status: { code: "2", message: "boom" },
+        }),
+        // Canonical Failure wins over a non-error status.
+        rawLine({
+          name: "normalized-failure",
+          spanId: "span-b",
+          exit: { _tag: "Failure", cause: "canonical cause" },
+          status: { code: "0" },
+        }),
+        // Canonical Interrupted wins over a non-interrupt legacy signal.
+        rawLine({
+          name: "normalized-interrupted",
+          spanId: "span-c",
+          exit: { _tag: "Interrupted", cause: "cancelled" },
+          status: { code: "0" },
+        }),
+        // Legacy records without exit still fall back to status and attributes.
+        rawLine({
+          name: "legacy-status-success",
+          spanId: "span-d",
+          status: {
+            code: "2",
+            message: '{"~effect/Cause/Done":"~effect/Cause/Done","_tag":"Done"}',
+          },
+        }),
+        rawLine({
+          name: "legacy-status-interrupted",
+          spanId: "span-e",
+          status: { code: "1", message: "Interrupted" },
+        }),
+        rawLine({
+          name: "legacy-attribute-interrupted",
+          spanId: "span-f",
+          attributes: { "effect.fiber.interrupted": true },
+        }),
+      ]);
+
+      assert.equal(diagnostics.recordCount, 6);
+      assert.equal(diagnostics.failureCount, 1);
+      assert.equal(diagnostics.interruptionCount, 3);
+      assert.deepEqual(
+        diagnostics.latestFailures.map((failure) => [failure.name, failure.cause]),
+        [["normalized-failure", "canonical cause"]],
+      );
+    }),
+  );
 });
 
 describe("BrowserTraceCollector", () => {

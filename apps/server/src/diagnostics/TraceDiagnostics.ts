@@ -7,6 +7,7 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts";
+import { isCauseDoneStatusMessage } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -292,17 +293,6 @@ function readExitCause(exit: unknown): string {
   return toStringValue(exit.cause)?.trim() ?? "Failure";
 }
 
-function isCauseDoneStatusMessage(message: unknown): boolean {
-  const text = toStringValue(message);
-  if (!text) return false;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return isRecordObject(parsed) && parsed._tag === "Done" && "~effect/Cause/Done" in parsed;
-  } catch {
-    return false;
-  }
-}
-
 function isTraceEvent(value: unknown): value is TraceEventLike {
   return typeof value === "object" && value !== null;
 }
@@ -488,13 +478,15 @@ export function makeTraceDiagnosticsAggregator(
     const exitTag = readExitTag(parsed.exit);
     const status = isRecordObject(parsed.status) ? parsed.status : {};
     const attributes = isRecordObject(parsed.attributes) ? parsed.attributes : {};
-    const isCauseDone =
-      exitTag !== "Failure" && status.code === "2" && isCauseDoneStatusMessage(status.message);
-    const isFailure = exitTag === "Failure" || (status.code === "2" && !isCauseDone);
+    const isFailure =
+      exitTag !== null
+        ? exitTag === "Failure"
+        : status.code === "2" && !isCauseDoneStatusMessage(status.message);
     const isInterrupted =
-      exitTag === "Interrupted" ||
-      attributes["effect.fiber.interrupted"] === true ||
-      (status.code === "1" && status.message === "Interrupted");
+      exitTag !== null
+        ? exitTag === "Interrupted"
+        : attributes["effect.fiber.interrupted"] === true ||
+          (status.code === "1" && status.message === "Interrupted");
     if (isInterrupted) interruptionCount += 1;
 
     const spanSummary = spansByName.get(name) ?? {

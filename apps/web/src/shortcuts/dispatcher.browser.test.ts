@@ -7,6 +7,7 @@ import {
   registerCommands,
   runMainWindowCommand,
   registerMenuAction,
+  sanitizeShortcutCommand,
 } from "./dispatcher";
 
 function bindings(entries: ReadonlyArray<[string, KeybindingCommand]>): ResolvedKeybindingsConfig {
@@ -171,6 +172,15 @@ describe("command dispatcher", () => {
     expect(inPopout).not.toHaveBeenCalled();
     expect(mainThread).not.toHaveBeenCalled();
     expect(runMainWindowCommand("commandPalette.toggle", event)).toBe(false);
+  });
+
+  it("collapses dynamic project script commands before reporting shortcuts", () => {
+    expect(sanitizeShortcutCommand("script.deploy-acme-prod.run")).toBe("script.run");
+    expect(sanitizeShortcutCommand("script.run")).toBe("script.run");
+    expect(sanitizeShortcutCommand("chat.new")).toBe("chat.new");
+    expect(sanitizeShortcutCommand("script.deploy-acme-prod.other")).toBe(
+      "script.deploy-acme-prod.other",
+    );
   });
 
   it("routes a menu action to its newest handler", () => {

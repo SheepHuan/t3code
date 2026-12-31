@@ -707,4 +707,52 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       });
     }),
   );
+  it.effect(
+    "resolves clientTracePath from T3CODE_CLIENT_TRACE_FILE, T3CODE_TRACE_FILE, or logs dir",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-client-trace-" });
+        const derivedPaths = yield* deriveExplicitServerPaths(baseDir, undefined);
+        const resolveWithEnv = (env: Record<string, string>) =>
+          resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+            Effect.provide(
+              Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+            ),
+          );
+
+        const defaults = yield* resolveWithEnv({});
+        expect(defaults.clientTracePath).toBe(derivedPaths.clientTracePath);
+
+        const customServerTrace = path.join(baseDir, "custom-logs", "server.trace.ndjson");
+        const traced = yield* resolveWithEnv({ T3CODE_TRACE_FILE: customServerTrace });
+        expect(traced.serverTracePath).toBe(customServerTrace);
+        expect(traced.clientTracePath).toBe(
+          path.join(path.dirname(customServerTrace), "client.trace.ndjson"),
+        );
+
+        const customClientTrace = path.join(baseDir, "browser-logs", "client.trace.ndjson");
+        const clientOnly = yield* resolveWithEnv({
+          T3CODE_CLIENT_TRACE_FILE: customClientTrace,
+        });
+        expect(clientOnly.clientTracePath).toBe(customClientTrace);
+        expect(clientOnly.serverTracePath).toBe(derivedPaths.serverTracePath);
+        expect(yield* fs.exists(path.dirname(customClientTrace))).toBe(true);
+
+        const both = yield* resolveWithEnv({
+          T3CODE_TRACE_FILE: customServerTrace,
+          T3CODE_CLIENT_TRACE_FILE: customClientTrace,
+        });
+        expect(both.serverTracePath).toBe(customServerTrace);
+        expect(both.clientTracePath).toBe(customClientTrace);
+
+        const blank = yield* resolveWithEnv({
+          T3CODE_TRACE_FILE: "   ",
+          T3CODE_CLIENT_TRACE_FILE: "\t ",
+        });
+        expect(blank.serverTracePath).toBe(derivedPaths.serverTracePath);
+        expect(blank.clientTracePath).toBe(derivedPaths.clientTracePath);
+      }),
+  );
 });

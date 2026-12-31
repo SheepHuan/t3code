@@ -97,13 +97,45 @@ const lanFlag = Flag.Boolean("lan").pipe(
   Flag.optional,
 );
 
-export const traceFileConfig = Config.String("T3CODE_TRACE_FILE").pipe(
-  Config.option,
-  Config.map(Option.getOrUndefined),
-);
+const nonBlankEnvConfig = (name: string) =>
+  Config.String(name).pipe(
+    Config.option,
+    Config.map(Option.filter((value) => value.trim().length > 0)),
+    Config.map(Option.getOrUndefined),
+  );
+
+export const traceFileConfig = nonBlankEnvConfig("T3CODE_TRACE_FILE");
+export const clientTraceFileConfig = nonBlankEnvConfig("T3CODE_CLIENT_TRACE_FILE");
 export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
   Config.withDefault(10),
 );
+
+interface TracePathInputs {
+  readonly traceFile: string | undefined;
+  readonly clientTraceFile: string | undefined;
+  readonly derivedPaths: Pick<
+    ServerConfig.ServerDerivedPaths,
+    "serverTracePath" | "clientTracePath"
+  >;
+  readonly path: {
+    join(...parts: ReadonlyArray<string>): string;
+    dirname(value: string): string;
+  };
+}
+
+/** Keeps CLI trace discovery aligned with server config, including derived client paths. */
+export function resolveTracePaths(input: TracePathInputs): {
+  readonly serverTracePath: string;
+  readonly clientTracePath: string;
+} {
+  const serverTracePath = input.traceFile ?? input.derivedPaths.serverTracePath;
+  const clientTracePath =
+    input.clientTraceFile ??
+    (input.traceFile !== undefined
+      ? input.path.join(input.path.dirname(serverTracePath), "client.trace.ndjson")
+      : input.derivedPaths.clientTracePath);
+  return { serverTracePath, clientTracePath };
+}
 
 // `--log-level` takes lowercase names and `warning`; the env vars accept the same spellings.
 const logLevelsByName = new Map<string, LogLevel.LogLevel>([
@@ -136,6 +168,7 @@ const EnvServerConfig = Config.all({
   ),
   traceTimingEnabled: Config.Boolean("T3CODE_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
   traceFile: traceFileConfig,
+  clientTraceFile: clientTraceFileConfig,
   traceMaxBytes: Config.Int("T3CODE_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
   traceMaxFiles: traceMaxFilesConfig,
   traceBatchWindowMs: Config.Int("T3CODE_TRACE_BATCH_WINDOW_MS").pipe(Config.withDefault(1_000)),
@@ -397,11 +430,17 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       });
     }
   }
-  const serverTracePath = env.traceFile ?? derivedPaths.serverTracePath;
+  const { serverTracePath, clientTracePath } = resolveTracePaths({
+    traceFile: env.traceFile,
+    clientTraceFile: env.clientTraceFile,
+    derivedPaths,
+    path,
+  });
   if (options?.prepareDirectories !== false) {
     yield* fs.makeDirectory(cwd, { recursive: true });
     yield* ServerConfig.ensureServerDirectories(derivedPaths);
     yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
+    yield* fs.makeDirectory(path.dirname(clientTracePath), { recursive: true });
   }
   const persistedObservabilitySettings = yield* loadPersistedObservabilitySettings(
     derivedPaths.settingsPath,
@@ -568,6 +607,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     baseDir,
     ...derivedPaths,
     serverTracePath,
+    clientTracePath,
     host,
     ...(privateNetworkOnly ? { privateNetworkOnly } : {}),
     ...(loopbackByDefault ? { loopbackByDefault } : {}),

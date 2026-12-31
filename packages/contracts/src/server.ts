@@ -1358,6 +1358,128 @@ export const BotRouterOverviewSnapshot = Schema.Struct({
 });
 export type BotRouterOverviewSnapshot = typeof BotRouterOverviewSnapshot.Type;
 
+/** Where a read-only Bot diagnostics summary was assembled from. */
+export const BotDiagnosticsSource = Schema.Literals(["live-server", "local-files"]);
+export type BotDiagnosticsSource = typeof BotDiagnosticsSource.Type;
+
+/** A watchdog target stripped of titles, paths and free-form error text. */
+export const BotDiagnosticsWatchdogTarget = Schema.Struct({
+  threadId: ThreadId,
+  targetKind: BotWatchdogTargetKind,
+  healthStatus: BotWatchdogHealthStatus,
+  circuitState: BotWatchdogCircuitState,
+  faultKind: Schema.NullOr(BotWatchdogFaultKind),
+  recoveryCount: NonNegativeInt,
+  maxRecoveryAttempts: Schema.NullOr(PositiveInt),
+  tier2Status: Schema.NullOr(BotWatchdogTier2Status),
+  muted: Schema.Boolean,
+  hasConfirmationReason: Schema.Boolean,
+  nextRetryAt: Schema.NullOr(IsoDateTime),
+  mutedUntil: Schema.NullOr(IsoDateTime),
+  lastCheckedAt: Schema.NullOr(IsoDateTime),
+  lastRecoveredAt: Schema.NullOr(IsoDateTime),
+});
+export type BotDiagnosticsWatchdogTarget = typeof BotDiagnosticsWatchdogTarget.Type;
+
+/** An inbox card reduced to safe metadata: no titles, summaries, prompts or message text. */
+export const BotDiagnosticsInboxItem = Schema.Struct({
+  id: Schema.String,
+  kind: BotRouterInboxItemKind,
+  targetThreadId: Schema.NullOr(ThreadId),
+  laneThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  watchdogFaultKind: Schema.NullOr(BotWatchdogFaultKind),
+  laneAttentionReason: Schema.NullOr(BotLaneAttentionReason),
+});
+export type BotDiagnosticsInboxItem = typeof BotDiagnosticsInboxItem.Type;
+
+/** A supervision lane reduced to structured state: no titles, paths or event summaries. */
+export const BotDiagnosticsLaneItem = Schema.Struct({
+  targetThreadId: ThreadId,
+  laneThreadId: Schema.NullOr(ThreadId),
+  laneExists: Schema.Boolean,
+  laneStatus: Schema.NullOr(Schema.String),
+  targetStatus: Schema.NullOr(Schema.String),
+  bypassedEventCount: NonNegativeInt,
+  escalatedEventCount: NonNegativeInt,
+  lastEventAt: Schema.NullOr(IsoDateTime),
+});
+export type BotDiagnosticsLaneItem = typeof BotDiagnosticsLaneItem.Type;
+
+/**
+ * Read-only, redacted Bot diagnostics shared by `GET /api/bot/diagnostics` and
+ * `t3 bot status`. It carries only status enums, counts, timestamps and structured fault kinds.
+ */
+export const BotDiagnosticsSummary = Schema.Struct({
+  source: BotDiagnosticsSource,
+  generatedAt: IsoDateTime,
+  server: Schema.Struct({
+    running: Schema.Boolean,
+    pid: Schema.NullOr(PositiveInt),
+    version: Schema.NullOr(Schema.String),
+  }),
+  bot: Schema.Struct({
+    enabled: Schema.Boolean,
+    configured: Schema.Boolean,
+    botThreadId: Schema.NullOr(ThreadId),
+    globalSupervision: Schema.Boolean,
+    autoRemediate: Schema.Boolean,
+    watchedThreadCount: NonNegativeInt,
+    excludedThreadCount: NonNegativeInt,
+    supervisedThreadCount: NonNegativeInt,
+    supervisedStatusCounts: Schema.Record(Schema.String, NonNegativeInt),
+    pendingApprovalCount: NonNegativeInt,
+    pendingUserInputCount: NonNegativeInt,
+    watchedPullRequestCount: NonNegativeInt,
+    openDeliveryBlockerCount: NonNegativeInt,
+    deliveryBlockerReasonCounts: Schema.Record(Schema.String, NonNegativeInt),
+    openTodoCount: NonNegativeInt,
+    memory: Schema.Struct({
+      exists: Schema.Boolean,
+      totalActive: Schema.NullOr(NonNegativeInt),
+      pinnedCount: Schema.NullOr(NonNegativeInt),
+    }),
+  }),
+  watchdog: Schema.NullOr(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      tier1IntervalSeconds: Schema.NullOr(PositiveInt),
+      tier2Enabled: Schema.NullOr(Schema.Boolean),
+      updatedAt: Schema.NullOr(IsoDateTime),
+      botTarget: Schema.NullOr(BotDiagnosticsWatchdogTarget),
+      targetCount: NonNegativeInt,
+      healthCounts: Schema.Record(Schema.String, NonNegativeInt),
+      openCircuitCount: NonNegativeInt,
+      mutedCount: NonNegativeInt,
+      unhealthyTargets: Schema.Array(BotDiagnosticsWatchdogTarget),
+      recentLogCount: NonNegativeInt,
+      recentLogActionCounts: Schema.Record(Schema.String, NonNegativeInt),
+    }),
+  ),
+  inbox: Schema.NullOr(
+    Schema.Struct({
+      unresolvedCount: NonNegativeInt,
+      resolvedCount: NonNegativeInt,
+      byKind: Schema.Record(Schema.String, NonNegativeInt),
+      items: Schema.Array(BotDiagnosticsInboxItem),
+    }),
+  ),
+  lanes: Schema.NullOr(
+    Schema.Struct({
+      routerContextTokens: Schema.NullOr(NonNegativeInt),
+      routerContextWindowTokens: Schema.NullOr(PositiveInt),
+      totalBypassedEventCount: NonNegativeInt,
+      totalEscalatedEventCount: NonNegativeInt,
+      totalLaneCount: NonNegativeInt,
+      activeLaneCount: NonNegativeInt,
+      failedLaneCount: NonNegativeInt,
+      byLaneStatus: Schema.Record(Schema.String, NonNegativeInt),
+      items: Schema.Array(BotDiagnosticsLaneItem),
+    }),
+  ),
+});
+export type BotDiagnosticsSummary = typeof BotDiagnosticsSummary.Type;
+
 export const BotLaneEnsureInput = Schema.Struct({
   targetThreadId: ThreadId,
   prompt: Schema.optional(TrimmedNonEmptyString),

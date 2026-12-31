@@ -77,6 +77,7 @@ import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from ".
 import { PEER_MODEL_CATALOG_ROUTE, PeerModelCatalogSnapshot } from "./peerModel.ts";
 import { SkillDigest, SkillId, SkillSyncPayload, SkillSyncResult } from "./skillsSync.ts";
 import { BotMemorySyncPayload, BotMemorySyncResult } from "./botMemory.ts";
+import { BotDiagnosticsSummary } from "./server.ts";
 import {
   BotPetDigest,
   BotPetPackData,
@@ -1337,6 +1338,14 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .add(HttpApiEndpoint.get("webhookGet", WEBHOOK_PATH, webhookEndpoint))
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
+class EnvironmentBotHttpApi extends HttpApiGroup.make("bot").add(
+  HttpApiEndpoint.get("diagnostics", "/api/bot/diagnostics", {
+    headers: OptionalBearerHeaders,
+    success: BotDiagnosticsSummary,
+    error: EnvironmentScopedOperationErrors,
+  }).middleware(EnvironmentAuthenticatedAuth),
+) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
@@ -1348,4 +1357,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentPeerLinkHttpApi)
+  .add(EnvironmentBotHttpApi) {}
