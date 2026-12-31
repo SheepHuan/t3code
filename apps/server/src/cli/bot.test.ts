@@ -908,6 +908,7 @@ function makeServiceLayers(input: {
       performAction: () => Effect.die("unused"),
       isCircuitOpen: () => Effect.succeed(false),
       isMuted: () => Effect.succeed(false),
+      getLaneWatchdogState: () => Effect.succeed(null),
     }),
   );
   const laneLayer = Layer.succeed(
