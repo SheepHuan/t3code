@@ -6237,6 +6237,92 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const pruneWindowMessages =
           window?.pruneOffWindowMessages === true &&
           (fields === undefined || fields.includes("messages"));
+        const latestProviderTurnUsageFilter =
+          window === undefined &&
+          filter?.latestProviderTurnUsageOnly === true &&
+          filter.providerTurnIds === undefined &&
+          filter.providerTurnAttemptIds === undefined &&
+          filter.providerTurnAttemptId === undefined &&
+          recentRunIds === null &&
+          delivery === undefined &&
+          filter.runningProviderTurnsOnly !== true
+            ? filter
+            : null;
+        const readLatestProviderTurnUsage = Effect.fnUntraced(function* (
+          activeFilter: ProjectionRecordFilter,
+        ) {
+          const usageUpdatedAt = (table?: "turn" | "picked") => {
+            const column = table === undefined ? "payload_json" : `${table}.payload_json`;
+            return sql`(CASE
+              WHEN lower(json_extract(${sql.literal(column)}, '$.tokenUsage.updatedAt')) = 'now' THEN NULL
+              ELSE julianday(json_extract(${sql.literal(column)}, '$.tokenUsage.updatedAt'))
+            END)`;
+          };
+          // Provider turns belong to provider threads linked directly to the thread, owned by one
+          // of its nodes, or referenced by its subagents.
+          const providerTurnThreadIds =
+            activeFilter.providerTurnThreadIds === undefined
+              ? (yield* sql<{ readonly provider_thread_id: ProviderThreadId }>`
+                    SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads
+                    WHERE thread_id = ${threadId}
+                    UNION
+                    SELECT owned.provider_thread_id
+                    FROM orchestration_v2_projection_provider_threads AS owned
+                      INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+                    CROSS JOIN orchestration_v2_projection_nodes AS owner
+                      ON owner.node_id = owned.owner_node_id
+                    WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+                    UNION
+                    SELECT provider_thread_id FROM orchestration_v2_projection_subagents
+                    WHERE thread_id = ${threadId} AND provider_thread_id IS NOT NULL
+                  `).map((row) => row.provider_thread_id)
+              : [...new Set(activeFilter.providerTurnThreadIds)];
+          if (providerTurnThreadIds.length === 0) {
+            if (activeFilter.providerTurnThreadIds !== undefined) return [];
+            const [present] = yield* sql<{ readonly present: number }>`
+              SELECT 1 AS present FROM orchestration_v2_projection_provider_turns
+              WHERE thread_id = ${threadId}
+              LIMIT 1
+            `;
+            if (present === undefined) return [];
+            return yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_provider_turns
+              WHERE thread_id = ${threadId}
+                AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+              ORDER BY julianday(json_extract(payload_json, '$.tokenUsage.updatedAt')) DESC,
+                provider_thread_id ASC, ordinal ASC
+              LIMIT 1
+            `;
+          }
+          if (providerTurnThreadIds.length === 1) {
+            return yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_provider_turns
+                INDEXED BY orchestration_v2_projection_provider_turns_usage_idx
+              WHERE provider_thread_id = ${providerTurnThreadIds[0]!}
+                AND +thread_id = ${threadId}
+                AND json_extract(payload_json, '$.tokenUsage') IS NOT NULL
+              ORDER BY ${usageUpdatedAt()} DESC, ordinal ASC
+              LIMIT 1
+            `;
+          }
+          return yield* sql<PayloadRow>`
+            SELECT picked.payload_json
+            FROM json_each(${encodeIdList(providerTurnThreadIds)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_provider_turns AS picked
+              ON picked.rowid = (
+                SELECT turn.rowid FROM orchestration_v2_projection_provider_turns AS turn
+                  INDEXED BY orchestration_v2_projection_provider_turns_usage_idx
+                WHERE turn.provider_thread_id = wanted.value
+                  AND +turn.thread_id = ${threadId}
+                  AND json_extract(turn.payload_json, '$.tokenUsage') IS NOT NULL
+                ORDER BY ${usageUpdatedAt("turn")} DESC, turn.ordinal ASC
+                LIMIT 1
+              )
+            ORDER BY ${usageUpdatedAt("picked")} DESC,
+              picked.provider_thread_id ASC, picked.ordinal ASC
+            LIMIT 1
+          `;
+        });
         const [
           runRows,
           attemptRows,
@@ -6841,7 +6927,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ))
             ? Effect.succeed([])
             : window === undefined
-              ? sql<PayloadRow>`
+              ? latestProviderTurnUsageFilter === null
+                ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
             ${
@@ -6896,6 +6983,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     : sql`ORDER BY provider_thread_id ASC, ordinal ASC`
               }
           `
+                : readLatestProviderTurnUsage(latestProviderTurnUsageFilter)
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_provider_turns
             WHERE rowid IN (
