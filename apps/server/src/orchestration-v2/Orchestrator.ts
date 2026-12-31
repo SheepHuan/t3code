@@ -89,6 +89,7 @@ import {
   latestResultCompletedAt,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  canStopNativeSubagent,
   orchestratorMcpQuestionBlocksSend,
   isIntermediateCheckpointBaseline,
   repositoryRewindCheckpoint,
@@ -17247,10 +17248,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       subagent === undefined ||
       subagent.runId !== command.runId ||
-      subagent.origin !== "provider_native" ||
-      subagent.driver !== "claudeAgent" ||
-      subagent.nativeTaskRef?.strength !== "strong" ||
-      subagent.nativeTaskRef.nativeId === null
+      !canStopNativeSubagent(subagent) ||
+      subagent.nativeTaskRef?.nativeId == null
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

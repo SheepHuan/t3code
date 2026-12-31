@@ -1251,7 +1251,7 @@ const launchesThread = McpToolAccess.startsThreads(
             ? checked
             : checked.pipe(
                 Effect.catchIf(
-                  (error) => error.code === "model_unavailable",
+                  (error) => error.code === "model_unavailable" || error.code === "invalid_request",
                   () =>
                     Project.ProjectService.pipe(
                       Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),

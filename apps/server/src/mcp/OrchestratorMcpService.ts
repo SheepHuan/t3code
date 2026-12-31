@@ -20,7 +20,9 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  ORCHESTRATOR_MCP_CAPABILITIES_NEXT,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  SECRET_REQUEST_FILE_NOTE,
   TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ForceStopThreadResult,
@@ -2729,66 +2731,79 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  const resolveTargetRechecking = (
-    input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
-  ) => {
-    const instanceId =
-      input.target?.providerInstanceId ??
-      (input.target?.driverKind === undefined
-        ? input.parent.thread.modelSelection.instanceId
-        : undefined);
-    const scopedProviders = withWorkspaceModels(input.providers, input.cwd);
-    const resolved = resolveTarget({
-      ...input,
-      providers: scopedProviders,
-    });
-    if (instanceId === undefined) return resolved;
-    return resolved.pipe(
-      Effect.catchIf(
-        (error) => {
-          if (error.code !== "provider_unavailable" && error.code !== "model_unavailable") {
-            return false;
-          }
-          // An external HTTP/hub quota cannot be refreshed by re-probing the local provider CLI.
-          if (error.code === "provider_unavailable" && input.skipQuotaCheck !== true) {
-            const candidate = scopedProviders.find((entry) => entry.instanceId === instanceId);
-            const exhausted = exhaustedProviderQuota({
-              provider: candidate,
-              model:
-                input.target?.model ??
-                (instanceId === input.parent.thread.modelSelection.instanceId
-                  ? input.parent.thread.modelSelection.model
-                  : null),
-              usageLimitSources: input.usageLimitSources,
-              now: input.now,
-            });
-            if (exhausted !== undefined && exhausted.source !== "native") return false;
-          }
-          return true;
-        },
-        () =>
-          (input.cwd === undefined
-            ? providerRegistry.refreshInstance(instanceId)
-            : providerRegistry
-                .refreshInstance(instanceId)
-                .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
-          ).pipe(
-            Effect.flatMap((providers) =>
-              Effect.all([loadUsageLimitSources, DateTime.now]).pipe(
-                Effect.flatMap(([usageLimitSources, now]) =>
-                  resolveTarget({
-                    ...input,
-                    usageLimitSources,
-                    now: DateTime.toEpochMillis(now),
-                    providers: withWorkspaceModels(providers, input.cwd),
-                  }),
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")(
+    function* (input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined }) {
+      const instanceId =
+        input.target?.providerInstanceId ??
+        (input.target?.driverKind === undefined
+          ? input.parent.thread.modelSelection.instanceId
+          : undefined);
+      const scopedProviders = withWorkspaceModels(input.providers, input.cwd);
+      const resolved = resolveTarget({
+        ...input,
+        providers: scopedProviders,
+      });
+      if (instanceId === undefined) return yield* resolved;
+      const cwd = input.cwd;
+      return yield* resolved.pipe(
+        // The folder can offer options, such as its own agents, that the machine's models lack.
+        Effect.catchIf(
+          (error) => error.code === "invalid_request" && input.target?.options !== undefined,
+          (error) =>
+            cwd === undefined
+              ? Effect.fail(error)
+              : scanWorkspace(instanceId, cwd).pipe(
+                  Effect.flatMap((providers) =>
+                    resolveTarget({ ...input, providers: withWorkspaceModels(providers, cwd) }),
+                  ),
+                ),
+        ),
+        Effect.catchIf(
+          (error) => {
+            if (error.code !== "provider_unavailable" && error.code !== "model_unavailable") {
+              return false;
+            }
+            // An external HTTP/hub quota cannot be refreshed by re-probing the local provider CLI.
+            if (error.code === "provider_unavailable" && input.skipQuotaCheck !== true) {
+              const candidate = scopedProviders.find((entry) => entry.instanceId === instanceId);
+              const exhausted = exhaustedProviderQuota({
+                provider: candidate,
+                model:
+                  input.target?.model ??
+                  (instanceId === input.parent.thread.modelSelection.instanceId
+                    ? input.parent.thread.modelSelection.model
+                    : null),
+                usageLimitSources: input.usageLimitSources,
+                now: input.now,
+              });
+              if (exhausted !== undefined && exhausted.source !== "native") return false;
+            }
+            return true;
+          },
+          () =>
+            (input.cwd === undefined
+              ? providerRegistry.refreshInstance(instanceId)
+              : providerRegistry
+                  .refreshInstance(instanceId)
+                  .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
+            ).pipe(
+              Effect.flatMap((providers) =>
+                Effect.all([loadUsageLimitSources, DateTime.now]).pipe(
+                  Effect.flatMap(([usageLimitSources, now]) =>
+                    resolveTarget({
+                      ...input,
+                      usageLimitSources,
+                      now: DateTime.toEpochMillis(now),
+                      providers: withWorkspaceModels(providers, input.cwd),
+                    }),
+                  ),
                 ),
               ),
             ),
-          ),
-      ),
-    );
-  };
+        ),
+      );
+    },
+  );
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -4134,7 +4149,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
         yield* Effect.annotateCurrentSpan({ "secret_request.status": "saved_pasted" });
         yield* Metrics.increment(Metrics.secretRequestsTotal, { status: "saved_pasted" });
-        return { status: "saved" as const, file };
+        return { status: "saved" as const, file, note: SECRET_REQUEST_FILE_NOTE };
       }
       const runId = run.id;
       const nodeId = run.rootNodeId;
@@ -4271,7 +4286,7 @@ const make = Effect.gen(function* () {
         const saved = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, ...saved };
+        return { status, ...saved, note: SECRET_REQUEST_FILE_NOTE };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {
@@ -4755,6 +4770,7 @@ const make = Effect.gen(function* () {
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
+        next: ORCHESTRATOR_MCP_CAPABILITIES_NEXT,
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
