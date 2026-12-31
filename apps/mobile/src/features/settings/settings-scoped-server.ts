@@ -22,8 +22,22 @@ import type { SettingsTarget } from "./settings-environment-filter";
 export interface ScopedMobileSettingsTarget {
   readonly environment: SettingsTarget;
   readonly projectId: ProjectId | null;
+  readonly workspaceRoot?: string;
   readonly settings: ServerSettings;
   readonly sources: ReturnType<typeof resolveProjectSettings>["sources"];
+}
+
+export const THREAD_DEFAULT_LABELS = {
+  defaultModelSelection: msg("Default model"),
+  threadTitleInstructions: msg("Title instructions"),
+  addProjectBaseDirectory: msg("Base folder"),
+};
+export type ThreadDefaultKey = keyof typeof THREAD_DEFAULT_LABELS;
+
+export function threadDefaultsScopeKey(targets: readonly ScopedMobileSettingsTarget[]) {
+  return JSON.stringify(
+    targets.map(({ environment, projectId }) => [environment.environmentId, projectId]),
+  );
 }
 
 /**
@@ -45,7 +59,13 @@ export function managedSettingReason(
 
 export function resolveMobileSettingsTargets(
   environments: readonly SettingsTarget[],
-  members: readonly { readonly environmentId: EnvironmentId; readonly id: ProjectId }[] | null,
+  members:
+    | readonly {
+        readonly environmentId: EnvironmentId;
+        readonly id: ProjectId;
+        readonly workspaceRoot?: string;
+      }[]
+    | null,
 ): readonly ScopedMobileSettingsTarget[] {
   if (members === null) {
     return environments.map((environment) => ({
@@ -62,6 +82,7 @@ export function resolveMobileSettingsTargets(
       {
         environment,
         projectId: member.id,
+        ...(member.workspaceRoot ? { workspaceRoot: member.workspaceRoot } : {}),
         ...resolveProjectSettings(environment.serverConfig.settings, member.id),
       },
     ];
