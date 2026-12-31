@@ -35,6 +35,7 @@ import * as Schema from "effect/Schema";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { isManagedExecutionThread } from "../orchestration-v2/managedExecutionThread.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -770,7 +771,7 @@ export const readBotDiagnostics = Effect.fn("Bot.readDiagnostics")(function* () 
     settings.botThreadId === null
       ? []
       : filterSupervisedShells(shellThreads, settings, excludedSet, watchedSet)
-          .filter((shell) => shell.workflowRun === undefined && !isSettledThreadShell(shell))
+          .filter((shell) => !isManagedExecutionThread(shell) && !isSettledThreadShell(shell))
           .map(toDiagnosticsSupervisedThread);
 
   const botShell =
