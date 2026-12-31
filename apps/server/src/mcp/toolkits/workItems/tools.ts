@@ -141,7 +141,7 @@ export const WorkItemToolkit = Toolkit.make(
     .annotate(Tool.OpenWorld, true),
   Tool.make("work_item_stop", {
     ...shared,
-    description: "Stop executionId or all runs of this task.",
+    description: "Stop executionId or ordinary runs of this task (not verified runs).",
     parameters: stop.mapFields(Struct.omit(["type"])),
     success: WorkItemMutationResult,
   }).annotate(Tool.Destructive, true),

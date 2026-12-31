@@ -20885,17 +20885,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    if (command.type === "thread.fork" && !command.isolateWorkspace) {
+      const dispatchRun = yield* VerificationDispatchRun;
+      const sourceIds = [
+        ...new Set(
+          command.workspaceThreadId && command.workspaceThreadId !== command.sourceThreadId
+            ? [command.workspaceThreadId, command.sourceThreadId]
+            : [command.sourceThreadId],
+        ),
+      ];
+      for (const sourceId of sourceIds) {
+        const sourceThread = yield* projectionStore
+          .getThread(sourceId)
+          .pipe(mapDispatchError(command));
+        if (
+          sourceThread.verificationRun &&
+          sourceThread.verificationRun.runId !== dispatchRun &&
+          (yield* verificationActive(sourceThread))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The active verification run owns this thread.",
+          });
+        }
+      }
+    }
+
     if (
       (command.type === "message.dispatch" && command.delegatedCompletion === undefined) ||
       command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-run.edit" ||
+      command.type === "queued-run.cancel" ||
+      command.type === "queued-run.reorder" ||
+      command.type === "queued-run.start" ||
+      command.type === "queue.resume" ||
       command.type === "checkpoint.rollback" ||
       command.type === "thread.delete" ||
       command.type === "thread.archive" ||
+      command.type === "thread.settle" ||
       command.type === "thread.handoff.update" ||
       command.type === "thread.project.adopt-folder" ||
       command.type === "thread.merge_back" ||
       command.type === "thread.workspace.move" ||
       command.type === "thread.workspace.bind" ||
+      command.type === "thread.interaction-mode.set" ||
+      command.type === "thread.runtime-mode.set" ||
+      command.type === "thread.model-selection.set" ||
+      command.type === "provider.switch" ||
       (command.type === "thread.metadata.update" &&
         (command.worktreePath !== undefined || command.branch !== undefined))
     ) {

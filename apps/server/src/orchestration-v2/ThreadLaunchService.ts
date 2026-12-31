@@ -189,6 +189,7 @@ type PreparationInput = Pick<
   | "forkFrom"
   | "linkOrigin"
   | "projectCheckStartedAt"
+  | "verificationRun"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -1101,21 +1102,38 @@ const make = Effect.gen(function* () {
               Effect.forkChild,
             );
           }
-          yield* setupTracker.markUncancellable(threadId);
-          yield* setupTracker.stageStatus(threadId, "agent", "running");
-          yield* releaseRunAndWorkspace;
-          yield* setupTracker.stageStatus(threadId, "agent", "done");
-          yield* Effect.all(
-            [
-              naming === null ? Effect.void : Fiber.join(naming),
-              prepared.completion.pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+          if (runId === null && input.verificationRun !== undefined) {
+            // Keep verification setup cancellable until async setup scripts finish.
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
                 ),
-              ),
-            ],
-            { concurrency: "unbounded", discard: true },
-          );
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+            yield* setupTracker.markUncancellable(threadId);
+            yield* releaseRunAndWorkspace;
+          } else {
+            yield* setupTracker.markUncancellable(threadId);
+            yield* setupTracker.stageStatus(threadId, "agent", "running");
+            yield* releaseRunAndWorkspace;
+            yield* setupTracker.stageStatus(threadId, "agent", "done");
+            yield* Effect.all(
+              [
+                naming === null ? Effect.void : Fiber.join(naming),
+                prepared.completion.pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Workspace setup failed after launch", { threadId, cause }),
+                  ),
+                ),
+              ],
+              { concurrency: "unbounded", discard: true },
+            );
+          }
           yield* setupTracker.finish(threadId, "done");
         }).pipe(
           Effect.onInterrupt(() =>
@@ -1759,24 +1777,33 @@ const make = Effect.gen(function* () {
       }
       // The agent must start on the branch name the thread will show.
       if (branchRename !== null) yield* Fiber.join(branchRename);
-      yield* setupTracker.markUncancellable(threadId);
-      yield* setupTracker.stageStatus(threadId, "agent", "running");
-      yield* Effect.gen(function* () {
-        if (runId !== null) {
-          yield* threads
-            .dispatch({
-              type: "prepared-run.release",
-              commandId: CommandId.make(`${input.commandId}:release`),
-              threadId,
-              runId,
-            })
-            .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
-        }
-        workspaceReleased = true;
-        yield* releaseWorkspace;
-      }).pipe(Effect.uninterruptible);
-      yield* setupTracker.stageStatus(threadId, "agent", "done");
-      yield* awaitAsyncSetup;
+      if (runId === null && input.verificationRun !== undefined) {
+        // Keep verification setup cancellable until async setup scripts finish.
+        yield* awaitAsyncSetup;
+        yield* setupTracker.markUncancellable(threadId);
+        yield* Effect.sync(() => {
+          workspaceReleased = true;
+        }).pipe(Effect.andThen(releaseWorkspace), Effect.uninterruptible);
+      } else {
+        yield* setupTracker.markUncancellable(threadId);
+        yield* setupTracker.stageStatus(threadId, "agent", "running");
+        yield* Effect.gen(function* () {
+          if (runId !== null) {
+            yield* threads
+              .dispatch({
+                type: "prepared-run.release",
+                commandId: CommandId.make(`${input.commandId}:release`),
+                threadId,
+                runId,
+              })
+              .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+          }
+          workspaceReleased = true;
+          yield* releaseWorkspace;
+        }).pipe(Effect.uninterruptible);
+        yield* setupTracker.stageStatus(threadId, "agent", "done");
+        yield* awaitAsyncSetup;
+      }
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,

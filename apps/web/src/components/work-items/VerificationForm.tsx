@@ -50,6 +50,18 @@ export function ConfigureVerification({ environmentId, item }: Target) {
         : { eligible: false, repository: null, reason: String(squashAtomCommandFailure(response)) },
     );
   };
+  const upsertApproved = (entry: VerificationApprovedSpec) =>
+    setInspection((current) =>
+      current
+        ? {
+            ...current,
+            approvedSpecs: [
+              entry,
+              ...(current.approvedSpecs ?? []).filter((item) => item.specHash !== entry.specHash),
+            ],
+          }
+        : current,
+    );
   const removeApproved = (specHash: string) =>
     setInspection((current) =>
       current
@@ -97,6 +109,7 @@ export function ConfigureVerification({ environmentId, item }: Target) {
           environmentId={environmentId}
           repository={inspection.repository}
           approvedSpecs={inspection.approvedSpecs ?? []}
+          onApproved={upsertApproved}
           onRevoked={removeApproved}
         />
       ) : (
@@ -285,10 +298,12 @@ function VerificationForm({
   item,
   repository,
   approvedSpecs,
+  onApproved,
   onRevoked,
 }: Target & {
   repository: VerificationRepoTarget;
   approvedSpecs: ReadonlyArray<VerificationApprovedSpec>;
+  onApproved: (entry: VerificationApprovedSpec) => void;
   onRevoked: (specHash: string) => void;
 }) {
   const gt = useGT();
@@ -331,8 +346,9 @@ function VerificationForm({
     setError("");
     const result = await approve({ environmentId, input: { projectId: item.projectId, spec } });
     if (result._tag === "Success") {
-      const { projectId, repoIdentitiesHash, digestVersion, specHash } = result.value;
+      const { projectId, repoIdentitiesHash, digestVersion, specHash, approvedAt } = result.value;
       setApproval({ projectId, repoIdentitiesHash, digestVersion, specHash });
+      onApproved({ projectId, repoIdentitiesHash, digestVersion, specHash, spec, approvedAt });
     } else setError(String(squashAtomCommandFailure(result)));
     setBusy(false);
   };
@@ -367,12 +383,22 @@ function VerificationForm({
         canRevoke={canRevoke}
         onSelect={(entry) => {
           setDraft(verificationDraftFromSpec(entry.spec));
-          setApproval({
-            projectId: entry.projectId,
-            repoIdentitiesHash: entry.repoIdentitiesHash,
-            digestVersion: entry.digestVersion,
-            specHash: entry.specHash,
-          });
+          const sameRepository =
+            entry.spec.repositories.length === 1 &&
+            entry.spec.repositories[0]?.repoKey === repository.repoKey &&
+            entry.spec.repositories[0]?.repoIdentity.kind === repository.repoIdentity.kind &&
+            entry.spec.repositories[0]?.repoIdentity.canonicalId ===
+              repository.repoIdentity.canonicalId;
+          setApproval(
+            sameRepository
+              ? {
+                  projectId: entry.projectId,
+                  repoIdentitiesHash: entry.repoIdentitiesHash,
+                  digestVersion: entry.digestVersion,
+                  specHash: entry.specHash,
+                }
+              : undefined,
+          );
         }}
         onRevoke={(entry) =>
           void revokeEntry({

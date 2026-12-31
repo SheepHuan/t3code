@@ -568,6 +568,7 @@ export const layerProduction = Layer.mergeAll(
         VerificationStore.layer,
         layerWorkItemsProvided,
         layerCheckpointServiceProvided,
+        layerOrchestratorProvided,
         layerThreadLaunchProvided,
         layerThreadManagementProvided,
         layerWorkspaceResolver,

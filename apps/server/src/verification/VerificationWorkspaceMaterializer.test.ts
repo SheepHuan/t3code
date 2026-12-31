@@ -201,5 +201,29 @@ it.live(
       expect(
         (yield* verificationGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/t3"])).trim(),
       ).toBe(baseline.repoSnapshots[0]!.checkpointRef);
+
+      // Reclaiming log_dir succeeds even when <baseDir>/verification-logs does not exist yet.
+      const baseDir = (yield* ServerConfig.ServerConfig).baseDir;
+      const managedLogsDir = path.join(baseDir, "verification-logs");
+      yield* fs.remove(managedLogsDir, { recursive: true, force: true });
+      const missingLog = path.join(managedLogsDir, "never-written");
+      yield* sql`INSERT INTO verification_resource_cleanups VALUES ('log-missing',${runId},'log_dir',${missingLog},NULL,'start',NULL)`;
+      yield* service.reclaimPendingCleanups(runId);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE cleaned_at IS NULL`,
+      ).toEqual([]);
+
+      // Reclaiming log_dir must refuse a symlink-redirected managed parent directory.
+      const externalTarget = path.join(cwd, "external-victim");
+      const victimSubdir = path.join(externalTarget, "keep-me");
+      yield* fs.makeDirectory(victimSubdir, { recursive: true });
+      yield* fs.symlink(externalTarget, managedLogsDir);
+      const redirectedLog = path.join(managedLogsDir, "keep-me");
+      yield* sql`INSERT INTO verification_resource_cleanups VALUES ('log-redirect',${runId},'log_dir',${redirectedLog},NULL,'start',NULL)`;
+      yield* Effect.ignore(service.reclaimPendingCleanups(runId));
+      expect(yield* fs.exists(victimSubdir)).toBe(true);
+      expect(
+        yield* sql`SELECT id FROM verification_resource_cleanups WHERE id = 'log-redirect' AND cleaned_at IS NULL`,
+      ).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layer)),
 );

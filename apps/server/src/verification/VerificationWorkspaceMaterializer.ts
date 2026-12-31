@@ -71,7 +71,6 @@ const make = Effect.gen(function* () {
   const vcs = yield* VcsProcess.VcsProcess;
   const checkpoints = yield* CheckpointService.CheckpointServiceV2;
   const parent = path.join(config.stateDir, "verification", "checks");
-  const logs = path.join(config.baseDir, "verification-logs");
   const live = new Set<string>();
   const failure = (cause: unknown) =>
     isVerificationError(cause)
@@ -128,6 +127,27 @@ const make = Effect.gen(function* () {
     return resolved;
   }, Effect.mapError(failure));
 
+  const resolveCanonicalManaged = Effect.fn(
+    "VerificationWorkspaceMaterializer.resolveCanonicalManaged",
+  )(function* (baseRoot: string, segments: ReadonlyArray<string>) {
+    const rootReal = yield* fs.realPath(baseRoot);
+    let current = rootReal;
+    let exists = true;
+    for (const segment of segments) {
+      current = path.join(current, segment);
+      if (!exists) continue;
+      if (!(yield* fs.exists(current))) {
+        exists = false;
+        continue;
+      }
+      const stat = yield* fs.lstat(current);
+      if (stat.type !== "Directory" || (yield* fs.realPath(current)) !== current) {
+        return yield* invalid;
+      }
+    }
+    return { canonicalDir: current, exists };
+  });
+
   const cleanup = Effect.fn("VerificationWorkspaceMaterializer.cleanup")(function* (row: Cleanup) {
     const target = row.target_path;
     if (!target) return yield* invalid;
@@ -139,24 +159,42 @@ const make = Effect.gen(function* () {
           .deleteVerificationRefs({ cwd: target, refs: [row.ref_name] })
           .pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
     } else {
-      const managedBase =
-        row.kind === "temp_check_dir" ? parent : row.kind === "log_dir" ? logs : null;
-      if (!managedBase) return yield* invalid;
+      const managedSpec =
+        row.kind === "temp_check_dir"
+          ? ([config.stateDir, ["verification", "checks"]] as const)
+          : row.kind === "log_dir"
+            ? ([config.baseDir, ["verification-logs"]] as const)
+            : null;
+      if (!managedSpec) return yield* invalid;
+      const { canonicalDir, exists: managedExists } = yield* resolveCanonicalManaged(
+        managedSpec[0],
+        managedSpec[1],
+      );
       const resolvedTarget = path.resolve(target);
-      const managedResolved = path.resolve(managedBase);
-      const managedReal = yield* fs
-        .realPath(managedBase)
-        .pipe(Effect.orElseSucceed(() => managedResolved));
-      const parentDir = path.dirname(resolvedTarget);
-      if (resolvedTarget !== target || (parentDir !== managedResolved && parentDir !== managedReal))
-        return yield* invalid;
+      const baseResolved = path.join(path.resolve(managedSpec[0]), ...managedSpec[1]);
+      // Legacy rows may record a pre-realpath ancestor alias (e.g. macOS /var -> /private/var); rewrite only that exact prefix.
+      const canonicalTarget =
+        resolvedTarget === target && path.dirname(resolvedTarget) === canonicalDir
+          ? resolvedTarget
+          : resolvedTarget === target && path.dirname(resolvedTarget) === baseResolved
+            ? path.join(canonicalDir, path.basename(resolvedTarget))
+            : null;
+      if (!canonicalTarget) return yield* invalid;
       if (row.kind === "temp_check_dir" && row.ref_name && (yield* fs.exists(row.ref_name))) {
         const registered = yield* git(row.ref_name, ["worktree", "list", "--porcelain", "-z"]);
-        const realTarget = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
-        if (registered.split("\0").includes("worktree " + realTarget))
-          yield* git(row.ref_name, ["worktree", "remove", "--force", target]);
+        const lines = registered.split("\0");
+        const matched = lines.includes("worktree " + canonicalTarget)
+          ? canonicalTarget
+          : lines.includes("worktree " + resolvedTarget)
+            ? resolvedTarget
+            : null;
+        if (matched) yield* git(row.ref_name, ["worktree", "remove", "--force", matched]);
       }
-      yield* fs.remove(target, { recursive: true, force: true });
+      if (managedExists && (yield* fs.exists(canonicalTarget))) {
+        const stat = yield* fs.lstat(canonicalTarget);
+        if (stat.type !== "Directory") return yield* invalid;
+        yield* fs.remove(canonicalTarget, { recursive: true, force: true });
+      }
     }
     yield* sql`UPDATE verification_resource_cleanups SET cleaned_at=${DateTime.formatIso(yield* DateTime.now)} WHERE id=${row.id} AND cleaned_at IS NULL`.pipe(
       Effect.mapError(persistence),
@@ -224,7 +262,12 @@ const make = Effect.gen(function* () {
         });
       const env = worktreeDependencyEnvironment(yield* settings.getSettings, options.projectId);
       const id = yield* random.uuidV4();
-      const rootDir = path.join(parent, id);
+      yield* fs.makeDirectory(parent, { recursive: true });
+      const canonicalParent = (yield* resolveCanonicalManaged(config.stateDir, [
+        "verification",
+        "checks",
+      ])).canonicalDir;
+      const rootDir = path.join(canonicalParent, id);
       // A registered worktree can outlive the executor checkout. Keep its common Git directory for removal.
       const commonDir = yield* fs.realPath(
         path.resolve(

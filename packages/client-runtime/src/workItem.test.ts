@@ -372,15 +372,29 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
   expect(
     workItemBlockedByVerification({
       status: "in_review",
+      hasVerificationEvidence: true,
       verification: { ...retry, status: "cancelled" },
     }),
   ).toBe(true);
   expect(
     workItemBlockedByVerification({
       status: "in_review",
+      hasVerificationEvidence: true,
       verification: { ...retry, status: "failed" },
     }),
   ).toBe(true);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification,
+    }),
+  ).toBe(false);
+  expect(
+    workItemBlockedByVerification({
+      status: "in_review",
+      verification: { ...retry, status: "passed" },
+    }),
+  ).toBe(false);
   expect(
     workItemBlockedByVerification({
       status: "todo",
@@ -393,7 +407,7 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
       ...verificationDefaults("Tests"),
       checks: [
         {
-          id: "check-1",
+          id: "unit.test_1",
           name: "Tests",
           command: "npm test",
           cwd: "pkg",
@@ -401,10 +415,21 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
           mustContain: "PASS",
           mustNotContain: "SKIP",
         },
+        {
+          id: "workspace-check",
+          name: "Workspace",
+          repoKey: null,
+          command: "echo ok",
+          cwd: "",
+          timeoutSeconds: 30,
+          mustContain: "",
+          mustNotContain: "",
+        },
       ],
     },
   );
   expect(spec).not.toBeNull();
+  expect(spec?.checks[1]?.repoKey).toBeNull();
   expect(
     buildVerificationSpec(
       { repoKey: ".", repoIdentity: { kind: "local", canonicalId: "/repo/.git" } },

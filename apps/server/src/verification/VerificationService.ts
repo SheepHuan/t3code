@@ -153,20 +153,28 @@ const make = Effect.gen(function* () {
             keepRefs.add(snap.checkpointRef);
           }
         }
+        const refTarget = binding.identity.commonDir;
         const addRef = (refName: string) => {
           if (
             refName.startsWith("refs/t3/verification/" + run.id + "/") &&
             !keepRefs.has(refName)
           ) {
-            entries.push({ kind: "git_ref", targetPath: binding.cwd, refName });
+            entries.push({ kind: "git_ref", targetPath: refTarget, refName });
           }
         };
+        const repoHash = computeRepoKeyHash(binding.repoKey);
         if (run.mode === "agent_loop") {
           for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
             addRef(snap.checkpointRef);
           }
-          const repoHash = computeRepoKeyHash(binding.repoKey);
           addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-0`);
+        }
+        const maxSequence = Math.min(
+          run.frozenSpec.budget.maxAttempts,
+          Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
+        );
+        for (let seq = 1; seq <= maxSequence; seq++) {
+          addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`);
         }
         for (const attempt of attempts) {
           for (const snap of attempt.manifest?.repoSnapshots ?? []) {
@@ -202,6 +210,7 @@ const make = Effect.gen(function* () {
   const finishStop = Effect.fn("VerificationService.finishStop")(function* (run: Run) {
     if (run.status !== "stopping") return run;
     yield* executor.interrupt(run);
+    yield* executor.cleanupUnusedThread(run);
     yield* workspaces.reclaimPendingCleanups(run.id).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Verification cleanup deferred during stop", {
@@ -210,7 +219,14 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    const reason = run.staleReason === "spec_changed" ? "spec_changed" : "cancelled";
+    const preservedTimeoutReason =
+      run.latestReasonCode === "budget_exhausted" ||
+      run.latestReasonCode === "check_timed_out" ||
+      run.latestReasonCode === "environment_blocked"
+        ? run.latestReasonCode
+        : null;
+    const reason =
+      run.staleReason === "spec_changed" ? "spec_changed" : (preservedTimeoutReason ?? "cancelled");
     const parentStale =
       run.staleReason === "spec_changed"
         ? ("spec_changed" as const)
@@ -298,6 +314,9 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(itemError));
       yield* PubSub.publish(updates, run.id);
       if (run.parentRunId) yield* PubSub.publish(updates, run.parentRunId);
+      if (finished.status === "failed" && !finished.baselineManifest) {
+        yield* executor.cleanupUnusedThread(finished);
+      }
       yield* registerRunArtifactsCleanup(finished, {
         keepVerifiedRefs: finished.status === "passed",
       }).pipe(Effect.ignore);
@@ -316,6 +335,15 @@ const make = Effect.gen(function* () {
       decided,
     );
   });
+  const stopOnUnsettledInterrupt = Effect.fn("VerificationService.stopOnUnsettledInterrupt")(
+    function* (run: Run, reasonCode: VerificationAttempt["reasonCode"]) {
+      return yield* transition(run, {
+        status: "stopping",
+        stopRequestedAt: run.stopRequestedAt ?? iso(yield* Clock.currentTimeMillis),
+        latestReasonCode: reasonCode,
+      });
+    },
+  );
   const step = Effect.fn("VerificationService.step")(function* (
     run: Run,
     attempt: VerificationAttempt,
@@ -339,16 +367,17 @@ const make = Effect.gen(function* () {
       return yield* finalize(run, attempt);
     }
     if (remaining <= 0) {
-      yield* executor.interrupt(run).pipe(Effect.ignore);
-      return yield* finalize(run, {
-        ...attempt,
-        reasonCode:
-          (yield* Clock.currentTimeMillis) >= Date.parse(run.deadlineAt)
-            ? "budget_exhausted"
-            : run.status === "queued" || run.status === "preparing"
-              ? "environment_blocked"
-              : "check_timed_out",
-      });
+      const timeoutReason =
+        (yield* Clock.currentTimeMillis) >= Date.parse(run.deadlineAt)
+          ? ("budget_exhausted" as const)
+          : run.status === "queued" || run.status === "preparing"
+            ? ("environment_blocked" as const)
+            : ("check_timed_out" as const);
+      const interrupted = yield* Effect.result(executor.interrupt(run));
+      if (interrupted._tag === "Failure") {
+        return yield* stopOnUnsettledInterrupt(run, timeoutReason);
+      }
+      return yield* finalize(run, { ...attempt, reasonCode: timeoutReason });
     }
     switch (run.status) {
       case "queued":
@@ -361,38 +390,38 @@ const make = Effect.gen(function* () {
             { status: "checkpoint_wait" },
             { ...attempt, phase: "capturing" },
           );
-        let currentRun = run;
-        if (recovering && !currentRun.baselineManifest) {
-          const previous = currentRun;
+        if (recovering && !run.baselineManifest) {
           const nextThreadId = ThreadId.make(yield* random.uuidV4());
-          currentRun = yield* transition(
-            currentRun,
+          const rotated = yield* transition(
+            run,
             {
               threadId: nextThreadId,
-              launchCommandId: CommandId.make(
-                `verification:${currentRun.id}:launch:${currentRun.version + 1}`,
-              ),
+              launchCommandId: CommandId.make(`verification:${run.id}:launch:${run.version + 1}`),
             },
             { ...attempt, threadId: nextThreadId },
           );
-          yield* executor.cleanupUnusedThread(previous);
+          yield* executor.cleanupUnusedThread(run);
+          return rotated;
         }
-        const item = yield* items.get(currentRun.workItemId).pipe(Effect.mapError(itemError));
-        const baseline = yield* executor.prepare(currentRun, item).pipe(
-          Effect.timeout(remaining),
-          Effect.tapError(() => executor.interrupt(currentRun).pipe(Effect.ignore)),
-          Effect.catchTags({
-            TimeoutError: () =>
-              Effect.fail(
-                new VerificationError({
-                  code: "execution",
-                  reasonCode: "environment_blocked",
-                  message: "Project setup timed out.",
-                }),
-              ),
-          }),
+        const item = yield* items.get(run.workItemId).pipe(Effect.mapError(itemError));
+        const prepared = yield* Effect.result(
+          executor.prepare(run, item).pipe(Effect.timeout(remaining)),
         );
-        return yield* transition(currentRun, { ...baseline, status: "agent_running" });
+        if (prepared._tag === "Failure") {
+          const interrupted = yield* Effect.result(executor.interrupt(run));
+          if (interrupted._tag === "Failure") {
+            return yield* stopOnUnsettledInterrupt(run, "environment_blocked");
+          }
+          if (prepared.failure._tag === "TimeoutError") {
+            return yield* new VerificationError({
+              code: "execution",
+              reasonCode: "environment_blocked",
+              message: "Project setup timed out.",
+            });
+          }
+          return yield* prepared.failure;
+        }
+        return yield* transition(run, { ...prepared.success, status: "agent_running" });
       }
       case "agent_running": {
         if (!run.executorRunId) {
@@ -404,11 +433,22 @@ const make = Effect.gen(function* () {
           const executorRunId = yield* executor.dispatch(run, item, previous);
           return yield* transition(run, { executorRunId }, { ...attempt, executorRunId });
         }
-        const executorRunId = yield* executor.wait(run, deadline);
+        const waited = yield* executor.wait(run, deadline);
+        if (waited === "timed_out") {
+          const timeoutReason =
+            (yield* Clock.currentTimeMillis) >= Date.parse(run.deadlineAt)
+              ? ("budget_exhausted" as const)
+              : ("check_timed_out" as const);
+          const interrupted = yield* Effect.result(executor.interrupt(run));
+          if (interrupted._tag === "Failure") {
+            return yield* stopOnUnsettledInterrupt(run, timeoutReason);
+          }
+          return yield* finalize(run, { ...attempt, reasonCode: timeoutReason });
+        }
         return yield* transition(
           run,
-          { status: "checkpoint_wait", executorRunId },
-          { ...attempt, executorRunId, phase: "capturing" },
+          { status: "checkpoint_wait", executorRunId: waited },
+          { ...attempt, executorRunId: waited, phase: "capturing" },
         );
       }
       case "checkpoint_wait": {
@@ -501,7 +541,7 @@ const make = Effect.gen(function* () {
       Effect.retry({
         schedule: Schedule.spaced("2 seconds"),
         times: 30,
-        while: (error) => error.code !== "conflict" && error.code !== "not_found",
+        while: (error) => error.code !== "not_found",
       }),
     );
     const worker = Effect.gen(function* () {
@@ -571,6 +611,15 @@ const make = Effect.gen(function* () {
         if (parent) preserve.add(parent.id);
         if (item.submission?.verificationEvidence?.runId) {
           preserve.add(item.submission.verificationEvidence.runId);
+        }
+        for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
+          const match = /^refs\/t3\/verification\/([^/]+)\//.exec(snap.checkpointRef);
+          if (match?.[1]) preserve.add(VerificationRunId.make(match[1]));
+        }
+        let ancestorId = run.parentRunId;
+        for (let depth = 0; ancestorId && depth < 64; depth++) {
+          preserve.add(ancestorId);
+          ancestorId = (yield* store.getRun(ancestorId))?.parentRunId ?? null;
         }
         yield* cleanupSupersededRuns(run, preserve);
         return { run };
@@ -652,6 +701,7 @@ const make = Effect.gen(function* () {
             if (run.status !== "paused" || run.staleReason) return yield* conflict;
             yield* restore(checks.authorize(run.projectId, run.frozenSpec));
             yield* restore(executor.admit(run.projectId, run.frozenSpec));
+            yield* restore(executor.interrupt(run));
             const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
             const nextStatus = !run.baselineManifest
               ? "preparing"

@@ -168,6 +168,7 @@ export const WorkItemSummary = Schema.Struct({
   issue: Schema.optional(BranchIssueRef),
   deliverySummary: Schema.optional(DeliverySummary),
   verification: Schema.optionalKey(WorkItemVerificationSummary),
+  hasVerificationEvidence: Schema.optionalKey(Schema.Boolean),
   canDeferDelivery: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkItemSummary = typeof WorkItemSummary.Type;

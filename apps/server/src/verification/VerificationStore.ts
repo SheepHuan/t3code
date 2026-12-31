@@ -339,7 +339,8 @@ const make = Effect.gen(function* () {
         UPDATE verification_runs SET stale_reason = ${reason}, updated_at = ${now}, version = version + 1,
           stop_requested_at = CASE WHEN ${active} THEN COALESCE(stop_requested_at, ${now}) ELSE stop_requested_at END,
           status = CASE WHEN ${active} THEN 'stopping' ELSE status END
-        WHERE work_item_id = ${workItemId} AND (stale_reason IS NOT ${reason} OR ${active})`;
+        WHERE work_item_id = ${workItemId}
+          AND (stale_reason IS NOT ${reason} OR (${active} AND status <> 'stopping'))`;
     }, Effect.mapError(failed)),
     upsertAttempt: Effect.fn("VerificationStore.upsertAttempt")(function* (attempt) {
       const record = yield* encodeAttempt({ ...attempt, logDir: attempt.logDir ?? null });

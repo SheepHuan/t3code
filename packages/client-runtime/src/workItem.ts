@@ -673,11 +673,14 @@ export function workItemVerificationActive(item: {
 export function workItemBlockedByVerification(item: {
   readonly status: WorkItem["status"];
   readonly verification?: WorkItemVerificationSummary | undefined;
+  readonly hasVerificationEvidence?: boolean | undefined;
+  readonly submission?: WorkItem["submission"] | undefined;
 }) {
+  const verifiedSubmission =
+    item.hasVerificationEvidence === true || item.submission?.verificationEvidence != null;
   return (
     verificationActive(item.verification?.status) ||
-    (item.status === "in_review" &&
-      (item.verification?.status === "passed" || item.verification?.mode === "verify_only"))
+    (item.status === "in_review" && verifiedSubmission)
   );
 }
 
@@ -757,7 +760,21 @@ export function verificationActions(run: VerificationRun): VerificationRunAction
   return actions;
 }
 
-export function newVerificationCheck(existing: readonly { id: string }[], name: string) {
+export interface VerificationCheckDraft {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+  readonly repoKey?: string | null | undefined;
+  readonly cwd: string;
+  readonly timeoutSeconds: number;
+  readonly mustContain: string;
+  readonly mustNotContain: string;
+}
+
+export function newVerificationCheck(
+  existing: readonly { id: string }[],
+  name: string,
+): VerificationCheckDraft {
   let index = 1;
   while (existing.some((check) => check.id === "check-" + index)) index++;
 
@@ -787,6 +804,7 @@ export function verificationDraftFromSpec(spec: VerificationSpec): VerificationD
       id: check.id,
       name: check.name,
       command: check.command,
+      ...(check.repoKey === null ? { repoKey: null } : {}),
       cwd: check.cwd ?? "",
       timeoutSeconds: check.timeoutSeconds,
       mustContain: (check.outputGuards?.mustContain ?? []).join("\n"),
@@ -808,11 +826,20 @@ export function buildVerificationSpec(
 ): VerificationSpec | null {
   const { repoKey } = repository;
   const checks = draft.checks.map(
-    ({ id, name, command, cwd, timeoutSeconds, mustContain, mustNotContain }) => ({
+    ({
+      id,
+      name,
+      command,
+      repoKey: checkRepoKey,
+      cwd,
+      timeoutSeconds,
+      mustContain,
+      mustNotContain,
+    }) => ({
       id,
       name: name.trim(),
       command,
-      repoKey,
+      repoKey: checkRepoKey === null ? null : repoKey,
       timeoutSeconds,
       ...(cwd ? { cwd } : {}),
       outputGuards: {
@@ -825,7 +852,7 @@ export function buildVerificationSpec(
     new Set(checks.map((check) => check.id)).size !== checks.length ||
     checks.some(
       ({ id, cwd }) =>
-        !/^check-\d+$/.test(id) ||
+        !/^[-\w.]+$/.test(id) ||
         (cwd && (/^(?:\/|[a-z]:)|[\\\0]/i.test(cwd) || cwd.split("/").includes(".."))),
     )
   )

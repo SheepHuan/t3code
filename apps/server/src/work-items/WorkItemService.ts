@@ -420,6 +420,7 @@ const make = Effect.gen(function* () {
         createdAt: item.createdAt,
         updatedAt: item.updatedAt,
         ...(item.verification ? { verification: item.verification } : {}),
+        ...(item.submission?.verificationEvidence ? { hasVerificationEvidence: true } : {}),
         executionCount: item.executions.length,
         activeExecutionCount: item.executions.filter(executionIsActive).length,
         ...(item.images?.length ? { imageCount: item.images.length } : {}),
@@ -1532,7 +1533,11 @@ const make = Effect.gen(function* () {
         runId,
         expectedStatus: run.status,
         expectedVersion,
-        patch: { status: "stopping", stopRequestedAt: yield* nowIso },
+        patch: {
+          status: "stopping",
+          stopRequestedAt: yield* nowIso,
+          latestReasonCode: run.staleReason === "spec_changed" ? "spec_changed" : "cancelled",
+        },
       });
     },
     verificationTransaction,

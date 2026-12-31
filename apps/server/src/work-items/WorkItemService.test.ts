@@ -5575,11 +5575,22 @@ it.live(
         const refreshed = yield* settled(again.run.id);
         assert.equal(refreshed.status, "passed");
         assert.equal(refreshed.baselineBundleSha, result.baselineBundleSha);
+        assert.isTrue(
+          (yield* service.list({ id: item.id })).items.find((row) => row.id === item.id)
+            ?.hasVerificationEvidence,
+        );
         yield* fs.writeFileString(agent + "/new.test.ts", "blocked");
         const retry = yield* verification.reverify({
           parentRunId: refreshed.id,
           commandId: command("blocked-test"),
         });
+        const r1BaselineRef = (yield* store.getRun(result.id))?.baselineManifest?.repoSnapshots[0]
+          ?.checkpointRef;
+        assert.isString(r1BaselineRef);
+        assert.include(
+          yield* verificationGit(cwd, ["for-each-ref", "--format=%(refname)", r1BaselineRef!]),
+          r1BaselineRef!,
+        );
         const blocked = yield* settled(retry.run.id);
         assert.equal(blocked.latestReasonCode, "environment_blocked");
         assert.equal(blocked.consecutiveCodeFailures, 0);
@@ -6020,6 +6031,154 @@ it.live(
         stuckStop = false;
         current = { ...current, runs: [] };
         assert.equal((yield* settled(runningStop.id)).status, "cancelled");
+
+        // Crash recovery rotating preparing followed by setup failure must settle cleanly to paused, not strand in preparing.
+        const rotItem = (yield* create(service, "rotate-fail")).item;
+        const rotRun = yield* service.beginVerification({
+          ...verificationInput(rotItem, "rotate-fail"),
+          spec,
+        });
+        const rotOrigThread = rotRun.threadId;
+        yield* store.transitionRun({
+          runId: rotRun.id,
+          expectedStatus: "queued",
+          expectedVersion: rotRun.version,
+          patch: { status: "preparing" },
+        });
+        failSetupOnce = true;
+        yield* verification.recover;
+        const rotPaused = yield* settled(rotRun.id);
+        assert.equal(rotPaused.status, "paused");
+        assert.equal(rotPaused.latestReasonCode, "environment_blocked");
+        assert.notEqual(rotPaused.threadId, rotOrigThread);
+        const rotCancelled = yield* verification.cancel({
+          runId: rotPaused.id,
+          expectedVersion: rotPaused.version,
+          action: "stop",
+        });
+        assert.equal(rotCancelled.run.status, "cancelled");
+        assert.equal(rotCancelled.run.latestReasonCode, "cancelled");
+
+        // Active delegated subagent holds stop in stopping even when parent run is already terminal.
+        const subItem = (yield* create(service, "delegated-stop")).item;
+        const subRun = yield* service.beginVerification({
+          ...verificationInput(subItem, "delegated-stop"),
+          spec,
+          threadId: current.thread.id,
+        });
+        const completedParent = {
+          ...projection(current.thread.id).runs[0]!,
+          id: RunId.make("parent-done"),
+          status: "completed" as const,
+        };
+        current = {
+          ...current,
+          thread: {
+            ...current.thread,
+            verificationRun: { workItemId: subItem.id, runId: subRun.id },
+          },
+          runs: [completedParent],
+          subagents: [
+            {
+              id: NodeId.make("child-subagent"),
+              threadId: current.thread.id,
+              parentNodeId: completedParent.rootNodeId,
+              runId: completedParent.id,
+              kind: "delegated_task",
+              title: "Child",
+              status: "running",
+              createdAt: DateTime.makeUnsafe(now),
+              updatedAt: DateTime.makeUnsafe(now),
+              startedAt: DateTime.makeUnsafe(now),
+              completedAt: null,
+              role: null,
+              targetThreadId: null,
+              targetEnvironmentId: null,
+              model: null,
+              summary: null,
+              error: null,
+              completionDelivery: null,
+            } as never,
+          ],
+        };
+        const subRunning = yield* store.transitionRun({
+          runId: subRun.id,
+          expectedStatus: "queued",
+          expectedVersion: subRun.version,
+          patch: { status: "agent_running", executorRunId: completedParent.id },
+        });
+        const subStopping = yield* verification.cancel({
+          runId: subRunning.id,
+          expectedVersion: subRunning.version,
+          action: "stop",
+        });
+        assert.equal(subStopping.run.status, "stopping");
+        assert.isTrue(yield* guard(current.thread));
+        current = { ...current, subagents: [] };
+        assert.equal((yield* settled(subRunning.id)).status, "cancelled");
+
+        // Deadline expiration with maxAttempts=1 and unsettled executor keeps ownership in stopping until settled,
+        // and repeated requirement edits while stopping do not strand settleStop.
+        const dlItem = (yield* create(service, "deadline-stopping")).item;
+        const dlRun = yield* service.beginVerification({
+          ...verificationInput(dlItem, "deadline-stopping"),
+          spec: { ...spec, budget: { ...spec.budget, maxAttempts: 1 } },
+          deadlineAt: DateTime.formatIso(
+            DateTime.makeUnsafe((yield* Clock.currentTimeMillis) - 1_000),
+          ),
+          threadId: current.thread.id,
+        });
+        current = {
+          ...current,
+          thread: {
+            ...current.thread,
+            verificationRun: { workItemId: dlItem.id, runId: dlRun.id },
+          },
+          runs: [
+            {
+              ...projection(current.thread.id).runs[0]!,
+              id: RunId.make("deadline-still-running"),
+              status: "running",
+            },
+          ],
+        };
+        yield* store.transitionRun({
+          runId: dlRun.id,
+          expectedStatus: "queued",
+          expectedVersion: dlRun.version,
+          patch: { status: "agent_running", executorRunId: RunId.make("deadline-still-running") },
+        });
+        stuckStop = true;
+        yield* verification.recover;
+        const dlStopping = (yield* verification.subscribeRun({ runId: dlRun.id }).pipe(
+          Stream.filter(({ run }) => run.status === "stopping"),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        )).run;
+        assert.equal(dlStopping.status, "stopping");
+        assert.equal(dlStopping.latestReasonCode, "budget_exhausted");
+        assert.isTrue(yield* guard(current.thread));
+        const editedOnce = yield* service.mutate({
+          ...createInput("edit-while-stopping-1"),
+          type: "update",
+          id: dlItem.id,
+          expectedVersion: (yield* service.get(dlItem.id)).version,
+          description: "edit-1",
+        });
+        const versionAfterEdit1 = (yield* store.getRun(dlRun.id))!.version;
+        yield* service.mutate({
+          ...createInput("edit-while-stopping-2"),
+          type: "update",
+          id: dlItem.id,
+          expectedVersion: editedOnce.item.version,
+          description: "edit-2",
+        });
+        assert.equal((yield* store.getRun(dlRun.id))!.version, versionAfterEdit1);
+        stuckStop = false;
+        current = { ...current, runs: [] };
+        const dlCancelled = yield* settled(dlRun.id);
+        assert.equal(dlCancelled.status, "cancelled");
+        assert.equal(dlCancelled.latestReasonCode, "spec_changed");
 
         // Revoking removes the approval from inspectProject.
         const revokedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));

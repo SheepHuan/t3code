@@ -12,7 +12,9 @@ import {
   type WorkItem,
   type RunId,
 } from "@t3tools/contracts";
+import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { canonicalRepositoryCloneKey } from "@t3tools/shared/git";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -360,12 +362,44 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const hasActiveProjectionWork = (projection: {
+    readonly runs: ReadonlyArray<{ readonly status: string }>;
+    readonly subagents?: ReadonlyArray<Parameters<typeof subagentHoldsCompletion>[0]> | undefined;
+    readonly providerThreads?:
+      | ReadonlyArray<{
+          readonly pendingBackgroundTasks?:
+            | Parameters<typeof backgroundWorkHoldsCompletion>[0]
+            | undefined;
+        }>
+      | undefined;
+  }) =>
+    projection.runs.some((r) => ACTIVE_THREAD_RUN_STATUSES.has(r.status)) ||
+    (projection.subagents ?? []).some(subagentHoldsCompletion) ||
+    (projection.providerThreads ?? []).some((thread) =>
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+    );
+
   const interrupt = Effect.fn("VerificationExecutor.interrupt")(function* (run: StoredRun) {
     const { threadId, projectId } = run;
     if (!threadId || run.mode !== "agent_loop") return;
     if (!run.baselineManifest) {
       yield* setup.cancel(threadId);
       yield* setup.awaitWorkspaceRelease(threadId).pipe(Effect.timeoutOption("5 seconds"));
+      const currentSetup = yield* setup.get(threadId);
+      if (currentSetup?.phase === "running") {
+        const ended = yield* setup.stream({ threadId }).pipe(
+          Stream.filter((s) => s === null || s.phase !== "running"),
+          Stream.runHead,
+          Effect.timeoutOption("2 seconds"),
+        );
+        if (Option.isNone(ended) && (yield* setup.get(threadId))?.phase === "running") {
+          return yield* new VerificationError({
+            code: "execution",
+            reasonCode: "infrastructure_error",
+            message: "Verification setup is still stopping.",
+          });
+        }
+      }
     }
     const shell = yield* threads.getThreadShell(threadId);
     if (shell?.verificationRun?.runId !== run.id) return;
@@ -376,6 +410,11 @@ export const make = Effect.gen(function* () {
             (r) => r.id === run.executorRunId && ACTIVE_THREAD_RUN_STATUSES.has(r.status),
           )
         : undefined) ?? projection.runs.findLast((r) => ACTIVE_THREAD_RUN_STATUSES.has(r.status));
+    const hasDelegated =
+      (projection.subagents ?? []).some(subagentHoldsCompletion) ||
+      (projection.providerThreads ?? []).some((thread) =>
+        backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),
+      );
     const baseMessageId = messageFor(run, run.attemptCount + 1);
     const targetRunId =
       activeRun?.id ??
@@ -386,45 +425,61 @@ export const make = Effect.gen(function* () {
               r.userMessageId === baseMessageId || r.userMessageId.startsWith(baseMessageId + ":r"),
           )?.id
         : undefined);
-    if (!targetRunId) return;
-    const commandId = CommandId.make("verification:stop:" + targetRunId);
-    const outcome = yield* threads.interruptThread({
-      projectId,
-      threadId,
-      runId: targetRunId,
-      followRestart: true,
-      commandId,
-    });
+    if (!targetRunId && !hasDelegated) return;
+    const commandId = CommandId.make("verification:stop:" + (targetRunId ?? run.id));
+    const outcome = targetRunId
+      ? yield* threads
+          .interruptThread({
+            projectId,
+            threadId,
+            runId: targetRunId,
+            followRestart: true,
+            commandId,
+          })
+          .pipe(Effect.provideService(VerificationDispatchRun, run.id))
+      : ({ type: "no_active_run" } as const);
     yield* threads.stopDelegatedTasks({ threadId, commandId });
-    if (outcome.type !== "interrupt_requested") return;
-    const waited = yield* threads
-      .waitForThread({
-        threadId,
-        projectId,
-        runId: targetRunId,
-        untilDelegatedWorkSettled: true,
-        timeoutMs: 5_000,
-      })
-      .pipe(
-        Effect.catchTags({
-          ThreadManagementRunNotFoundError: () =>
-            Effect.succeed({ threadId, run: null, timedOut: false }),
-        }),
-      );
+    if (outcome.type !== "interrupt_requested" && !hasDelegated) return;
+    const waited = targetRunId
+      ? yield* threads
+          .waitForThread({
+            threadId,
+            projectId,
+            runId: targetRunId,
+            untilDelegatedWorkSettled: true,
+            timeoutMs: 5_000,
+          })
+          .pipe(
+            Effect.catchTags({
+              ThreadManagementRunNotFoundError: () =>
+                Effect.succeed({ threadId, run: null, timedOut: false }),
+            }),
+          )
+      : { threadId, run: null, timedOut: true };
     if (waited.timedOut) {
-      yield* threads.forceStopThread({ threadId, runId: targetRunId }).pipe(Effect.ignoreCause);
       yield* threads
-        .waitForThread({
+        .forceStopThread({ threadId, ...(targetRunId ? { runId: targetRunId } : {}) })
+        .pipe(Effect.ignoreCause);
+      yield* threads
+        .stopDelegatedTasks({
           threadId,
-          projectId,
-          runId: targetRunId,
-          untilDelegatedWorkSettled: true,
-          timeoutMs: 2_000,
+          commandId: CommandId.make("verification:force-stop:" + (targetRunId ?? run.id)),
         })
         .pipe(Effect.ignoreCause);
+      if (targetRunId) {
+        yield* threads
+          .waitForThread({
+            threadId,
+            projectId,
+            runId: targetRunId,
+            untilDelegatedWorkSettled: true,
+            timeoutMs: 2_000,
+          })
+          .pipe(Effect.ignoreCause);
+      }
     }
     const after = yield* threads.getThreadProjection(threadId);
-    if (after.runs.some((r) => ACTIVE_THREAD_RUN_STATUSES.has(r.status))) {
+    if (hasActiveProjectionWork(after)) {
       return yield* new VerificationError({
         code: "execution",
         reasonCode: "infrastructure_error",
@@ -452,10 +507,7 @@ export const make = Effect.gen(function* () {
               }),
             )
         : null;
-    if (!result || result.timedOut) {
-      yield* interrupt(run).pipe(Effect.ignore);
-      return yield* failure("check_timed_out");
-    }
+    if (!result || result.timedOut) return "timed_out" as const;
     const settled = result.resultRun ?? result.run;
     if (settled?.status === "completed") return settled.id;
     if (
@@ -504,7 +556,9 @@ export const make = Effect.gen(function* () {
       if (!threadId || !executorRunId) return yield* failure("checkpoint_unavailable");
       yield* waitCheckpoint(threadId, executorRunId);
     }
-    if (!attempt.manifest) yield* clearUnrecordedRef(run, hostBindings[0].cwd, attempt.sequence);
+    const commonDir = hostBindings[0].identity.commonDir;
+    if (!attempt.manifest) yield* clearUnrecordedRef(run, commonDir, attempt.sequence);
+    const publishedNow = !attempt.manifest;
     const manifest =
       attempt.manifest ??
       (yield* checkpoints.captureVerificationManifest({
@@ -514,11 +568,19 @@ export const make = Effect.gen(function* () {
         baseline: baselineManifest,
       }));
     const snapshot = manifest.repoSnapshots[0]!;
-    const diff = yield* checkpoints.diffTreesRaw({
-      cwd: hostBindings[0].cwd,
-      fromTreeSha: snapshot.baselineTreeSha,
-      toTreeSha: snapshot.candidateTreeSha,
-    });
+    const diff = yield* checkpoints
+      .diffTreesRaw({
+        cwd: hostBindings[0].cwd,
+        fromTreeSha: snapshot.baselineTreeSha,
+        toTreeSha: snapshot.candidateTreeSha,
+      })
+      .pipe(
+        Effect.onError(() =>
+          publishedNow
+            ? clearUnrecordedRef(run, commonDir, attempt.sequence).pipe(Effect.ignore)
+            : Effect.void,
+        ),
+      );
     const { changedPaths, violatedPaths, hasWritableRepoChanges } = evaluateVerificationScope({
       spec: run.frozenSpec,
       diffs: diff.map((d) => ({ ...d, repoKey: snapshot.repoKey })),
