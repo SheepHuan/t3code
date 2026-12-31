@@ -47,7 +47,9 @@ export class VerificationWorkspaceMaterializer extends Context.Service<
       repoDirsByKey: RepoDirs,
       check: Pick<VerificationCheckSpec, "repoKey" | "cwd">,
     ) => Effect.Effect<string, VerificationError>;
-    readonly reclaimPendingCleanups: () => Effect.Effect<void, VerificationError>;
+    readonly reclaimPendingCleanups: (
+      runId?: VerificationRunId,
+    ) => Effect.Effect<void, VerificationError>;
   }
 >()("t3/verification/VerificationWorkspaceMaterializer") {}
 
@@ -125,9 +127,10 @@ const make = Effect.gen(function* () {
     if (row.kind === "git_ref") {
       if (!row.ref_name?.startsWith("refs/t3/verification/" + row.run_id + "/"))
         return yield* invalid;
-      yield* checkpoints
-        .deleteVerificationRefs({ cwd: target, refs: [row.ref_name] })
-        .pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
+      if (yield* fs.exists(target))
+        yield* checkpoints
+          .deleteVerificationRefs({ cwd: target, refs: [row.ref_name] })
+          .pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
     } else {
       const managed = row.kind === "temp_check_dir" ? parent : row.kind === "log_dir" ? logs : null;
       if (
@@ -136,7 +139,7 @@ const make = Effect.gen(function* () {
         path.resolve(target) !== target
       )
         return yield* invalid;
-      if (row.kind === "temp_check_dir" && row.ref_name) {
+      if (row.kind === "temp_check_dir" && row.ref_name && (yield* fs.exists(row.ref_name))) {
         const registered = yield* git(row.ref_name, ["worktree", "list", "--porcelain", "-z"]);
         const realTarget = yield* fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
         if (registered.split("\0").includes("worktree " + realTarget))
@@ -151,11 +154,12 @@ const make = Effect.gen(function* () {
 
   const reclaimPendingCleanups = Effect.fn(
     "VerificationWorkspaceMaterializer.reclaimPendingCleanups",
-  )(function* () {
-    const rows =
-      yield* sql<Cleanup>`SELECT id,run_id,kind,target_path,ref_name FROM verification_resource_cleanups WHERE cleaned_at IS NULL`.pipe(
-        Effect.mapError(persistence),
-      );
+  )(function* (runId?: VerificationRunId) {
+    const rows = yield* (
+      runId
+        ? sql<Cleanup>`SELECT id,run_id,kind,target_path,ref_name FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND run_id = ${runId}`
+        : sql<Cleanup>`SELECT id,run_id,kind,target_path,ref_name FROM verification_resource_cleanups WHERE cleaned_at IS NULL`
+    ).pipe(Effect.mapError(persistence));
     let failed: VerificationError | undefined;
     for (const row of rows) {
       if (live.has(row.id)) continue;

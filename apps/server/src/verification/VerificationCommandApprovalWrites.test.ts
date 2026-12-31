@@ -49,6 +49,8 @@ it.effect("approves only the normalized command and repository mapping until rev
     ).toBe(false);
     expect(yield* approved({ checks: [{ ...check, command: "vp build" }] })).toBe(false);
     expect(yield* reads.isApproved({ projectId: ProjectId.make("other"), spec })).toBe(false);
+    yield* writes.revoke({ ...identity, repoIdentitiesHash: "0".repeat(64) });
+    expect(yield* approved()).toBe(true);
     yield* writes.revoke(identity);
     expect(yield* approved()).toBe(false);
     yield* writes.approve({ projectId, spec });

@@ -587,7 +587,11 @@ export function TaskDetail(props: {
               {!workItemExecutionIsActive(execution) && !item.archived && item.status !== "done" ? (
                 <Button
                   label={t("Retry agent")}
-                  disabled={props.disabled}
+                  disabled={
+                    props.disabled ||
+                    review.active ||
+                    (item.status === "in_review" && !!item.submission?.verificationEvidence)
+                  }
                   onPress={() =>
                     void props.run({
                       type: "start",
@@ -649,6 +653,23 @@ export function TaskDetail(props: {
             </Text>
           ))}
           <Text className="text-sm text-foreground-muted">v{item.submission.specRevision}</Text>
+          {item.submission.verificationEvidence ? (
+            <View className="gap-1 border-t border-border-subtle py-3">
+              <Text className="font-t3-medium">
+                {gt`Host verification`} · {item.submission.verificationEvidence.verifiedAt}
+              </Text>
+              <Text selectable className="text-xs text-foreground-muted">
+                {gt`Specification`} {item.submission.verificationEvidence.specHash.slice(0, 12)} ·{" "}
+                {gt`Candidate`}{" "}
+                {item.submission.verificationEvidence.manifest.candidateBundleSha.slice(0, 12)}
+              </Text>
+              {item.submission.verificationEvidence.manifest.repoSnapshots.map((repo) => (
+                <Text key={repo.repoKey} selectable className="text-xs text-foreground-muted">
+                  {repo.checkpointRef}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {item.submission.executionEvidence?.length ? (
             <>
               <Text className="font-t3-medium">{t("Selected execution evidence")}</Text>

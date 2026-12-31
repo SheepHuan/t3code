@@ -126,11 +126,28 @@ const make = Effect.gen(function* () {
   });
   const finishStop = Effect.fn("VerificationService.finishStop")(function* (run: Run) {
     if (run.status !== "stopping") return run;
-    yield* executor.interrupt(run);
-    yield* workspaces.reclaimPendingCleanups();
+    yield* executor.interrupt(run).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Verification interrupt failed during stop", {
+          runId: run.id,
+          code: error.code,
+        }),
+      ),
+    );
+    yield* workspaces.reclaimPendingCleanups(run.id).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Verification cleanup deferred during stop", {
+          runId: run.id,
+          code: error.code,
+        }),
+      ),
+    );
     return yield* transition(run, {
       status: "cancelled",
       latestReasonCode: run.staleReason === "spec_changed" ? "spec_changed" : "cancelled",
+      ...(run.mode === "verify_only" && run.staleReason !== "spec_changed"
+        ? { staleReason: "workspace_changed" as const }
+        : {}),
       endedAt: iso(yield* Clock.currentTimeMillis),
     });
   });
@@ -176,7 +193,7 @@ const make = Effect.gen(function* () {
       run,
       {
         status: decision === "pause" ? "paused" : "agent_running",
-        pauseMessage: decision === "pause" ? reasonCode : null,
+        pauseMessage: decision === "pause" ? (attempt.decisionMessage ?? null) : null,
         latestReasonCode: reasonCode,
         consecutiveCodeFailures,
         ...(advance ? { attemptCount: attempt.sequence, executorRunId: null } : {}),
@@ -324,6 +341,7 @@ const make = Effect.gen(function* () {
             return finalize(current, {
               ...attempt,
               reasonCode: error.reasonCode ?? "infrastructure_error",
+              decisionMessage: error.message,
             });
           },
         ),
@@ -450,8 +468,15 @@ const make = Effect.gen(function* () {
       if (run.status === "paused") return yield* conflict;
       const paused = yield* transition(run, { status: "paused", pauseMessage: "Paused by user." });
       yield* FiberMap.remove(fibers, run.id);
-      yield* executor.interrupt(paused);
-      yield* schedule(paused);
+      yield* executor.interrupt(paused).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Verification interrupt failed during pause", {
+            runId: paused.id,
+            code: error.code,
+          }),
+        ),
+        Effect.ensuring(schedule(paused)),
+      );
       return { run: paused };
     }, Effect.uninterruptible),
     resume: Effect.fn("VerificationService.resume")(function* (input) {
@@ -460,19 +485,22 @@ const make = Effect.gen(function* () {
       yield* checks.authorize(run.projectId, run.frozenSpec);
       yield* executor.admit(run.projectId, run.frozenSpec);
       const previous = yield* store.getAttempt(attemptId(run, run.attemptCount + 1));
+      const nextStatus = !run.baselineManifest
+        ? "preparing"
+        : run.mode === "verify_only" || previous?.manifest
+          ? "checkpoint_wait"
+          : "agent_running";
       const next = yield* transition(
         run,
         {
-          status: !run.baselineManifest
-            ? "preparing"
-            : run.mode === "verify_only" || previous?.manifest
-              ? "checkpoint_wait"
-              : "agent_running",
+          status: nextStatus,
           pauseMessage: null,
+          ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
         },
         previous
           ? {
               ...previous,
+              ...(nextStatus === "agent_running" ? { executorRunId: null } : {}),
               startedAt: iso(yield* Clock.currentTimeMillis),
               manifest: null,
               changedPaths: [],
@@ -526,7 +554,13 @@ const make = Effect.gen(function* () {
       ),
     recover: Effect.gen(function* () {
       const pending = yield* store.listActiveRunsForRecovery();
-      yield* workspaces.reclaimPendingCleanups();
+      yield* workspaces
+        .reclaimPendingCleanups()
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Verification startup cleanup deferred", { code: error.code }),
+          ),
+        );
       for (const run of pending) yield* schedule(run, true);
     }),
   });

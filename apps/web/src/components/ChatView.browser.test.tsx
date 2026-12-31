@@ -1741,6 +1741,7 @@ it("pages logs on demand and prevents accepting a changed workspace until reveri
   await screen.getByRole("button", { name: "Show log" }).click();
   await expect.element(screen.getByText("first page")).toBeVisible();
   await screen.getByRole("button", { name: "Load more" }).click();
+  await expect.element(screen.getByText("first page")).toBeVisible();
   await expect.element(screen.getByText("second page")).toBeVisible();
   expect(logs.at(-1)).toMatchObject({ offset: 73, checkId: "check-1" });
   await screen.getByRole("button", { name: "Rerun verification only" }).click();

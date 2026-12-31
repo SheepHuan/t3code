@@ -202,12 +202,19 @@ export const make = Effect.gen(function* () {
         yield* authorize(run.projectId, run.frozenSpec);
         const start = yield* Clock.currentTimeMillis;
         const timeout = Math.min(check.timeoutSeconds * 1000, deadline - start);
-        if (timeout <= 0)
-          return yield* new VerificationError({
-            code: "execution",
-            reasonCode: "check_timed_out",
-            message: "Attempt timed out.",
+        if (timeout <= 0) {
+          reasonCode = "check_timed_out";
+          checks.push({
+            checkId: check.id,
+            passed: false,
+            exitCode: null,
+            timedOut: true,
+            outputGuardFailed: false,
+            durationMs: 0,
+            logTail: "",
           });
+          continue;
+        }
         const writeLog = Effect.gen(function* () {
           const temp = yield* fs.makeTempFile({ directory: path.dirname(file) });
           yield* fs.writeFile(temp, output.bytes());
@@ -248,6 +255,17 @@ export const make = Effect.gen(function* () {
               : outputGuardFailed
                 ? "output_guard_failed"
                 : null;
+        if (reasonCode === null) {
+          const modified = yield* verificationGit(rootDir, [
+            "diff",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            manifest.repoSnapshots[0]!.candidateTreeSha,
+            "--",
+          ]).pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
+          if (modified) reasonCode = "workspace_changed";
+        }
         checks.push({
           checkId: check.id,
           passed: reasonCode === null,
@@ -257,15 +275,6 @@ export const make = Effect.gen(function* () {
           durationMs: Math.max(0, (yield* Clock.currentTimeMillis) - start),
           logTail: output.bytes().subarray(-32768).toString().slice(-4096),
         });
-        const modified = yield* verificationGit(rootDir, [
-          "diff",
-          "--no-ext-diff",
-          "--name-only",
-          "-z",
-          manifest.repoSnapshots[0]!.candidateTreeSha,
-          "--",
-        ]).pipe(Effect.provideService(VcsProcess.VcsProcess, vcs));
-        if (modified) reasonCode = "workspace_changed";
       }
       return { ...attempt, checks, reasonCode };
     },

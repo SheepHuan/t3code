@@ -10,12 +10,12 @@ import {
 } from "@t3tools/contracts";
 import {
   supportsVerifiedRuns,
+  verificationBadge,
   verificationProgress,
   verificationActions,
   verificationActionLabels,
   verificationReason,
   verificationReview,
-  verificationStatus,
   verificationCheckStatus,
 } from "@t3tools/client-runtime/work-item";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -116,12 +116,11 @@ function RunDetails({
     if (response._tag === "Failure") live.refresh();
   };
   const { status, attemptCount, threadId, reason, stale } = verificationProgress(summary, run);
+  const badge = verificationBadge({ ...summary, status, stale: Boolean(stale) });
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={stale ? "warning" : status === "passed" ? "success" : "secondary"}>
-          {m(verificationStatus[status])}
-        </Badge>
+        <Badge variant={badge.variant}>{m(badge.label)}</Badge>
         <span className="tabular-nums">
           {attemptCount} / {summary.maxAttempts}
         </span>
@@ -249,38 +248,77 @@ function CheckLog({
   check: VerificationCheckResult;
 }) {
   const gt = useGT();
-  const [offset, setOffset] = useState<number | null>(null);
-  const log = useEnvironmentQuery(
-    offset === null
-      ? null
-      : rpc.verificationLog({
-          environmentId,
-          input: { attemptId, checkId: check.checkId, offset, limit: 16384 },
-        }),
-  );
-  const next = log.data?.nextOffset;
+  const [offsets, setOffsets] = useState<number[]>([]);
+  const open = offsets.length > 0;
   return (
     <div>
-      <Button size="sm" variant="ghost" onClick={() => setOffset(offset === null ? 0 : null)}>
-        {offset === null ? gt`Show log` : gt`Hide log`}
+      <Button size="sm" variant="ghost" onClick={() => setOffsets(open ? [] : [0])}>
+        {open ? gt`Hide log` : gt`Show log`}
       </Button>
-      {offset !== null ? (
+      {open ? (
         <div className="space-y-1">
-          <pre
+          <div
             data-privacy="message"
-            className="max-h-56 overflow-auto rounded-md bg-muted p-2 whitespace-pre-wrap break-all"
+            className="max-h-56 overflow-auto rounded-md bg-muted p-2 font-mono text-xs"
           >
-            {log.error ?? log.data?.text ?? check.logTail}
-          </pre>
-          {next != null ? (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setOffset(next)}
-            >{gt`Load more`}</Button>
-          ) : null}
+            {offsets.map((offset, index) => (
+              <CheckLogPage
+                key={offset}
+                environmentId={environmentId}
+                attemptId={attemptId}
+                checkId={check.checkId}
+                offset={offset}
+                fallback={index === 0 ? check.logTail : ""}
+                isLast={index === offsets.length - 1}
+                onLoadMore={(next) =>
+                  setOffsets((current) => (current.includes(next) ? current : [...current, next]))
+                }
+              />
+            ))}
+          </div>
         </div>
       ) : null}
     </div>
+  );
+}
+
+function CheckLogPage({
+  environmentId,
+  attemptId,
+  checkId,
+  offset,
+  fallback,
+  isLast,
+  onLoadMore,
+}: {
+  environmentId: EnvironmentId;
+  attemptId: VerificationAttemptId;
+  checkId: VerificationCheckResult["checkId"];
+  offset: number;
+  fallback: string;
+  isLast: boolean;
+  onLoadMore: (next: number) => void;
+}) {
+  const gt = useGT();
+  const log = useEnvironmentQuery(
+    rpc.verificationLog({
+      environmentId,
+      input: { attemptId, checkId, offset, limit: 16384 },
+    }),
+  );
+  const next = log.data?.nextOffset;
+  return (
+    <>
+      <pre className="whitespace-pre-wrap break-all">{log.error ?? log.data?.text ?? fallback}</pre>
+      {isLast && next != null ? (
+        <div className="pt-1">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onLoadMore(next)}
+          >{gt`Load more`}</Button>
+        </div>
+      ) : null}
+    </>
   );
 }

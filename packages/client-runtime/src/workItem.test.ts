@@ -13,6 +13,7 @@ import { expect, it } from "vite-plus/test";
 import {
   buildVerificationSpec,
   verificationDefaults,
+  verificationProgress,
   verificationReview,
   buildWorkItemContinuePrompt,
   canManageMeituanRelease,
@@ -323,6 +324,32 @@ it("rechecks the original evidence after a failed retry but never accepts stale,
     canAccept: false,
     reverifyParent: runId,
   });
+  expect(
+    verificationReview({
+      ...item,
+      verification: { ...retry, status: "cancelled", stale: false, staleReason: null },
+    }),
+  ).toMatchObject({
+    canAccept: false,
+    reverifyParent: runId,
+  });
+  expect(
+    verificationProgress(
+      { ...verification, status: "paused", attemptCount: 2, latestReasonCode: "no_changes" },
+      undefined,
+    ).attemptCount,
+  ).toBe(2);
+  expect(
+    verificationProgress(
+      {
+        ...verification,
+        status: "paused",
+        attemptCount: 0,
+        latestReasonCode: "protected_path_changed",
+      },
+      undefined,
+    ).attemptCount,
+  ).toBe(1);
   for (const patch of [
     { status: "paused" },
     { status: "stopping" },

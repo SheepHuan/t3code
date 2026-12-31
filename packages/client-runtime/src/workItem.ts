@@ -688,8 +688,14 @@ export function verificationReview(item: WorkItem) {
           !summary.staleReason &&
           summary.runId === evidence.runId)),
     reverifyParent:
-      review && current && !item.delivery && summary.staleReason === "workspace_changed"
-        ? evidence?.runId
+      review &&
+      current &&
+      !item.delivery &&
+      evidence &&
+      summary.staleReason !== "spec_changed" &&
+      (summary.staleReason === "workspace_changed" ||
+        (summary.runId !== evidence.runId && summary.status !== "passed"))
+        ? evidence.runId
         : undefined,
   };
 }
@@ -701,12 +707,14 @@ export function verificationProgress(
   const current = run ?? summary;
   const attemptCount = Math.min(
     summary.maxAttempts,
-    current.attemptCount +
-      (verificationActive(current.status) &&
-      current.status !== "queued" &&
-      current.status !== "stopping"
-        ? 1
-        : 0),
+    current.status === "paused"
+      ? Math.max(current.attemptCount, current.latestReasonCode ? 1 : current.attemptCount)
+      : current.attemptCount +
+          (verificationActive(current.status) &&
+          current.status !== "queued" &&
+          current.status !== "stopping"
+            ? 1
+            : 0),
   );
   return {
     status: current.status,

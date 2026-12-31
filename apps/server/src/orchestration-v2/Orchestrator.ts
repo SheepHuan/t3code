@@ -20886,8 +20886,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (
-      command.type === "message.dispatch" ||
+      (command.type === "message.dispatch" && command.delegatedCompletion === undefined) ||
       command.type === "queued-message.promote-to-steer" ||
+      command.type === "checkpoint.rollback" ||
+      command.type === "thread.delete" ||
       command.type === "thread.workspace.move" ||
       command.type === "thread.workspace.bind" ||
       (command.type === "thread.metadata.update" &&

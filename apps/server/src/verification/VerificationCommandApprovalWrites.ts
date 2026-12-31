@@ -23,7 +23,7 @@ export class VerificationCommandApprovalWrites extends Context.Service<
       input: VerificationApproveSpecInput,
     ) => Effect.Effect<VerificationApproveSpecResult, VerificationError>;
     readonly revoke: (
-      input: Pick<VerificationRevokeSpecInput, "projectId" | "specHash">,
+      input: VerificationRevokeSpecInput,
     ) => Effect.Effect<VerificationRevokeSpecResult, VerificationError>;
   }
 >()("t3/verification/VerificationCommandApprovalWrites") {}
@@ -44,12 +44,18 @@ const make = Effect.gen(function* () {
     }),
     revoke: Effect.fn("VerificationCommandApprovalWrites.revoke")(function* ({
       projectId,
+      repoIdentitiesHash,
+      digestVersion,
       specHash,
     }) {
       const revokedAt = DateTime.formatIso(yield* DateTime.now);
       yield* sql`
         UPDATE verification_command_approvals SET revoked_at = ${revokedAt}
-        WHERE project_id = ${projectId} AND spec_hash = ${specHash} AND revoked_at IS NULL
+        WHERE project_id = ${projectId}
+          AND repo_identities_hash = ${repoIdentitiesHash}
+          AND digest_version = ${digestVersion}
+          AND spec_hash = ${specHash}
+          AND revoked_at IS NULL
       `.pipe(Effect.mapError(approvalFailure));
       return { revokedAt };
     }),

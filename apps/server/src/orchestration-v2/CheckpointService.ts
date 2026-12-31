@@ -1872,8 +1872,12 @@ export const layer: Layer.Layer<
       )
         return false;
       if (repoIdentity.kind === "local") return identity.commonDir === repoIdentity.canonicalId;
-      const origin = yield* verificationGit(cwd, ["remote", "get-url", "origin"]);
-      return canonicalRepositoryCloneKey(origin.trim()) === repoIdentity.canonicalId;
+      const origin = yield* verificationGit(cwd, ["remote", "get-url", "origin"]).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      return (
+        origin !== null && canonicalRepositoryCloneKey(origin.trim()) === repoIdentity.canonicalId
+      );
     });
 
     const strictSnapshot = Effect.fn("CheckpointService.strictSnapshot")(function* (

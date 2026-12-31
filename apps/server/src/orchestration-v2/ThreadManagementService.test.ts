@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  PositiveInt,
   VerificationRunId,
   WorkItemId,
   EnvironmentId,
@@ -381,6 +382,15 @@ it.effect("only the owning verification run can send a turn or change workspace 
       creationSource: "web",
     } as const;
     expect(yield* Effect.isFailure(engine.dispatch(send))).toBe(true);
+    expect(
+      yield* Effect.isFailure(
+        engine.dispatch({
+          type: "thread.delete",
+          threadId,
+          commandId: CommandId.make("verification:delete"),
+        }),
+      ),
+    ).toBe(true);
     const change = {
       type: "thread.metadata.update",
       threadId,
@@ -388,9 +398,26 @@ it.effect("only the owning verification run can send a turn or change workspace 
       branch: "new-branch",
     } as const;
     expect(yield* Effect.isFailure(engine.dispatch(change))).toBe(true);
-    yield* engine
+    const dispatched = yield* engine
       .dispatch(send)
       .pipe(Effect.provideService(VerificationDispatchRun, verificationRun.runId));
+    const parentRunId = dispatched.storedEvents.find((entry) => entry.event.runId !== null)?.event
+      .runId;
+    const wakeup = {
+      ...send,
+      commandId: CommandId.make("verification:delegated-wakeup"),
+      messageId: MessageId.make("verification:delegated-wakeup"),
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "agent",
+      creationSource: "server",
+      delegatedCompletion: {
+        parentRunId: parentRunId ?? RunId.make("run:parent"),
+        generation: PositiveInt.make(1),
+        taskIds: [NodeId.make("task")],
+      },
+    } as const;
+    const wakeupError = yield* Effect.flip(engine.dispatch(wakeup));
+    expect(String(wakeupError.cause)).toContain("Delegated completion delivery");
     yield* sql`UPDATE verification_runs SET status='passed'`;
     yield* engine.dispatch(change);
   }).pipe(Effect.provide(makeLayer())),

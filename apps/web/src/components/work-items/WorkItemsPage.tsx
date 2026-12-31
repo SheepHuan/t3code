@@ -706,7 +706,14 @@ function WorkItemDetails({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!canOperate || busy || item.archived || item.status === "done"}
+                    disabled={
+                      !canOperate ||
+                      busy ||
+                      review.active ||
+                      item.archived ||
+                      item.status === "done" ||
+                      (item.status === "in_review" && !!item.submission?.verificationEvidence)
+                    }
                     onClick={() =>
                       void run({
                         type: "start",

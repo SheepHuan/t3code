@@ -41,11 +41,21 @@ const unsupported = new VerificationError({
   message:
     "Verification requires one initialized Git repository matching the approved spec, without nested repositories or custom layout.",
 });
+function causeDetail(cause: unknown, depth = 0): string | null {
+  if (!cause || typeof cause !== "object" || depth > 4) return null;
+  const record = cause as { detail?: unknown; message?: unknown; cause?: unknown };
+  const nested = causeDetail(record.cause, depth + 1);
+  if (nested) return nested;
+  if (typeof record.detail === "string" && record.detail.trim()) return record.detail.trim();
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
+  return null;
+}
+
 const failure = (reasonCode: VerificationReasonCode, cause?: unknown) =>
   new VerificationError({
     code: "execution",
     reasonCode,
-    message: "Verification executor could not complete this attempt.",
+    message: causeDetail(cause) ?? "Verification executor could not complete this attempt.",
     cause,
   });
 const blocked = (cause: unknown) =>
@@ -91,7 +101,7 @@ export const make = Effect.gen(function* () {
           return yield* unavailable("Verification requires a single repository.");
       }
       const resolved = yield* resolver.resolve(cwd, { refresh: true });
-      const remote = resolved?.origin?.remoteUrl ?? resolved?.locator.remoteUrl;
+      const remote = resolved?.origin?.remoteUrl;
       const key = remote && !resolved?.hasLocalOrigin ? canonicalRepositoryCloneKey(remote) : null;
       const repository = {
         repoKey: ".",
@@ -154,7 +164,12 @@ export const make = Effect.gen(function* () {
       const { threadId, launchCommandId, participant } = run;
       if (!threadId || !launchCommandId || !participant)
         return yield* failure("environment_blocked");
-      const { head, identity: source } = yield* admit(item.projectId, run.frozenSpec);
+      const { identity: source } = yield* admit(item.projectId, run.frozenSpec);
+      const baseRef =
+        participant.workspaceStrategy.type === "worktree" &&
+        participant.workspaceStrategy.baseRef.trim().length > 0
+          ? participant.workspaceStrategy.baseRef.trim()
+          : "HEAD";
       // Launch empty so even async setup is complete before the agent can edit the baseline.
       const launched = yield* launch.launch({
         commandId: launchCommandId,
@@ -166,7 +181,7 @@ export const make = Effect.gen(function* () {
         interactionMode: participant.interactionMode,
         createdBy: "user",
         creationSource: "server",
-        workspaceStrategy: { type: "worktree", baseRef: head },
+        workspaceStrategy: { type: "worktree", baseRef },
         verificationRun: { workItemId: item.id, runId: run.id },
       });
       if (
@@ -218,27 +233,39 @@ export const make = Effect.gen(function* () {
   ) {
     const { threadId, projectId } = run;
     const sequence = run.attemptCount + 1;
-    const messageId = messageFor(run, sequence);
-    if (!threadId || !messageId || !run.participant || (sequence > 1 && !prev))
+    const baseMessageId = messageFor(run, sequence);
+    if (!threadId || !baseMessageId || !run.participant || (sequence > 1 && !prev))
       return yield* failure("executor_interfered");
     const projection = yield* threads.getThreadProjection(threadId);
-    const owned = new Set(Array.from({ length: sequence }, (_, i) => messageFor(run, i + 1)));
+    const ownedPrefix = `verification:${run.id}:`;
+    const isAttemptMessage = (id: string) =>
+      id === baseMessageId || id.startsWith(baseMessageId + ":r");
     if (
       projection.thread.verificationRun?.runId !== run.id ||
       projection.thread.projectId !== projectId ||
       projection.messages.some(
-        (m) => m.role === "user" && !m.notification && !m.delegatedCompletion && !owned.has(m.id),
+        (m) =>
+          m.role === "user" &&
+          !m.notification &&
+          !m.delegatedCompletion &&
+          m.id !== run.initialMessageId &&
+          !m.id.startsWith(ownedPrefix),
       ) ||
       projection.runs.some(
         (r) =>
-          r.userMessageId !== messageId &&
+          !isAttemptMessage(r.userMessageId) &&
           ["queued", "starting", "preparing", "running", "waiting"].includes(r.status),
       )
     )
       return yield* failure("executor_interfered");
-    const existing = projection.runs.find((r) => r.userMessageId === messageId);
-    if (existing) return existing.id;
-    const text = prev
+    const attemptRuns = projection.runs.filter((r) => isAttemptMessage(r.userMessageId));
+    const latestRun = attemptRuns.at(-1);
+    if (latestRun && latestRun.status !== "interrupted" && latestRun.status !== "cancelled")
+      return latestRun.id;
+    const messageId = latestRun
+      ? MessageId.make(`${baseMessageId}:r${attemptRuns.length}`)
+      : baseMessageId;
+    const baseText = prev
       ? formatReworkFeedback(prev)
       : [
           item.title,
@@ -250,6 +277,9 @@ export const make = Effect.gen(function* () {
         ]
           .filter(Boolean)
           .join("\n");
+    const text = latestRun
+      ? `Continue the interrupted verification attempt.\n\n${baseText}`
+      : baseText;
     const sent = yield* threads
       .sendToThread({
         projectId,
@@ -273,11 +303,15 @@ export const make = Effect.gen(function* () {
     if (!run.baselineManifest) yield* setup.cancel(threadId);
     const shell = yield* threads.getThreadShell(threadId);
     if (shell?.verificationRun?.runId !== run.id) return;
+    const baseMessageId = messageFor(run, run.attemptCount + 1);
     const runId =
       run.executorRunId ??
-      (yield* threads.getThreadProjection(threadId)).runs.find(
-        (r) => r.userMessageId === messageFor(run, run.attemptCount + 1),
-      )?.id;
+      (baseMessageId
+        ? (yield* threads.getThreadProjection(threadId)).runs.findLast(
+            (r) =>
+              r.userMessageId === baseMessageId || r.userMessageId.startsWith(baseMessageId + ":r"),
+          )?.id
+        : undefined);
     if (!runId) return;
     const commandId = CommandId.make("verification:stop:" + runId);
     yield* threads.interruptThread({ projectId, threadId, runId, followRestart: true, commandId });

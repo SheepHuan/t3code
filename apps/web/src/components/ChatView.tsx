@@ -1430,7 +1430,7 @@ export default function ChatView(props: ChatViewProps) {
       const { workItemId } = activeThread.verificationRun;
       const detailEnvironmentId = activeThread.environmentId;
       return {
-        title: workItemId,
+        title: activeThread.title || workItemId,
         relation: { label: gt`Verified run for task`, actionLabel: gt`Open task` },
         open: () => {
           void navigate({ to: "/requirements", search: { workItemId, detailEnvironmentId } });
