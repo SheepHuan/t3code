@@ -2604,7 +2604,7 @@ it.effect(
       const emitSubagentItem = (
         id: string,
         status: "running" | "pending" | "idle" | "completed",
-        childThreadId: ThreadId,
+        childThreadId: ThreadId | null,
       ) =>
         store.apply({
           id: EventId.make(`event:running-subagent-count:item:${seq++}`),
@@ -2620,7 +2620,7 @@ it.effect(
             nodeId: NodeId.make(`node:running-subagent-count:${id}`),
             type: "subagent",
             subagentId: NodeId.make(`node:running-subagent-count:${id}`),
-            origin: "app_owned",
+            origin: childThreadId === null ? "provider_native" : "app_owned",
             driver,
             providerInstanceId,
             childThreadId,
@@ -2635,7 +2635,10 @@ it.effect(
       yield* emitSubagentItem("b", "pending", ThreadId.make("thread:running-subagent-count:b"));
       yield* emitSubagentItem("idle", "idle", ThreadId.make("thread:running-subagent-count:idle"));
 
-      const assertCount = Effect.fnUntraced(function* (expected: number | undefined) {
+      const assertCount = Effect.fnUntraced(function* (
+        expected: number | undefined,
+        inline?: number,
+      ) {
         const fromGet = yield* store.getThreadShell(threadId);
         const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
           (row) => row.id === threadId,
@@ -2647,9 +2650,15 @@ it.effect(
           assert.equal(shell?.status, "running");
           assert.deepEqual(shell?.pendingBackgroundTasks, []);
           assert.equal(shell?.runningSubagentCount, expected);
+          assert.equal(shell?.runningInlineSubagentCount, inline);
         }
       });
 
+      yield* emitSubagentItem("native", "pending", null);
+      yield* assertCount(3);
+      yield* emitSubagentItem("native", "running", null);
+      yield* assertCount(3, 1);
+      yield* emitSubagentItem("native", "completed", null);
       yield* assertCount(2);
       yield* emitSubagentItem("a", "completed", ThreadId.make("thread:running-subagent-count:a"));
       yield* assertCount(1);

@@ -120,7 +120,7 @@ import {
   backgroundWorkHoldsCompletion,
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
-  deriveRunningSubagentCount,
+  deriveRunningSubagentCounts,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -2703,13 +2703,14 @@ export function threadShellFromProjection(
     runs,
     pullRequests: projection.thread.pullRequests,
   });
-  const runningSubagentCount = deriveRunningSubagentCount({
-    latestRun,
-    providerThreads: projection.providerThreads,
-    turnItems: projection.turnItems,
-    activeProviderThreadId: projection.thread.activeProviderThreadId,
-    runs,
-  });
+  const { total: runningSubagentCount, inline: runningInlineSubagentCount } =
+    deriveRunningSubagentCounts({
+      latestRun,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs,
+    });
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -2809,6 +2810,7 @@ export function threadShellFromProjection(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
+    ...(runningInlineSubagentCount > 0 ? { runningInlineSubagentCount } : {}),
     ...(runningSubagentCount > 0 || pendingBackgroundTasks.some((task) => task.kind === "subagent")
       ? { runningSubagentCount }
       : {}),
@@ -3058,6 +3060,7 @@ type ShellThreadState = {
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
+  readonly runningInlineSubagentCount: number;
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
   readonly itemCount: number;
@@ -3167,6 +3170,9 @@ function shellFromState(input: {
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+    ...(input.state.runningInlineSubagentCount > 0
+      ? { runningInlineSubagentCount: input.state.runningInlineSubagentCount }
+      : {}),
     ...(input.state.runningSubagentCount > 0 ||
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
       ? { runningSubagentCount: input.state.runningSubagentCount }
@@ -14572,12 +14578,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             pullRequests: thread.pullRequests,
           }),
         ];
-        const runningSubagentCount = deriveRunningSubagentCount({
-          latestRun: latestRunForBackground,
-          providerThreads,
-          turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
-          activeProviderThreadId: thread.activeProviderThreadId,
-        });
+        const { total: runningSubagentCount, inline: runningInlineSubagentCount } =
+          deriveRunningSubagentCounts({
+            latestRun: latestRunForBackground,
+            providerThreads,
+            turnItems: pendingTurnItems.filter((item) => item.owedDelivery !== true),
+            activeProviderThreadId: thread.activeProviderThreadId,
+          });
         return {
           thread,
           latestRunId,
@@ -14612,6 +14619,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
+          runningInlineSubagentCount,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
