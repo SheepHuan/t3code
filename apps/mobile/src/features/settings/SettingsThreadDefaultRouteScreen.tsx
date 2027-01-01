@@ -241,56 +241,58 @@ export function SettingsThreadDefaultRouteScreen({ route }: StaticScreenProps<Pa
     );
   }
 
-  const submit = async (patch: ServerSettingsPatch | "inherit") => {
+  const save = async (patch: ServerSettingsPatch | "inherit") => {
+    if (patch !== "inherit" && patch.addProjectBaseDirectory) {
+      const path = getAddProjectInitialQuery(patch.addProjectBaseDirectory);
+      const errors = await Promise.all(
+        targets.map(async ({ environment: { environmentId, label } }) => {
+          if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) {
+            return gt`${{ environment: label }}: This connection cannot browse host folders.`;
+          }
+          const result = await metadata({ environmentId, input: { paths: [path] } });
+          return result._tag === "Success" && result.value.entries[0]?.kind === "directory"
+            ? null
+            : gt`${{ environment: label }}: Choose an existing, accessible folder.`;
+        }),
+      );
+      if (errors.some(Boolean)) {
+        setProblem(errors.filter(Boolean).join("\n"));
+        return;
+      }
+    }
+    if (
+      !targets.every(({ environment }) =>
+        readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope),
+      )
+    ) {
+      Dialog.alert(gt`Read-only`);
+      return;
+    }
+    const writes =
+      patch === "inherit"
+        ? setting === "addProjectBaseDirectory"
+          ? []
+          : planMobileScopedSettingsClear(targets, [setting])
+        : planMobileScopedSettingsPatch(targets, projectSelected, patch);
+    if (writes.length && (await write(targets, writes))) {
+      saved.current = true;
+      navigation.goBack();
+    } else {
+      // A failed write can already have reached part of the selection.
+      setRetry(true);
+    }
+  };
+
+  const submit = (patch: ServerSettingsPatch | "inherit") => {
     if (busy.current) return;
     busy.current = true;
     setSaving(true);
     setProblem(null);
     Keyboard.dismiss();
-    try {
-      if (patch !== "inherit" && patch.addProjectBaseDirectory) {
-        const path = getAddProjectInitialQuery(patch.addProjectBaseDirectory);
-        const errors = await Promise.all(
-          targets.map(async ({ environment: { environmentId, label } }) => {
-            if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) {
-              return gt`${{ environment: label }}: This connection cannot browse host folders.`;
-            }
-            const result = await metadata({ environmentId, input: { paths: [path] } });
-            return result._tag === "Success" && result.value.entries[0]?.kind === "directory"
-              ? null
-              : gt`${{ environment: label }}: Choose an existing, accessible folder.`;
-          }),
-        );
-        if (errors.some(Boolean)) {
-          setProblem(errors.filter(Boolean).join("\n"));
-          return;
-        }
-      }
-      if (
-        !targets.every(({ environment }) =>
-          readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope),
-        )
-      ) {
-        Dialog.alert(gt`Read-only`);
-        return;
-      }
-      const writes =
-        patch === "inherit"
-          ? setting === "addProjectBaseDirectory"
-            ? []
-            : planMobileScopedSettingsClear(targets, [setting])
-          : planMobileScopedSettingsPatch(targets, projectSelected, patch);
-      if (writes.length && (await write(targets, writes))) {
-        saved.current = true;
-        navigation.goBack();
-      } else {
-        // A failed write can already have reached part of the selection.
-        setRetry(true);
-      }
-    } finally {
+    return save(patch).finally(() => {
       busy.current = false;
       setSaving(false);
-    }
+    });
   };
 
   const inherit =
