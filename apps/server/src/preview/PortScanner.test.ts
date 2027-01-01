@@ -615,8 +615,8 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
     const scanner = yield* PortScanner.PortDiscovery;
     expect(yield* scanner.scan()).toMatchObject([{ pid: 4242, port: 8765, agent: { threadId } }]);
 
-    const decodeStop = Schema.decodeUnknownSync(PreviewStopLocalServerInput);
-    const stale = decodeStop({ pid: 4242, port: 8765, threadId });
+    const decodeStop = Schema.decodeUnknownEffect(PreviewStopLocalServerInput);
+    const stale = yield* decodeStop({ pid: 4242, port: 8765, threadId });
     // A different thread now owns the same pid and port the menu displayed.
     threadId = "thread-replacement";
     const rejected = yield* Effect.flip(scanner.stopServer(stale));
@@ -632,7 +632,7 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
     expect(signal).not.toHaveBeenCalled();
     expect(result).toBe("not-found");
     expect(yield* scanner.scan()).toMatchObject([{ pid: 5000, port: 8765 }]);
-    yield* scanner.stopServer(decodeStop({ pid: 5000, port: 8765, threadId }));
+    yield* scanner.stopServer(yield* decodeStop({ pid: 5000, port: 8765, threadId }));
     expect(signal).toHaveBeenCalledExactlyOnceWith(5300, "SIGTERM");
   }).pipe(Effect.provide(layer), Effect.provideService(PortScanner.ProcessGroupSignaler, signal));
 });
