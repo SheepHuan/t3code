@@ -5634,9 +5634,9 @@ it.live(
         suggestedDirectory = "../escape";
         assert.equal((yield* Effect.flip(verification.suggestSpec(request))).code, "execution");
         failGeneration = true;
-        const failed = yield* Effect.flip(verification.suggestSpec(request));
-        assert.equal(failed.code, "execution");
-        assert.notInclude(encodeVerificationError(failed), "private-api-error");
+        const draftFailure = yield* Effect.flip(verification.suggestSpec(request));
+        assert.equal(draftFailure.code, "execution");
+        assert.notInclude(encodeVerificationError(draftFailure), "private-api-error");
         assert.isFalse(yield* fs.exists(draftDirectories[2]!));
         yield* fs.remove(cwd + "/package.json");
         for (const [id, reason] of [
