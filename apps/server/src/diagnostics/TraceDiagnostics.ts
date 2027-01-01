@@ -83,6 +83,8 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "OrchestratorMcpService.waitForTask",
   "RemoteDelegation.followOnce",
   "mcp.notifyWhenLaunchEnds",
+  "LaunchNotices.deliver",
+  "LaunchNotices.awaitEnd",
   "mcp.tool.t3_thread_wait",
   "tools/call t3_thread_wait",
   "workflow.agent.settle",

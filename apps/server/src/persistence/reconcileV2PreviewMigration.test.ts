@@ -137,6 +137,7 @@ describe("V2 preview upgrade", () => {
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
           [230, "VerificationRuns"],
+          [231, "ScheduledTaskSilentWhenNoOp"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -245,6 +246,7 @@ describe("V2 preview upgrade", () => {
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
             { name: "VerificationRuns" },
+            { name: "ScheduledTaskSilentWhenNoOp" },
           ],
         );
         assert.deepStrictEqual(
@@ -369,6 +371,7 @@ describe("V2 preview upgrade", () => {
                 [228, "SharedSessionSubagentIndexes"],
                 [229, "LaunchNotices"],
                 [230, "VerificationRuns"],
+                [231, "ScheduledTaskSilentWhenNoOp"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -461,6 +464,7 @@ describe("V2 preview upgrade", () => {
                 [228, "SharedSessionSubagentIndexes"],
                 [229, "LaunchNotices"],
                 [230, "VerificationRuns"],
+                [231, "ScheduledTaskSilentWhenNoOp"],
               ],
         );
         assert.deepStrictEqual(
@@ -557,6 +561,7 @@ describe("V2 preview upgrade", () => {
             { name: "SharedSessionSubagentIndexes" },
             { name: "LaunchNotices" },
             { name: "VerificationRuns" },
+            { name: "ScheduledTaskSilentWhenNoOp" },
           ],
         );
         assert.deepStrictEqual(
@@ -754,6 +759,7 @@ describe("V2 preview upgrade", () => {
         [228, "SharedSessionSubagentIndexes"],
         [229, "LaunchNotices"],
         [230, "VerificationRuns"],
+        [231, "ScheduledTaskSilentWhenNoOp"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -1012,6 +1018,7 @@ describe("V2 preview upgrade", () => {
         [228, "SharedSessionSubagentIndexes"],
         [229, "LaunchNotices"],
         [230, "VerificationRuns"],
+        [231, "ScheduledTaskSilentWhenNoOp"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
