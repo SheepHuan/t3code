@@ -82,6 +82,16 @@ export const PersistedMilestoneToken = Schema.Struct({
 });
 export type PersistedMilestoneToken = typeof PersistedMilestoneToken.Type;
 
+export const PersistedDeferredLocalHold = Schema.Struct({
+  targetThreadId: ThreadId,
+  targetTitle: Schema.String,
+  summary: Schema.String,
+  detail: Schema.NullOr(Schema.String),
+  createdAtMs: Schema.Number,
+  updatedSeq: Schema.Number,
+});
+export type PersistedDeferredLocalHold = typeof PersistedDeferredLocalHold.Type;
+
 export const InboxState = Schema.Struct({
   version: Schema.Literal(INBOX_STATE_VERSION),
   entries: Schema.Array(PersistedInboxEntry),
@@ -89,6 +99,7 @@ export const InboxState = Schema.Struct({
   botLaunchedThreadIds: Schema.optional(Schema.Array(ThreadId)),
   suppressedCompletionWakeThreadIds: Schema.optional(Schema.Array(ThreadId)),
   deferredLocalThreadIds: Schema.optional(Schema.Array(ThreadId)),
+  deferredLocalHolds: Schema.optional(Schema.Array(PersistedDeferredLocalHold)),
 });
 export type InboxState = typeof InboxState.Type;
 

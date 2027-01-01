@@ -610,8 +610,13 @@ export default defineConfig({
         rules: { "effecttsgo/global-json-in-effect": "off" },
       },
       {
-        // Plain JavaScript, the standalone browser extension, and the hot-update worker are outside Effect.
-        files: ["**/*.{js,cjs,mjs,jsx}", "apps/browser-extension/**", "infra/hot-update/**"],
+        // Plain JavaScript, the standalone browser extension, and standalone Cloudflare Workers are outside Effect.
+        files: [
+          "**/*.{js,cjs,mjs,jsx}",
+          "apps/browser-extension/**",
+          "infra/hot-update/**",
+          "infra/relay/**",
+        ],
         rules: Object.fromEntries(Object.keys(EFFECT_RULES).map((rule) => [rule, "off" as const])),
       },
       {

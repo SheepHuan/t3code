@@ -272,6 +272,7 @@ const make = Effect.gen(function* () {
             expectedStatus: run.status,
             patch: {
               status: "cancelled",
+              pauseMessage: null,
               latestReasonCode: reason,
               ...(run.mode === "verify_only" && run.staleReason !== "spec_changed"
                 ? { staleReason: "workspace_changed" as const }
@@ -816,6 +817,7 @@ const make = Effect.gen(function* () {
                     violatedPaths: [],
                     reasonCode: null,
                     decision: null,
+                    decisionMessage: null,
                     passed: null,
                     checks: [],
                     finishedAt: null,
