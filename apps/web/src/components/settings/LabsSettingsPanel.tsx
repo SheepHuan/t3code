@@ -19,6 +19,7 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { RemoteBrowsingSettings } from "./RemoteBrowsingSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingsNumberStepper } from "./SettingsNumberStepper";
 import { PersonalPromptsRow } from "./PersonalPromptsRow";
@@ -49,6 +50,7 @@ export function LabsSettingsPanel() {
     <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection {...subsection("beta")}>
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
+        <RemoteBrowsingSettings />
         <MeituanIntegrationBetaRow />
         <PersonalPromptsRow />
       </SettingsSection>

@@ -28,6 +28,7 @@ import {
   ProjectId,
   RuntimeRequestId,
   ThreadId,
+  VerificationRunId,
   WorkItem,
   WorkItemId,
   botLaneThreadIdFor,
@@ -67,6 +68,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as BotHttp from "../assistant/http.ts";
 import { readLocalBotDiagnostics } from "../assistant/botDiagnosticsLocal.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -102,14 +104,12 @@ import { decodeInboxState } from "../assistant/botPersistedSchemas.ts";
 import * as BotWatchdogService from "../assistant/BotWatchdogService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -908,6 +908,7 @@ function makeServiceLayers(input: {
       performAction: () => Effect.die("unused"),
       isCircuitOpen: () => Effect.succeed(false),
       isMuted: () => Effect.succeed(false),
+      getLaneWatchdogState: () => Effect.succeed(null),
     }),
   );
   const laneLayer = Layer.succeed(
@@ -1136,6 +1137,7 @@ describe("readBotDiagnostics", () => {
       const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
       const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
       const workItemsLayer = WorkItems.layer.pipe(
+        Layer.provide(verificationCheckpoints),
         Layer.provide(
           Layer.mergeAll(
             settingsLayer,
@@ -1146,8 +1148,6 @@ describe("readBotDiagnostics", () => {
             Layer.succeed(ThreadIssueService.ThreadIssueService, {} as never),
             Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
             Layer.succeed(TextGeneration.TextGeneration, {} as never),
-            Layer.succeed(CheckpointService.CheckpointServiceV2, {} as never),
-            Layer.succeed(VcsProcess.VcsProcess, {} as never),
           ),
         ),
         Layer.provide(DocumentText.layer),
@@ -1216,7 +1216,7 @@ describe("readBotDiagnostics", () => {
   );
 
   it.effect(
-    "aligns supervised thread counts with lane eligibility: null bot thread, settled and workflow runs",
+    "aligns supervised thread counts with lane eligibility: null bot thread, settled, workflow and verification runs",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1244,12 +1244,19 @@ describe("readBotDiagnostics", () => {
           id: ThreadId.make("thread:workflow"),
           workflowRun: { runId: "run:1" } as never,
         } as Partial<OrchestrationV2ThreadShell>);
+        const verificationShell = makeShell({
+          id: ThreadId.make("thread:verification"),
+          verificationRun: {
+            runId: VerificationRunId.make("verification:1"),
+            workItemId: WorkItemId.make("work:1"),
+          },
+        });
 
         const mixed = yield* readBotDiagnostics().pipe(
           Effect.provide(
             makeServiceLayers({
               ...shared,
-              shells: [pendingShell, toolShell, settledShell, workflowShell],
+              shells: [pendingShell, toolShell, settledShell, workflowShell, verificationShell],
             }),
           ),
         );
@@ -1285,6 +1292,7 @@ describe("readBotDiagnostics", () => {
         const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
         const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(
             Layer.mergeAll(
               settingsLayer,
@@ -1295,8 +1303,6 @@ describe("readBotDiagnostics", () => {
               Layer.succeed(ThreadIssueService.ThreadIssueService, {} as never),
               Layer.succeed(ProjectStore.ProjectStoreV2, {} as never),
               Layer.succeed(TextGeneration.TextGeneration, {} as never),
-              Layer.succeed(CheckpointService.CheckpointServiceV2, {} as never),
-              Layer.succeed(VcsProcess.VcsProcess, {} as never),
             ),
           ),
           Layer.provide(DocumentText.layer),

@@ -5,7 +5,7 @@ export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`ALTER TABLE auth_pairing_links ADD COLUMN connect_account TEXT`;
   yield* sql`ALTER TABLE auth_sessions ADD COLUMN connect_account TEXT`;
-  // Unattributed messages cannot be backfilled from role or thread ownership.
+  // Never backfill authorship from a message's role or its thread's owner.
   yield* sql`CREATE TABLE personal_prompts (
     message_id TEXT PRIMARY KEY NOT NULL,
     thread_id TEXT NOT NULL,

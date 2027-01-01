@@ -1902,6 +1902,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
+  scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
@@ -2401,6 +2402,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("user_message"),
       messageId: MessageId,
       scheduledTaskId: Schema.optional(ScheduledTaskId),
+      scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
@@ -3857,6 +3859,7 @@ export const OrchestrationV2Command = Schema.Union([
         context: Schema.optional(OrchestrationMessageContext),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
+        scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
         senderThreadId: Schema.optional(ThreadId),
         linkedSender: Schema.optional(OrchestrationV2LinkedSender),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
@@ -4091,6 +4094,26 @@ export const OrchestrationV2Command = Schema.Union([
         repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
       }),
     ),
+    /**
+     * With `!watching`, skip the stop when the link's active watch started at a different time,
+     * so a stop based on an older read never clears a newly started watch.
+     */
+    expectedWatchStartedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop when the active watch was requested or renewed at a
+     * different time, so a stop never clears a watch the user just extended.
+     */
+    expectedWatchRequestedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop unless this other thread still actively watches the same
+     * pull request; checked under both thread locks so a concurrent cancel cannot be outrun.
+     */
+    requireActiveWatchOnThreadId: Schema.optional(ThreadId),
+    /**
+     * With `!watching`, skip the stop when the active watch has auto-merge armed, so a concurrent
+     * user decision is never cleared.
+     */
+    skipIfAutoMerge: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
@@ -4150,6 +4173,7 @@ export const OrchestrationV2Command = Schema.Union([
     guestMessageId: Schema.optional(GuestMessageId),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
+    scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
