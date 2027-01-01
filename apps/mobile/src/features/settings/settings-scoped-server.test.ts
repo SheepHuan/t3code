@@ -1,3 +1,4 @@
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import {
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
@@ -7,7 +8,6 @@ import {
   type ServerConfig,
   type ServerSettings,
 } from "@t3tools/contracts";
-import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
