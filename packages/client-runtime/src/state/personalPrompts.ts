@@ -5,6 +5,7 @@ import {
   EnvironmentAuthInvalidError,
   EnvironmentOperationForbiddenError,
   EnvironmentScopeRequiredError,
+  type PersonalPromptResult,
   type PersonalPromptRow,
   type PersonalPromptWrite,
   type ProjectId,
@@ -48,6 +49,7 @@ type State = {
   more: boolean;
   busy: boolean;
   editing: { name: string; body: string } | null;
+  conflict: NonNullable<PersonalPromptResult["conflict"]> | null;
 };
 const initial: State = {
   scope: "project",
@@ -60,6 +62,7 @@ const initial: State = {
   more: false,
   busy: false,
   editing: null,
+  conflict: null,
 };
 
 // Private results belong only to one open picker, never a persistent query or shell cache.
@@ -175,8 +178,7 @@ export function createPersonalPromptBrowser(options: {
     if (result._tag === "Failure") {
       if (denied(squashAtomCommandFailure(result))) invalidate();
       else update({ issue: "preview" });
-    } else if (result.value.unavailable)
-      update({ ...initial, query: state.query, scope: state.scope, status: "failed" });
+    } else if (result.value.unavailable) invalidate();
     else update({ body: result.value.body });
   };
 
@@ -196,7 +198,8 @@ export function createPersonalPromptBrowser(options: {
         if (!live(signal)) return;
         const next = new Map<EnvironmentId, number>();
         const rows = new Map(state.rows.map((row) => [row.digest, row]));
-        let failed = scope === "project" ? 0 : missing;
+        // A failed environment has no next cursor. Only a fresh search can clear its gap.
+        let partial = (more && state.status === "partial") || (scope !== "project" && missing > 0);
         const results = await Promise.all(
           sources.map(async (target) => {
             const offset = pages.get(target.environmentId);
@@ -225,7 +228,7 @@ export function createPersonalPromptBrowser(options: {
                   if (row.target.environmentId === target.environmentId) rows.delete(key);
                 }
               }
-              failed++;
+              partial = true;
               return null;
             }
             if (result.value.more)
@@ -256,7 +259,7 @@ export function createPersonalPromptBrowser(options: {
           more: next.size > 0,
           busy: false,
           selected,
-          status: !more && !results.some(Boolean) ? "failed" : failed ? "partial" : "ready",
+          status: !more && !results.some(Boolean) ? "failed" : partial ? "partial" : "ready",
         });
         if (sorted.length) void preview(selected);
       },
@@ -313,7 +316,18 @@ export function createPersonalPromptBrowser(options: {
     retry,
     more: () => search(state.query, state.scope, true),
     edit: (editing: State["editing"]) => {
-      if (live(pending.signal) && !state.busy) update({ editing, issue: null });
+      if (!live(pending.signal) || state.busy) return;
+      if (!editing && state.conflict) return retry();
+      update({ editing, issue: null });
+    },
+    reloadFavorite: () => {
+      const latest = state.conflict;
+      if (!latest || state.busy || !live(pending.signal)) return;
+      update({
+        editing: { name: latest.name, body: latest.body },
+        conflict: null,
+        issue: null,
+      });
     },
     apply: async (
       change: Change,
@@ -348,7 +362,24 @@ export function createPersonalPromptBrowser(options: {
         if (denied(squashAtomCommandFailure(result))) return invalidate();
         update({ busy: false, issue: change.type === "insert" ? "preview" : "save" });
       } else if (result.value.unavailable) {
-        update({ ...initial, scope: state.scope, query: state.query, status: "failed" });
+        invalidate();
+      } else if (result.value.conflict) {
+        const latest = result.value.conflict;
+        update({
+          rows: state.rows.map((item) =>
+            item === row
+              ? {
+                  ...item,
+                  name: latest.name,
+                  revision: latest.revision,
+                  snippet: latest.body.slice(0, 180),
+                }
+              : item,
+          ),
+          body: latest.body,
+          conflict: latest,
+          busy: false,
+        });
       } else if (change.type === "insert") {
         if (result.value.body !== state.body || !draftValid() || !insert?.(state.body)) {
           update({ busy: false, issue: "draft" });

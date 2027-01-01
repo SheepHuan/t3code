@@ -266,11 +266,20 @@ const make = Effect.gen(function* () {
       const { digest, messageId, revision } = request;
       const [source] = yield* sql<{
         body: string;
-      }>`SELECT ${revision === null ? sql`p.body` : sql`f.body`} AS body
+        name: string;
+        revision: string | null;
+      }>`SELECT ${revision === null ? sql`p.body, '' AS name, NULL AS revision` : sql`f.body, f.name, f.revision`}
       ${revision === null ? eligible : readableFavorite}
-      AND p.message_id = ${messageId} AND p.digest = ${digest} AND threads.project_id = ${request.projectId}
-      ${revision === null ? sql`` : sql`AND f.revision = ${revision}`}`;
+      AND p.message_id = ${messageId} AND p.digest = ${digest} AND threads.project_id = ${request.projectId}`;
       if (!source) return unavailable;
+      if (source.revision !== revision) {
+        if (request.type !== "write" || request.change.type !== "edit" || source.revision === null)
+          return unavailable;
+        return {
+          ...empty,
+          conflict: { revision: source.revision, name: source.name, body: source.body },
+        };
+      }
       if (request.type !== "write") return { ...empty, body: source.body };
       const { change } = request;
       const now = DateTime.formatIso(yield* DateTime.now);

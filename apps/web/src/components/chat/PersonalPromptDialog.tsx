@@ -55,7 +55,7 @@ export default function PersonalPromptDialog({
     }),
   );
   const state = useSyncExternalStore(browser.subscribe, browser.snapshot);
-  const { rows, selected, scope, query, status, editing, body, issue, busy } = state;
+  const { rows, selected, scope, query, status, editing, body, issue, busy, conflict } = state;
   const current = rows[selected];
   const insert = () => void browser.apply({ type: "insert" }, target.valid, onInsert);
   const handleKeys = (event: KeyboardEvent) => {
@@ -154,6 +154,14 @@ export default function PersonalPromptDialog({
               )}
             </div>
           )}
+          {conflict && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span>{gt`This favorite changed on another device. Your edits are not saved.`}</span>
+              <Button size="sm" variant="outline" disabled={busy} onClick={browser.reloadFavorite}>
+                {gt`Reload latest`}
+              </Button>
+            </div>
+          )}
           {current && (
             <div className="grid h-[min(46dvh,24rem)] min-h-0 grid-rows-2 gap-3 sm:grid-cols-[2fr_3fr] sm:grid-rows-1">
               <div
@@ -213,6 +221,13 @@ export default function PersonalPromptDialog({
               <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto border-t pt-3 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
                 {editing ? (
                   <div data-privacy="message" className="flex flex-col gap-3">
+                    {conflict && (
+                      <div className="max-h-32 shrink-0 overflow-auto border-b pb-2 text-sm">
+                        <strong>{gt`Latest saved version`}</strong>
+                        <div className="wrap-anywhere">{conflict.name}</div>
+                        <pre className="whitespace-pre-wrap wrap-anywhere">{conflict.body}</pre>
+                      </div>
+                    )}
                     <Input
                       aria-label={gt`Favorite name`}
                       placeholder={gt`Favorite name`}
@@ -266,7 +281,9 @@ export default function PersonalPromptDialog({
                       editing.body.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
                     }
                     onClick={() => void browser.apply({ type: "edit", ...editing }, target.valid)}
-                  >{gt`Save`}</Button>
+                  >
+                    {conflict ? gt`Save my version` : gt`Save`}
+                  </Button>
                 </>
               ) : (
                 <>

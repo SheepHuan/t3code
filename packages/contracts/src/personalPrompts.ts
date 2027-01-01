@@ -54,6 +54,14 @@ export const PersonalPromptResult = Schema.Struct({
   more: Schema.Boolean,
   body: Schema.NullOr(Schema.String),
   unavailable: Schema.Boolean,
+  /** Only returned to an editor whose original source is still readable. */
+  conflict: Schema.optionalKey(
+    Schema.Struct({
+      revision: Schema.String,
+      name: Schema.String,
+      body: Schema.String,
+    }),
+  ),
 });
 export type PersonalPromptResult = typeof PersonalPromptResult.Type;
 

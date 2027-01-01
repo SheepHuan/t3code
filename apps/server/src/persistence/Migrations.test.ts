@@ -872,20 +872,22 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("upgrades from 227 through silent_when_no_op and personal prompts", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 227 });
-      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 231 }), [
-        [228, "SharedSessionSubagentIndexes"],
-        [229, "LaunchNotices"],
-        [230, "VerificationRuns"],
-        [231, "ScheduledTaskSilentWhenNoOp"],
-      ]);
-      assert.deepStrictEqual(yield* runMigrations(), [[232, "PersonalPrompts"]]);
-      assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
-      assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
-      const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
+  it.effect(
+    "upgrades from 227 to 232 with shared-session indexes, launch notices, verification runs, silent_when_no_op and personal prompts",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 227 });
+        assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 231 }), [
+          [228, "SharedSessionSubagentIndexes"],
+          [229, "LaunchNotices"],
+          [230, "VerificationRuns"],
+          [231, "ScheduledTaskSilentWhenNoOp"],
+        ]);
+        assert.deepStrictEqual(yield* runMigrations(), [[232, "PersonalPrompts"]]);
+        assert.deepStrictEqual(yield* sql`SELECT owner FROM personal_prompts`, []);
+        assert.deepStrictEqual(yield* sql`SELECT revision FROM personal_prompt_favorites`, []);
+        const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql
         FROM sqlite_master
         WHERE type = 'index'
@@ -895,41 +897,41 @@ describe("runMigrations", () => {
           )
         ORDER BY name
       `;
-      assert.deepStrictEqual(
-        indexes.map((row) => row.name),
-        [
-          "orchestration_v2_projection_provider_threads_session_idx",
-          "orchestration_v2_projection_subagents_provider_thread_idx",
-        ],
-      );
-      assert.include(indexes[0]!.sql, "(provider_session_id, provider_thread_id)");
-      assert.include(indexes[1]!.sql, "(provider_thread_id, thread_id)");
+        assert.deepStrictEqual(
+          indexes.map((row) => row.name),
+          [
+            "orchestration_v2_projection_provider_threads_session_idx",
+            "orchestration_v2_projection_subagents_provider_thread_idx",
+          ],
+        );
+        assert.include(indexes[0]!.sql, "(provider_session_id, provider_thread_id)");
+        assert.include(indexes[1]!.sql, "(provider_thread_id, thread_id)");
 
-      const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(launch_notices)`;
-      assert.deepStrictEqual(
-        columns.map((column) => column.name),
-        [
-          "notice_key",
-          "caller_thread_id",
-          "environment_id",
-          "thread_id",
-          "project_id",
-          "run_id",
-          "link",
-          "expires_at",
-        ],
-      );
+        const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(launch_notices)`;
+        assert.deepStrictEqual(
+          columns.map((column) => column.name),
+          [
+            "notice_key",
+            "caller_thread_id",
+            "environment_id",
+            "thread_id",
+            "project_id",
+            "run_id",
+            "link",
+            "expires_at",
+          ],
+        );
 
-      const scheduledTaskColumns = yield* sql<{
-        readonly name: string;
-        readonly dflt_value: string | null;
-      }>`PRAGMA table_info(scheduled_tasks)`;
-      const silentColumn = scheduledTaskColumns.find(
-        (column) => column.name === "silent_when_no_op",
-      );
-      assert.isDefined(silentColumn);
-      assert.strictEqual(silentColumn!.dflt_value, "0");
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        const scheduledTaskColumns = yield* sql<{
+          readonly name: string;
+          readonly dflt_value: string | null;
+        }>`PRAGMA table_info(scheduled_tasks)`;
+        const silentColumn = scheduledTaskColumns.find(
+          (column) => column.name === "silent_when_no_op",
+        );
+        assert.isDefined(silentColumn);
+        assert.strictEqual(silentColumn!.dflt_value, "0");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect(
