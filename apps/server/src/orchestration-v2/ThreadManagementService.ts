@@ -1644,7 +1644,9 @@ const make = Effect.gen(function* () {
       if (input.runId === undefined && untilDelegatedWorkSettled && current.status === "queued") {
         if (
           chain.length >= WAIT_RUN_WINDOW &&
-          !latestExecutedRun(chain.filter((run) => run.providerInstanceId === current.providerInstanceId))
+          !latestExecutedRun(
+            chain.filter((run) => run.providerInstanceId === current.providerInstanceId),
+          )
         )
           chain = yield* readRunsWith(undefined);
         const { limitedRunIds } = yield* orchestrator

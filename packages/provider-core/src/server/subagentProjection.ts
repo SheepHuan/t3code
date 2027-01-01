@@ -522,9 +522,7 @@ export function delegatedTaskProgress(
   // Held wakes wait on nobody, but a held message the user wrote is the child's next work.
   const userRunIds = new Set(
     projection.messages.flatMap((message) =>
-      isDelegatedUserInput(message) && message.runId !== null
-        ? [message.runId]
-        : [],
+      isDelegatedUserInput(message) && message.runId !== null ? [message.runId] : [],
     ),
   );
   const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));

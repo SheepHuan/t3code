@@ -278,7 +278,8 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "limitRecovery"
   | "verificationRun"
   | "snoozedUntil"
-> & Partial<Pick<OrchestrationV2ThreadShell, "lineage">>;
+> &
+  Partial<Pick<OrchestrationV2ThreadShell, "lineage">>;
 
 type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
 
