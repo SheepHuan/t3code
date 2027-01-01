@@ -289,6 +289,9 @@
   "06a6837ef2355d03": "Checking saved environments on this device.",
   "06a7fffc198abffc": "Other",
   "06ac784d765d010d": "Local branch",
+  "090f28246616c1e5": "Hide preview",
+  "4d7fa97d9e1ed86d": "Preview selected changes",
+  "459ceffed54870e5": "Some selected changes are missing from this preview.",
   "06b52c7c27f85367": "Slack template",
   "06bd129e80b77a63": "No environments selected; this skill will stay inactive until at least one environment is chosen.",
   "06c05507ccb611cb": [
@@ -1014,6 +1017,8 @@
   "173fdc5b4643db9d": "Not installed on this machine.",
   "174da279cacdcdae": "More menu",
   "1760c55a7a195c2c": "clone cache",
+  "427c3fd406560dff": "colorblind",
+  "3e97b85dbe7cd3ff": "review",
   "1772cf06f647b1bf": "Voice recording was interrupted.",
   "1775821f0139c131": "Could not update supervision",
   "178bd873eaeb52d1": "On",
@@ -1704,6 +1709,12 @@
   "2189bcdd474b5bc9": "Clone",
   "218e27e503f25235": "Reviews approved",
   "21909c9df33e218b": "Actions",
+  "fe215b38cb1b07f6": "Red & green",
+  "18b4948181700915": "Blue & orange",
+  "4558e210cfcf4cc7": "These settings apply only to this device.",
+  "aa0ab5e60ad6bd78": "Ignore whitespace",
+  "7267dc807654505a": "Collapse files by default",
+  "7be755d463d8e89c": "Diff colors",
   "219dc1b1762b8f07": [
     "Watch ",
     [
@@ -5213,6 +5224,7 @@
   "643be3611cc2511b": "Speech recognition could not process the complete recording. No text was added. Retry dictation.",
   "643c9b87c32198a6": "Agent has control",
   "643ce90b70e3e880": "Worktrees",
+  "f3a2a928169c154f": "Diffs",
   "643f82a656804ba7": [
     [
       "count",
@@ -13040,6 +13052,7 @@
   "74d6b9ca562dc3a8": "Prepares a new thread’s worktree while you type (deleted after five minutes if unsent). On a Mac, also clones new worktrees from a cached checkout, which is deleted when you turn this off.",
   "ead55509946ea5e7": "Choose a project for what you shared",
   "eaddaf7b04ab7acf": "This diff is too large to show in full.",
+  "ac5b355a33b5434a": "Whitespace changes hidden.",
   "eae1124565a84f49": ["Paired ", ["date"]],
   "eae67ee55f02ba4a": "Rolled back",
   "eae9326573d40595": "Always ask",
