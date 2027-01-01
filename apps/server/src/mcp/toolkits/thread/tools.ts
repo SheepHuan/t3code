@@ -114,6 +114,7 @@ const commandTool = {
 };
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
+  messageVersion: NonNegativeInt,
   text: Schema.String,
   truncated: Schema.Boolean,
 });
@@ -121,7 +122,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage queued messages (default: this thread). `reorder` before `beforeRunId` (null=end); writes fail once unqueued. `promote_to_steer`: only with explicit user approval to stop the current turn for the first queued skill, pass list's targetRunId and activeAttemptId as restartForSkillAttemptId.",
+    "Manage queued messages (default: this thread). `reorder` before `beforeRunId` (null=end). `promote_to_steer` steers. `restart_for_skill` stops the turn for the first queued skill only with explicit user approval. Pass list's targetRunId, activeAttemptId as restartForSkillAttemptId and the item's messageVersion. If stale, ask again before retrying.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -129,6 +130,7 @@ const QueueTool = Tool.make("t3_queue", {
       "cancel",
       "reorder",
       "promote_to_steer",
+      "restart_for_skill",
     ]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -137,6 +139,7 @@ const QueueTool = Tool.make("t3_queue", {
     beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),
     restartForSkillAttemptId: Schema.optional(RunAttemptId),
+    messageVersion: Schema.optional(NonNegativeInt),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
   }),

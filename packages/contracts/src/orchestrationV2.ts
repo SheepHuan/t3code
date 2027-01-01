@@ -1048,7 +1048,7 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
-export const SKILL_REQUIRES_NEW_TURN_CODE = "skill_requires_new_turn";
+export const SKILL_REQUIRES_NEW_TURN_CODE = "skill_requires_versioned_restart";
 /** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
 export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
@@ -1900,8 +1900,11 @@ export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMedi
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
+  /** Absent until the first queue edit. Even edits within one clock tick invalidate consent. */
+  queuedEditVersion: Schema.optional(PositiveInt),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
+  scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
@@ -2401,6 +2404,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("user_message"),
       messageId: MessageId,
       scheduledTaskId: Schema.optional(ScheduledTaskId),
+      scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
@@ -3857,6 +3861,7 @@ export const OrchestrationV2Command = Schema.Union([
         context: Schema.optional(OrchestrationMessageContext),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
+        scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
         senderThreadId: Schema.optional(ThreadId),
         linkedSender: Schema.optional(OrchestrationV2LinkedSender),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
@@ -4091,6 +4096,26 @@ export const OrchestrationV2Command = Schema.Union([
         repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
       }),
     ),
+    /**
+     * With `!watching`, skip the stop when the link's active watch started at a different time,
+     * so a stop based on an older read never clears a newly started watch.
+     */
+    expectedWatchStartedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop when the active watch was requested or renewed at a
+     * different time, so a stop never clears a watch the user just extended.
+     */
+    expectedWatchRequestedAt: Schema.optional(IsoDateTime),
+    /**
+     * With `!watching`, skip the stop unless this other thread still actively watches the same
+     * pull request; checked under both thread locks so a concurrent cancel cannot be outrun.
+     */
+    requireActiveWatchOnThreadId: Schema.optional(ThreadId),
+    /**
+     * With `!watching`, skip the stop when the active watch has auto-merge armed, so a concurrent
+     * user decision is never cleared.
+     */
+    skipIfAutoMerge: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
@@ -4148,6 +4173,7 @@ export const OrchestrationV2Command = Schema.Union([
     guestMessageId: Schema.optional(GuestMessageId),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
+    scheduledTaskSilentWhenNoOp: Schema.optional(Schema.Boolean),
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
@@ -4244,9 +4270,20 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
-    /** Explicit consent to interrupt only this attempt for the skill at the head of the queue. */
+    /** Decoded only to reject attempt-only confirmations from older clients. */
     restartForSkillAttemptId: Schema.optional(RunAttemptId),
     /** A scheduled task's own promotion: refused unless it steers the turn as is. */
+    unattended: Schema.optional(Schema.Boolean),
+  }),
+  // A distinct command keeps older servers from ignoring the version and acting on stale consent.
+  Schema.Struct({
+    type: Schema.Literal("queued-message.restart-for-skill"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    queuedRunId: RunId,
+    targetRunId: RunId,
+    restartForSkillAttemptId: RunAttemptId,
+    expectedMessageVersion: NonNegativeInt,
     unattended: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({

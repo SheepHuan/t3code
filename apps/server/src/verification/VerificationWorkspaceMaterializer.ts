@@ -221,8 +221,8 @@ const make = Effect.gen(function* () {
           continue;
         const existing = yield* (
           refName !== null
-            ? sql`SELECT 1 FROM verification_resource_cleanups WHERE run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name = ${refName} LIMIT 1`
-            : sql`SELECT 1 FROM verification_resource_cleanups WHERE run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name IS NULL LIMIT 1`
+            ? sql`SELECT 1 FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name = ${refName} LIMIT 1`
+            : sql`SELECT 1 FROM verification_resource_cleanups WHERE cleaned_at IS NULL AND run_id = ${runId} AND kind = ${entry.kind} AND target_path = ${targetPath} AND ref_name IS NULL LIMIT 1`
         ).pipe(Effect.mapError(persistence));
         if (existing.length > 0) continue;
         const id = yield* random.uuidV4();

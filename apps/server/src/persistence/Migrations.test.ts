@@ -867,7 +867,7 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "upgrades from 227 to 230 with shared-session indexes, launch notices and verification runs",
+    "upgrades from 227 to 231 with shared-session indexes, launch notices, verification runs and silent_when_no_op",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -876,6 +876,7 @@ describe("runMigrations", () => {
           [228, "SharedSessionSubagentIndexes"],
           [229, "LaunchNotices"],
           [230, "VerificationRuns"],
+          [231, "ScheduledTaskSilentWhenNoOp"],
         ]);
         const indexes = yield* sql<{ readonly name: string; readonly sql: string }>`
         SELECT name, sql
@@ -911,6 +912,16 @@ describe("runMigrations", () => {
             "expires_at",
           ],
         );
+
+        const scheduledTaskColumns = yield* sql<{
+          readonly name: string;
+          readonly dflt_value: string | null;
+        }>`PRAGMA table_info(scheduled_tasks)`;
+        const silentColumn = scheduledTaskColumns.find(
+          (column) => column.name === "silent_when_no_op",
+        );
+        assert.isDefined(silentColumn);
+        assert.strictEqual(silentColumn!.dflt_value, "0");
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunAttemptId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -167,6 +168,23 @@ it.effect("t3_queue edit keeps the context a person attached to the waiting mess
 
     // The machine is a word of the old sentence, so it stays out.
     expect(yield* edit("Run the tests")).toBe(`Run the tests\n\n${build} ${tests}`);
+    const entries = yield* toolkit
+      .handle("t3_queue", { action: "list", threadId })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(entries.at(-1)?.result).toMatchObject({ items: [{ queuedRunId, messageVersion: 1 }] });
+    const missingVersion = yield* toolkit
+      .handle("t3_queue", {
+        action: "restart_for_skill",
+        threadId,
+        queuedRunId,
+        targetRunId: runs.find((run) => run.userMessageId === "active")!.id,
+        restartForSkillAttemptId: RunAttemptId.make("attempt"),
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(missingVersion.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: "This action needs `messageVersion`.",
+    });
     expect(yield* edit(`Fix ${tests} first`)).toBe(`Fix ${tests} first\n\n${build}`);
     expect(yield* edit(`${build}, then ${tests}`)).toBe(`${build}, then ${tests}`);
     // An empty edit stays refused instead of sending the links alone.

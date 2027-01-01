@@ -354,6 +354,7 @@ export const Thread = {
     options: {
       readonly unattended?: boolean;
       readonly restartForSkill?: "current" | RunAttemptId;
+      readonly expectedMessageVersion?: number;
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -376,14 +377,25 @@ export const Thread = {
               `Thread.promoteQueued: ${tid} has no active attempt`,
             )
           : options.restartForSkill;
-      return {
-        type: "queued-message.promote-to-steer" as const,
+      const common = {
         commandId: ctx.nextCommandId("promote-queued"),
         threadId: tid,
         queuedRunId: queued,
         targetRunId,
-        ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      };
+      if (restartForSkillAttemptId !== undefined && options.expectedMessageVersion !== undefined) {
+        return {
+          ...common,
+          type: "queued-message.restart-for-skill" as const,
+          restartForSkillAttemptId,
+          expectedMessageVersion: options.expectedMessageVersion,
+        };
+      }
+      return {
+        ...common,
+        type: "queued-message.promote-to-steer" as const,
+        ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
       };
     }),
   }),

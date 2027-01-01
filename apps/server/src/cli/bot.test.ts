@@ -28,6 +28,7 @@ import {
   ProjectId,
   RuntimeRequestId,
   ThreadId,
+  VerificationRunId,
   WorkItem,
   WorkItemId,
   botLaneThreadIdFor,
@@ -67,6 +68,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
+import { verificationCheckpoints } from "../../testkit/VerificationFixtures.ts";
 import * as BotHttp from "../assistant/http.ts";
 import { readLocalBotDiagnostics } from "../assistant/botDiagnosticsLocal.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -906,6 +908,7 @@ function makeServiceLayers(input: {
       performAction: () => Effect.die("unused"),
       isCircuitOpen: () => Effect.succeed(false),
       isMuted: () => Effect.succeed(false),
+      getLaneWatchdogState: () => Effect.succeed(null),
     }),
   );
   const laneLayer = Layer.succeed(
@@ -1134,6 +1137,7 @@ describe("readBotDiagnostics", () => {
       const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
       const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
       const workItemsLayer = WorkItems.layer.pipe(
+        Layer.provide(verificationCheckpoints),
         Layer.provide(
           Layer.mergeAll(
             settingsLayer,
@@ -1212,7 +1216,7 @@ describe("readBotDiagnostics", () => {
   );
 
   it.effect(
-    "aligns supervised thread counts with lane eligibility: null bot thread, settled and workflow runs",
+    "aligns supervised thread counts with lane eligibility: null bot thread, settled, workflow and verification runs",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1240,12 +1244,19 @@ describe("readBotDiagnostics", () => {
           id: ThreadId.make("thread:workflow"),
           workflowRun: { runId: "run:1" } as never,
         } as Partial<OrchestrationV2ThreadShell>);
+        const verificationShell = makeShell({
+          id: ThreadId.make("thread:verification"),
+          verificationRun: {
+            runId: VerificationRunId.make("verification:1"),
+            workItemId: WorkItemId.make("work:1"),
+          },
+        });
 
         const mixed = yield* readBotDiagnostics().pipe(
           Effect.provide(
             makeServiceLayers({
               ...shared,
-              shells: [pendingShell, toolShell, settledShell, workflowShell],
+              shells: [pendingShell, toolShell, settledShell, workflowShell, verificationShell],
             }),
           ),
         );
@@ -1281,6 +1292,7 @@ describe("readBotDiagnostics", () => {
         const sqliteLayer = SqlitePersistence.layerFromPath(path.join(userdata, "statev2.sqlite"));
         const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
         const workItemsLayer = WorkItems.layer.pipe(
+          Layer.provide(verificationCheckpoints),
           Layer.provide(
             Layer.mergeAll(
               settingsLayer,

@@ -1283,20 +1283,28 @@ const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
 export function queuedSkillRestart(
   error: unknown,
   activeRun: ThreadStructure["runs"][number] | null | undefined,
+  message: ThreadStructure["messages"][number] | undefined,
   resolve: M,
 ) {
-  // Only a server that supports attempt-bound interruption returns this code.
+  // Older servers can bind consent to an attempt but not to an edit of the queued message.
   if (
     !isDispatchCommandError(error) ||
     error.commandType !== "queued-message.promote-to-steer" ||
     error.code !== SKILL_REQUIRES_NEW_TURN_CODE ||
+    message === undefined ||
     activeRun?.status !== "running" ||
     !activeRun.activeAttemptId
   ) {
     return null;
   }
   return {
-    input: { targetRunId: activeRun.id, restartForSkillAttemptId: activeRun.activeAttemptId },
+    input: {
+      targetRunId: activeRun.id,
+      restartForSkill: {
+        attemptId: activeRun.activeAttemptId,
+        messageVersion: message.queuedEditVersion ?? 0,
+      },
+    },
     title: resolve(msg("Stop the current turn and run this skill now?")),
     message: resolve(
       msg(

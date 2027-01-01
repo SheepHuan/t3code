@@ -83,7 +83,11 @@ export function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
+  return {
+    queuedRunId: run.id,
+    messageVersion: message.queuedEditVersion ?? 0,
+    ...cutQueuedText(message.text, limit),
+  };
 }
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
@@ -667,12 +671,31 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               beforeRunId,
             }));
           }
+          case "restart_for_skill": {
+            const targetRunId = yield* required(input.targetRunId, "targetRunId");
+            const restartForSkillAttemptId = yield* required(
+              input.restartForSkillAttemptId,
+              "restartForSkillAttemptId",
+            );
+            const expectedMessageVersion = yield* required(input.messageVersion, "messageVersion");
+            return yield* dispatch(input.threadId, (common) => ({
+              ...common,
+              type: "queued-message.restart-for-skill",
+              queuedRunId: runId,
+              targetRunId,
+              restartForSkillAttemptId,
+              expectedMessageVersion,
+            }));
+          }
           case "promote_to_steer": {
-            const { restartForSkillAttemptId } = input;
-            const targetRunId =
-              restartForSkillAttemptId === undefined
-                ? input.targetRunId
-                : yield* required(input.targetRunId, "targetRunId");
+            const { targetRunId } = input;
+            if (input.restartForSkillAttemptId !== undefined) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "List the queue and confirm the current skill before using restart_for_skill.",
+              });
+            }
             if (targetRunId === undefined) {
               const { threads, projection } = yield* readThread(input.threadId);
               const steered = yield* threads
@@ -694,7 +717,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-message.promote-to-steer",
               queuedRunId: runId,
               targetRunId,
-              ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
             }));
           }
           default:

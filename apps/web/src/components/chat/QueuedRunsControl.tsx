@@ -216,7 +216,7 @@ export function QueuedRunsControl({
       !canSendRun(entry.startsOwnTurn, entry.stopBlocksPromotion)
     )
       return;
-    await sendQueuedRun(props.environmentId, props.threadId, queuedRunId, activeRun);
+    await sendQueuedRun(props.environmentId, props.threadId, entry, activeRun);
   };
 
   useImperativeHandle(ref, () => ({

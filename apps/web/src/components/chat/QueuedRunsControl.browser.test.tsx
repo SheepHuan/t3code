@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, type ComponentProps } from "react";
@@ -216,14 +217,16 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).not.toBeInTheDocument();
 });
 
-it("only confirms the attempt shown when sending the queued skill", async () => {
+it("only confirms the attempt and message version shown when sending the queued skill", async () => {
   setup();
+  const message = { role: "user", createdAt: DateTime.makeUnsafe(0) };
   const workflow = {
     activeRun: { id: "run:active", status: "running", activeAttemptId: "attempt:first" },
     canPromoteToSteer: true,
     queuedRuns: [
       {
         run: { id: "run:queued", userMessageId: "message:queued" },
+        message: { ...message, text: "$review", queuedEditVersion: 3 },
         text: "$review",
         attachments: [],
       },
@@ -261,6 +264,13 @@ it("only confirms the attempt shown when sending the queued skill", async () => 
   state.workflow = {
     ...workflow,
     activeRun: { ...workflow.activeRun, activeAttemptId: "attempt:next" },
+    queuedRuns: [
+      {
+        ...workflow.queuedRuns[0],
+        text: "$deploy",
+        message: { ...message, text: "$deploy", queuedEditVersion: 4 },
+      },
+    ],
   };
   state.commandResult = AsyncResult.success(undefined);
   await screen.rerender(queue());
@@ -272,7 +282,7 @@ it("only confirms the attempt shown when sending the queued skill", async () => 
       threadId: baseProps.threadId,
       queuedRunId: "run:queued",
       targetRunId: "run:active",
-      restartForSkillAttemptId: "attempt:first",
+      restartForSkill: { attemptId: "attempt:first", messageVersion: 3 },
     },
   });
 });
