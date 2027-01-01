@@ -769,6 +769,13 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "remote-browsing",
+    title: msg("Allow other devices to browse through this machine’s network"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("remote browsing phone approval preview tunnel intranet")],
+  },
+  {
     id: "parallel-edit-warnings",
     title: msg("Parallel edit warnings"),
     to: "/settings/labs",
@@ -2099,6 +2106,12 @@ const SETTINGS_ROWS = [
     localBackendManagementOnly: true,
   },
   {
+    id: "relay-mode",
+    title: msg("Relay accounts"),
+    to: "/settings/access",
+    searchTerms: [msg("personal relay URL key sign in official T3 Connect backup failover")],
+  },
+  {
     id: "t3-connect",
     localEnvironmentOnly: true,
     title: msg("T3 Connect"),
@@ -2430,7 +2443,12 @@ const SETTINGS_SUBSECTIONS = {
   "this-app": { title: msg("This app"), rows: ["local-environment"] },
   beta: {
     title: msg("Labs"),
-    rows: ["thread-popout-windows", "parallel-edit-warnings", "meituan-integration-beta"],
+    rows: [
+      "thread-popout-windows",
+      "remote-browsing",
+      "parallel-edit-warnings",
+      "meituan-integration-beta",
+    ],
   },
   about: {
     title: msg("App"),
