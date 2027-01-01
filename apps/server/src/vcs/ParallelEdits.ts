@@ -28,7 +28,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { focus, intersect, overlaps, parseBlocks } from "./parallelEditRanges.ts";
+import { trackFindings, type Finding } from "./parallelEditFindings.ts";
+import { focus, overlaps, parseBlocks } from "./parallelEditRanges.ts";
 import { worktreeStartShaConfigKey } from "./worktreeBranchConfig.ts";
 
 type Target = {
@@ -45,15 +46,6 @@ function repositoryIdentity(a: WorkspaceCheckoutIdentity, b: WorkspaceCheckoutId
 }
 type Checkout = Target & WorkspaceCheckoutIdentity;
 type Change = { path: string; untracked: boolean; ambiguous: boolean };
-type Finding = {
-  edit: ParallelEdit;
-  source: string;
-  target: string;
-  repositoryKey: string;
-  current: readonly EditBlock[];
-  other: readonly EditBlock[];
-  ignoredBy: Set<string>;
-};
 type Review = { limited: boolean; findings: Finding[] };
 const empty: ParallelEditSnapshot = { limited: false, edits: [], detail: null };
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadWorkspaceRevision));
@@ -210,13 +202,11 @@ const make = Effect.gen(function* () {
     function* (threadId: ThreadId, previous: Review) {
       const all = yield* targets();
       const own = all.filter((item) => item.threadId === threadId);
-      const result: Review = { limited: false, findings: [] };
-      if (!own.length) return result;
-      const failed = new Set<ThreadId>();
+      const failed = new Set<Target>();
       const candidates = all.filter(
         (item) => !item.batch || item.batch !== own[0]?.batch || item.threadId === threadId,
       );
-      if (candidates.length === own.length) return result;
+      if (!own.length || candidates.length === own.length) return { limited: false, findings: [] };
       const inspected = yield* Effect.forEach(
         candidates,
         (item) =>
@@ -224,7 +214,7 @@ const make = Effect.gen(function* () {
             slots.withPermits(1),
             Effect.map((identity) => (identity ? { ...item, ...identity } : null)),
             Effect.catch(() => {
-              failed.add(item.threadId);
+              failed.add(item);
               return Effect.succeed(null);
             }),
           ),
@@ -355,22 +345,12 @@ const make = Effect.gen(function* () {
         return parsed ? { blocks: parsed, reason: null } : { blocks: [], reason: "limit" };
       });
 
-      const carried = new Set<string>();
-      const retain = (finding: Finding, reason: ParallelEdit["reason"] = "pending") => {
-        if (carried.has(finding.edit.id)) return;
-        carried.add(finding.edit.id);
-        result.findings.push({
-          ...finding,
-          edit: { ...finding.edit, reason },
-          current: [],
-          other: [],
-        });
-      };
-      const active = new Set(candidates.map((target) => target.threadId));
-      result.limited = failed.has(threadId);
-      for (const f of previous.findings) {
-        if (active.has(f.edit.peer) && (failed.has(threadId) || failed.has(f.edit.peer))) retain(f);
-      }
+      const { result, retain, reuse } = trackFindings(
+        threadId,
+        previous.findings,
+        checkouts,
+        failed,
+      );
       let remaining = 64;
       const compare = Effect.fn("ParallelEdits.compare")(function* ({
         a,
@@ -439,16 +419,8 @@ const make = Effect.gen(function* () {
             continue;
           }
           for (const overlap of hits.length ? hits : [null]) {
-            const existing = old.find(
-              ({ edit }) =>
-                !carried.has(edit.id) &&
-                edit.base === base &&
-                (edit.overlap && overlap
-                  ? intersect(edit.overlap, overlap)
-                  : edit.overlap === overlap),
-            );
+            const existing = reuse(old, base, overlap);
             const id = existing?.edit.id ?? (yield* random.uuidV4().pipe(Effect.orDie));
-            carried.add(id);
             result.findings.push({
               edit: {
                 id,
