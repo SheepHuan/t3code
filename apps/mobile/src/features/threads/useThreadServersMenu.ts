@@ -89,20 +89,18 @@ export function useThreadServersMenu(
 
     pending.current = true;
     setStopping(true);
-    try {
-      const result = await stopServer({
-        environmentId,
-        input: { threadId, pid: server.pid, port: server.port },
-      });
-      if (result._tag === "Failure") {
-        const failure = isAtomCommandInterrupted(result)
-          ? undefined
-          : atomCommandFailureMessage(result, messages);
-        refresh(threadKey, failure);
-      }
-    } finally {
+    const result = await stopServer({
+      environmentId,
+      input: { threadId, pid: server.pid, port: server.port },
+    }).finally(() => {
       pending.current = false;
       setStopping(false);
+    });
+    if (result._tag === "Failure") {
+      const failure = isAtomCommandInterrupted(result)
+        ? undefined
+        : atomCommandFailureMessage(result, messages);
+      refresh(threadKey, failure);
     }
   });
 
