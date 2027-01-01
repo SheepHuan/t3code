@@ -7,16 +7,17 @@ import {
   type VerificationSuggestedDraft,
   type VerificationSuggestSpecInput,
 } from "@t3tools/contracts";
+import { verificationDraftNeedsTextApi } from "@t3tools/provider-core/server/textGenerationOperations";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { openMediaFile, readMediaFileBytes } from "../assets/MediaFile.ts";
-import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectFile from "../project/T3ProjectFileLoader.ts";
 import * as Settings from "../serverSettings.ts";
@@ -32,6 +33,7 @@ const sources = [
   "go.mod",
   "t3.json",
 ] as const;
+const encodeContext = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodePackage = Schema.decodeOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -142,7 +144,6 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const config = yield* ServerConfig.ServerConfig;
   const settings = yield* Settings.ServerSettingsService;
   const generation = yield* TextGeneration.TextGeneration;
 
@@ -166,13 +167,16 @@ export const make = Effect.gen(function* () {
 
   const suggestSpec = Effect.fn("VerificationService.suggestSpec")(
     function* ({ workItemId, projectId }: VerificationSuggestSpecInput) {
-      const item = yield* items
-        .get(workItemId)
-        .pipe(
-          Effect.mapError(
-            (error) => new VerificationError({ code: error.code, message: error.message }),
-          ),
-        );
+      const item = yield* items.get(workItemId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new VerificationError({
+              code: cause.code,
+              message: "Could not read the work item.",
+              cause: Redacted.make(cause),
+            }),
+        ),
+      );
       if (item.projectId !== projectId || item.archived) {
         return yield* new VerificationError({
           code: "invalid_request",
@@ -188,27 +192,31 @@ export const make = Effect.gen(function* () {
       )).filter((entry) => entry !== null);
       const { title, description, constraints, acceptanceCriteria } = item;
       const resolved = resolveProjectSettings(yield* settings.getSettings, projectId).settings;
+      const context = yield* encodeContext({
+        title,
+        description,
+        constraints,
+        acceptanceCriteria,
+        detected,
+      });
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-verification-draft-" });
       const generated = yield* generation
         .generateVerificationDraft({
           projectId,
-          // Do not load checkout-specific instructions, hooks or provider configuration.
-          cwd: config.baseDir,
+          cwd,
           modelSelection: resolved.textGenerationModelSelection,
-          context: JSON.stringify({
-            title,
-            description,
-            constraints,
-            acceptanceCriteria,
-            detected,
-          }),
+          context,
         })
         .pipe(
           Effect.mapError(
-            () =>
+            (cause) =>
               new VerificationError({
                 code: "execution",
                 message:
-                  "Could not generate checks. Check the text generation model and its structured output.",
+                  cause.detail === verificationDraftNeedsTextApi
+                    ? verificationDraftNeedsTextApi
+                    : "Could not generate checks. Check the text generation model and its structured output.",
+                cause: Redacted.make(cause),
               }),
           ),
         );
@@ -217,6 +225,7 @@ export const make = Effect.gen(function* () {
         return yield* new VerificationError({
           code: "execution",
           message: "Invalid AI verification draft.",
+          cause: Redacted.make(reply.failure),
         });
       const draft = draftFromTemplate({ checks: reply.success.checks }, ".");
       if (typeof draft === "string")
@@ -227,12 +236,14 @@ export const make = Effect.gen(function* () {
         detectedSources: detected.map(({ source }) => source),
       };
     },
-    Effect.mapError((error) =>
-      isVerificationError(error)
-        ? error
+    Effect.scoped,
+    Effect.mapError((cause) =>
+      isVerificationError(cause)
+        ? cause
         : new VerificationError({
             code: "execution",
-            message: "Could not read the project or model settings.",
+            message: "Could not prepare an isolated verification draft.",
+            cause: Redacted.make(cause),
           }),
     ),
     Effect.timeoutOrElse({

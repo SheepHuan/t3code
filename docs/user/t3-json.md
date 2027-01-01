@@ -86,7 +86,9 @@ On web or desktop, open **Configure verified run** on a task and choose a templa
 
 Give each preset a unique ID and one to eight checks. Directories are relative to the repository root. Checks default to 180 seconds. Omit `protectedPaths` to keep the default list; supplying a list replaces it, and `[]` clears it. Baseline test protection and the requirement for changes both default to on.
 
-**Suggest checks with AI** sends the task description, title, constraints, acceptance criteria and detected project metadata (such as script names) to your configured text generation model. Neither option runs a check or grants approval. Review and edit the commands, choose **Approve specification**, then start the run separately. Reopen configuration to reload a changed file. If the file is invalid, you can still enter checks manually.
+**Suggest checks with AI** requires a text-only model API configured in **Settings → Providers**. It sends the task description, title, constraints, acceptance criteria and detected project metadata (such as script names). Coding agents cannot be used for this step, even as fallback models, because they may have access to files or tools.
+
+Neither option runs a check or grants approval. Review and edit the commands, choose **Approve specification**, then start the run separately. Reopen configuration to reload a changed file. If the file is invalid, you can still enter checks manually.
 
 ## Project actions (`scripts`)
 

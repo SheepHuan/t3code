@@ -13,6 +13,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_VERIFICATION_BUDGET,
+  TextGenerationError,
+  VerificationError,
   VerificationRunId,
   VerificationAttemptId,
   type WorkItemCommandInput,
@@ -97,6 +99,7 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 
 const projectId = ProjectId.make("project:tasks");
+const encodeVerificationError = Schema.encodeSync(Schema.fromJsonString(VerificationError));
 const now = "2026-11-09T01:00:00.000Z";
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
 const participant = {
@@ -5381,25 +5384,36 @@ it.live(
       const plain = ProjectId.make("plain");
       const scratchId = ProjectId.make("scratch");
       const prompts: string[] = [];
+      const draftDirectories: string[] = [];
       let suggestedDirectory = "";
+      let failGeneration = false;
       const dependencies = Layer.mergeAll(
         Layer.succeed(TextGeneration.TextGeneration, {
           ...(yield* TextGeneration.TextGeneration),
-          generateVerificationDraft: ({ context }) => {
-            prompts.push(context);
-            return Effect.succeed({
-              checks: [
-                {
-                  name: "Tests",
-                  command: "npm test",
-                  timeoutSeconds: 180,
-                  cwd: suggestedDirectory,
-                  outputGuards: { mustContain: [], mustNotContain: [] },
-                },
-              ],
-              rationale: "Run the test target.",
-            });
-          },
+          generateVerificationDraft: ({ context, cwd: directory }) =>
+            Effect.gen(function* () {
+              prompts.push(context);
+              draftDirectories.push(directory);
+              assert.deepEqual(yield* fs.readDirectory(directory).pipe(Effect.orDie), []);
+              if (failGeneration) {
+                return yield* new TextGenerationError({
+                  operation: "generateVerificationDraft",
+                  detail: "private-api-error",
+                });
+              }
+              return {
+                checks: [
+                  {
+                    name: "Tests",
+                    command: "npm test",
+                    timeoutSeconds: 180,
+                    cwd: suggestedDirectory,
+                    outputGuards: { mustContain: [], mustNotContain: [] },
+                  },
+                ],
+                rationale: "Run the test target.",
+              };
+            }),
         }),
         Layer.succeed(ProjectStore.ProjectStoreV2, {
           ...projects,
@@ -5608,11 +5622,22 @@ it.live(
         );
         const suggestion = yield* verification.suggestSpec(request);
         assert.deepEqual(suggestion.detectedSources, ["package.json"]);
-        assert.include(prompts[0]!, "test:unit");
-        assert.notInclude(prompts[0]!, "private-script-body");
+        assert.deepEqual(JSON.parse(prompts[0]!), {
+          title: item.title,
+          description: item.description,
+          constraints: item.constraints,
+          acceptanceCriteria: item.acceptanceCriteria,
+          detected: [{ source: "package.json", scripts: ["test:unit"] }],
+        });
+        assert.isFalse(yield* fs.exists(draftDirectories[0]!));
         assert.equal(suggestion.draft.checks[0]?.repoKey, ".");
         suggestedDirectory = "../escape";
         assert.equal((yield* Effect.flip(verification.suggestSpec(request))).code, "execution");
+        failGeneration = true;
+        const failed = yield* Effect.flip(verification.suggestSpec(request));
+        assert.equal(failed.code, "execution");
+        assert.notInclude(encodeVerificationError(failed), "private-api-error");
+        assert.isFalse(yield* fs.exists(draftDirectories[2]!));
         yield* fs.remove(cwd + "/package.json");
         for (const [id, reason] of [
           [multi, "single repository"],
