@@ -42,7 +42,7 @@ type Target = {
   start: string | null;
 };
 function repositoryIdentity(a: WorkspaceCheckoutIdentity, b: WorkspaceCheckoutIdentity) {
-  return JSON.stringify([a.commonDir, a.commonDirIdentity, a.gitDirIdentity, b.gitDirIdentity]);
+  return [a.commonDir, a.commonDirIdentity, a.gitDirIdentity, b.gitDirIdentity].join("\0");
 }
 type Checkout = Target & WorkspaceCheckoutIdentity;
 type Change = { path: string; untracked: boolean; ambiguous: boolean };
@@ -240,7 +240,7 @@ const make = Effect.gen(function* () {
       const commands = new Map<string, Effect.Effect<GitVcsDriver.ExecuteGitResult | null>>();
       const run = (cwd: string, args: string[]) =>
         Effect.suspend(() => {
-          const key = JSON.stringify([cwd, ...args]);
+          const key = [cwd, ...args].join("\0");
           const cached = commands.get(key);
           if (cached) return cached;
           return Effect.gen(function* () {
@@ -514,17 +514,15 @@ const make = Effect.gen(function* () {
                     const now = yield* Clock.currentTimeMillis;
                     if (now - state.checkedAt > 900) {
                       state.review = yield* scan(key, state.review).pipe(
-                        Effect.catch(() =>
-                          Effect.succeed({
-                            limited: true,
-                            findings: state.review.findings.map((f) => ({
-                              ...f,
-                              edit: { ...f.edit, reason: "pending" as const },
-                              current: [],
-                              other: [],
-                            })),
-                          }),
-                        ),
+                        Effect.orElseSucceed(() => ({
+                          limited: true,
+                          findings: state.review.findings.map((f) => ({
+                            ...f,
+                            edit: { ...f.edit, reason: "pending" as const },
+                            current: [],
+                            other: [],
+                          })),
+                        })),
                       );
                       state.checkedAt = yield* Clock.currentTimeMillis;
                     }
@@ -532,7 +530,7 @@ const make = Effect.gen(function* () {
                   }),
                 );
                 return Stream.fromEffectSchedule(sample, Schedule.spaced("1250 millis")).pipe(
-                  Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+                  Stream.changes,
                 );
               }),
             );

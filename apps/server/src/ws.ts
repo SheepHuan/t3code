@@ -5358,8 +5358,10 @@ const layerWsRpc = (
             agentSessionImporter.importRecentAgentThreads(input),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>
             persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),
-          [WS_METHODS.subscribeParallelEdits]: (input) => parallelEdits.watch(input, currentSession),
-          [WS_METHODS.setParallelEditIgnored]: (input) => parallelEdits.ignore(input, currentSession),
+          [WS_METHODS.subscribeParallelEdits]: (input) =>
+            parallelEdits.watch(input, currentSession),
+          [WS_METHODS.setParallelEditIgnored]: (input) =>
+            parallelEdits.ignore(input, currentSession),
           [WS_METHODS.resolveParallelEdit]: (input) => parallelEdits.resolve(input),
           [WS_METHODS.subscribeVcsBranch]: (input) =>
             vcsStatusBroadcaster.streamBranchStatus(input),

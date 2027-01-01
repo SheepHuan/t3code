@@ -156,7 +156,7 @@ function EditDetail({
   const detail = snapshot?.detail;
   const pendingOpen = useRef<AbortController | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a late authorization reply must not navigate after the panel closes
-  useEffect(() => () => pendingOpen.current?.abort(), [id]);
+  useEffect(() => () => pendingOpen.current?.abort(), []);
   const openPeer = async () => {
     pendingOpen.current?.abort();
     const controller = new AbortController();
@@ -252,7 +252,14 @@ export function ParallelEditFiles({
   const registry = useContext(RegistryContext);
   const select = (id: string | null) => registry.set(selection(scopedThreadKey(thread)), id);
   if (selected)
-    return <EditDetail key={selected} id={selected} thread={thread} onBack={() => select(null)} />;
+    return (
+      <EditDetail
+        key={`${scopedThreadKey(thread)}:${selected}`}
+        id={selected}
+        thread={thread}
+        onBack={() => select(null)}
+      />
+    );
   if (!snapshot.edits.length && !snapshot.limited) return null;
   return (
     <div className="max-h-40 shrink-0 overflow-y-auto border-b border-border px-3 py-1 text-xs">
