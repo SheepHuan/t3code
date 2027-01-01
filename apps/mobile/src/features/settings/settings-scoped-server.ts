@@ -131,6 +131,13 @@ function environmentPatch(
     Object.entries(next.storageCleanup).filter(([key]) => key.startsWith("worktree")),
   );
   if (Object.keys(changes).length === 0 || next.worktreeCleanup?.mode === "off") return next;
+  // Off still reads worktreeKeepWhen from storageCleanup and suppresses merged branch deletion.
+  // Only enable a custom policy for an actual trigger (including zero days after settlement).
+  if (
+    settings.worktreeCleanup.mode === "off" &&
+    !Object.values(changes).some((value) => value === true || typeof value === "number")
+  )
+    return next;
   return {
     ...next,
     worktreeCleanup: {

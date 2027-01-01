@@ -1,9 +1,15 @@
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   type ProjectId,
   type ServerSettings,
 } from "@t3tools/contracts";
+import {
+  mergedWorktreeCleanupState,
+  resolveWorktreeCleanup,
+} from "@t3tools/shared/projectSettings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
@@ -56,15 +62,47 @@ describe("mobile usage-limit settings across environments", () => {
   );
 });
 
-function environment(environmentId: EnvironmentId, settings: ServerSettings): SettingsTarget {
+function environment(
+  environmentId: EnvironmentId,
+  settings: ServerSettings,
+  capabilities: Partial<ExecutionEnvironmentCapabilities> = {},
+): SettingsTarget {
   return {
     environmentId,
     serverConfig: {
       settings,
-      environment: { capabilities: { projectSettingsOverrides: true } },
+      environment: { capabilities: { projectSettingsOverrides: true, ...capabilities } },
     },
   } as SettingsTarget;
 }
+
+it("keeps automatic cleanup off when changing which local files protect a worktree", () => {
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    autoDeleteMergedBranches: true,
+    worktreeCleanup: { mode: "off" },
+    storageCleanup: {
+      ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+      worktreeKeepWhen: "tracked-changes",
+    },
+  };
+  const targets = resolveMobileSettingsTargets(
+    [environment(firstId, settings, { storageCleanup: true, storageCleanupRun: true })],
+    null,
+  );
+  const writes = planMobileScopedSettingsPatch(targets, false, {
+    storageCleanup: { worktreeKeepWhen: "any-local-files" },
+  });
+  expect(writes).toHaveLength(1);
+  const saved = applyServerSettingsPatch(settings, writes[0]!.patch);
+  expect(saved.worktreeCleanup).toEqual({ mode: "off" });
+  expect(saved.autoDeleteMergedBranches).toBe(true);
+  expect(mergedWorktreeCleanupState(saved)).toEqual({ checked: false, mixed: false });
+  expect(resolveWorktreeCleanup(saved, null)).toEqual({
+    ...resolveWorktreeCleanup(settings, null),
+    worktreeKeepWhen: "any-local-files",
+  });
+});
 
 describe("mobile project settings scope", () => {
   it("edits each checkout's own override without changing either environment default", () => {
