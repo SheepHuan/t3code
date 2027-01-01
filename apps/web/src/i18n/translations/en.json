@@ -15974,6 +15974,12 @@
   "c7b97f0636ba5228": "base directory folder browser path home",
   "c7ba21a985fdc9c2": "Preview: Zoom Out",
   "c7ba48a2a49be332": "Failed to copy guest link to the clipboard.",
+  "b5a47d958dea5dce": [
+    "Guests will connect through ",
+    ["tunnel"],
+    " over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation."
+  ],
+  "43a270e05b1c5b64": "Create HTTPS link",
   "c7cec4c4386e7d75": "Searching the ACP Registry.",
   "c7d523a8080278d1": "Usage providers",
   "c7dc53543ebb1c74": [
@@ -17949,7 +17955,6 @@
   "6deb22ebaa03dd0c": "Retrying",
   "9cf4d5aa7762b02f": "Revoked",
   "3d526dba56d990fb": "Switch to this relay",
-  "434e56cd74e98446": "Pause",
   "e0b400f344c0c7a6": "Remove from host",
   "33ef607673bb446a": "Add as backup",
   "f0e10092986c5d0a": [

@@ -5687,6 +5687,7 @@
   "6c268814a463830b": "Could not attach photo or video",
   "6c2de1d96da46394": "Open quote",
   "6c334e6bf0ceb470": "Creating link…",
+  "43a270e05b1c5b64": "Create HTTPS link",
   "6c350cb3d31f0b1f": "Could not read environment cloud link state.",
   "6c373bba6ca49e44": "No video received from the device. Reconnect to try again.",
   "6c454ad3dfb0f8f3": "Thinking",
@@ -6706,6 +6707,11 @@
   "7f700cec3baf64a3": [["via"], " may need an update before it can read linked threads."],
   "7f749da297b2a09d": "Fork this thread",
   "7f75c7b4869e90d2": "A guest link is active. A new link ends the current one.",
+  "b5a47d958dea5dce": [
+    "Guests will connect through ",
+    ["tunnel"],
+    " over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation."
+  ],
   "7f7d9cafe0ef59ce": "Make it a normal thread",
   "7f885e0e9626b3d2": "No limits reported.",
   "7f900c33fec31cf9": [
