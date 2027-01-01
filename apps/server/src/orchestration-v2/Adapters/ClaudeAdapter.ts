@@ -3894,6 +3894,7 @@ const decodeClaudeTranscriptLine = Schema.decodeUnknownOption(
     Schema.Struct({ type: Schema.NonEmptyString, uuid: Schema.optional(Schema.String) }),
   ),
 );
+const isClaudeTranscriptUuid = Schema.is(Schema.String.check(Schema.isUUID()));
 
 const decodeClaudeAbsorbedSteer = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -7855,7 +7856,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     const inspect = (line: string) => {
       if (found || line.trim() === "") return;
       const record = decodeClaudeTranscriptLine(line);
-      if (Option.isNone(record) || line.includes("\uFFFD")) {
+      if (
+        Option.isNone(record) ||
+        line.includes("\uFFFD") ||
+        (record.value.type === "user" && !isClaudeTranscriptUuid(record.value.uuid))
+      ) {
         valid = false;
         return;
       }
@@ -19168,7 +19173,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             native.strength !== "strong" ||
             !native.nativeId ||
             path.basename(native.nativeId) !== native.nativeId ||
-            !isClaudePromptUuid(promptUuid)
+            !isClaudeTranscriptUuid(promptUuid)
           )
             return yield* unknown("invalid-reference");
 
