@@ -54,7 +54,7 @@ function PreferenceOption(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={cn(
-        "rounded-full border px-3 py-1.5",
+        "min-h-[48px] min-w-[48px] items-center justify-center rounded-full border px-3 py-1.5",
         props.selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
         props.disabled && "opacity-45",
       )}
@@ -265,8 +265,8 @@ export function TagEditorSheet(props: {
       dismissDisabled={saving}
       expanded
     >
-      <View className="flex-1 gap-3 px-5 pb-6 pt-2">
-        <SheetScrollView className="flex-1" contentContainerClassName="gap-4 pb-2">
+      <View className="flex-1 gap-2 px-3.5 pb-4 pt-2">
+        <SheetScrollView className="flex-1" contentContainerClassName="gap-2 pb-2">
           <View className="gap-1.5">
             <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Tag name`}</Text>
             <AppTextInput
@@ -310,7 +310,7 @@ export function TagEditorSheet(props: {
                 </Text>
               </View>
             </View>
-            <View className="flex-row flex-wrap gap-2">
+            <View className="flex-row flex-wrap">
               {TAG_COLOR_OPTIONS.map((option) => {
                 const selected = option.value === color;
                 return (
@@ -320,12 +320,16 @@ export function TagEditorSheet(props: {
                     accessibilityLabel={m(option.label)}
                     accessibilityState={{ checked: selected }}
                     onPress={() => setColor(option.value)}
-                    className={cn(
-                      "size-8 items-center justify-center rounded-full border-2",
-                      selected ? "border-foreground" : "border-transparent",
-                    )}
+                    className="size-[48px] items-center justify-center"
                   >
-                    <View className={cn("size-5 rounded-full", option.swatchClassName)} />
+                    <View
+                      className={cn(
+                        "size-9 items-center justify-center rounded-full border-2",
+                        selected ? "border-foreground" : "border-transparent",
+                      )}
+                    >
+                      <View className={cn("size-6 rounded-full", option.swatchClassName)} />
+                    </View>
                   </Pressable>
                 );
               })}
@@ -334,7 +338,7 @@ export function TagEditorSheet(props: {
 
           <View className="gap-2">
             <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Icon`}</Text>
-            <View className="flex-row flex-wrap gap-2">
+            <View className="flex-row flex-wrap">
               {TAG_ICON_OPTIONS.map((option) => {
                 const selected =
                   (option.value === null && icon === null) ||
@@ -348,21 +352,25 @@ export function TagEditorSheet(props: {
                     onPress={() =>
                       setIcon(option.value === null ? null : normalizeTagIconName(option.value))
                     }
-                    className={cn(
-                      "size-10 items-center justify-center rounded-xl border",
-                      selected
-                        ? "border-foreground/40 bg-subtle"
-                        : "border-transparent bg-grouped-card",
-                    )}
+                    className="size-[48px] items-center justify-center"
                   >
-                    <SymbolView
-                      name={option.symbol}
-                      size={16}
-                      tintColorClassName={
-                        selected ? (selectedIconTint ?? "accent-foreground") : "accent-icon-muted"
-                      }
-                      type="monochrome"
-                    />
+                    <View
+                      className={cn(
+                        "size-10 items-center justify-center rounded-xl border",
+                        selected
+                          ? "border-foreground/40 bg-subtle"
+                          : "border-transparent bg-grouped-card",
+                      )}
+                    >
+                      <SymbolView
+                        name={option.symbol}
+                        size={16}
+                        tintColorClassName={
+                          selected ? (selectedIconTint ?? "accent-foreground") : "accent-icon-muted"
+                        }
+                        type="monochrome"
+                      />
+                    </View>
                   </Pressable>
                 );
               })}
@@ -408,7 +416,7 @@ export function TagEditorSheet(props: {
 
           {rememberLastSelection ? (
             <View className="gap-1.5">
-              <View className="flex-row items-center justify-between gap-2">
+              <View className="min-h-[48px] flex-row items-center justify-between gap-2">
                 <Text className="text-xs font-t3-medium text-foreground-muted">
                   {gt`Last selection`}
                 </Text>
@@ -417,7 +425,7 @@ export function TagEditorSheet(props: {
                     accessibilityRole="button"
                     disabled={saving}
                     onPress={() => setSelectionCleared(true)}
-                    className="px-1.5 py-1"
+                    className="min-h-[48px] min-w-[48px] items-center justify-center px-1.5"
                   >
                     <Text className="text-xs font-t3-medium text-foreground">
                       {gt`Clear last selection`}
@@ -458,7 +466,7 @@ export function TagEditorSheet(props: {
                   disabled={saving}
                   onPress={() => handleSelectPreferredEnvironment(null)}
                   className={cn(
-                    "rounded-full border px-3 py-1.5",
+                    "min-h-[48px] min-w-[48px] items-center justify-center rounded-full border px-3 py-1.5",
                     preferredEnvironmentId === null
                       ? "border-primary bg-primary"
                       : "border-border bg-grouped-card",
@@ -486,7 +494,7 @@ export function TagEditorSheet(props: {
                       disabled={saving}
                       onPress={() => handleSelectPreferredEnvironment(env.environmentId)}
                       className={cn(
-                        "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                        "min-h-[48px] min-w-[48px] flex-row items-center justify-center gap-1.5 rounded-full border px-3 py-1.5",
                         selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
                       )}
                     >
@@ -514,7 +522,7 @@ export function TagEditorSheet(props: {
 
           {!rememberLastSelection && showRepositoriesPicker ? (
             <View className="gap-2">
-              <View className="flex-row items-center justify-between gap-2">
+              <View className="min-h-[48px] flex-row items-center justify-between gap-2">
                 <Text className="text-xs font-t3-medium text-foreground-muted">
                   {defaultMode === "repositories"
                     ? gt`Default repositories`
@@ -525,7 +533,7 @@ export function TagEditorSheet(props: {
                     accessibilityRole="button"
                     disabled={saving}
                     onPress={() => setDefaultRepoKeys([])}
-                    className="px-1.5 py-0.5"
+                    className="min-h-[48px] min-w-[48px] items-center justify-center px-1.5"
                   >
                     <Text className="text-xs font-t3-medium text-foreground-muted">
                       {gt`Clear`}
