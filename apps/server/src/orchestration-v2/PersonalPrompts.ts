@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from "node:crypto";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -22,14 +21,16 @@ import {
   isAttachmentOnlyBootstrapPrompt,
 } from "@t3tools/shared/composerContextReferences";
 import { collectComposerInlineTokens } from "@t3tools/shared/composerInlineTokens";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { hasThreadLinks, replaceThreadLinks } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 // Only the authenticated UI transport supplies this context, never guest, MCP or agent dispatch.
 interface PromptAuthor {
@@ -126,39 +127,45 @@ function reusableBody(source: string) {
   return body;
 }
 
-export const record = Effect.fn("PersonalPrompts.record")(function* (
-  sql: SqlClient.SqlClient,
-  sender: PromptAuthor,
-  message: OrchestrationV2ConversationMessage,
-) {
-  if (
-    message.role !== "user" ||
-    message.createdBy !== "user" ||
-    !["web", "mobile"].includes(message.creationSource) ||
-    message.scheduledTaskId ||
-    message.context?.guest ||
-    message.senderThreadId ||
-    message.linkedSender ||
-    message.notification ||
-    message.idleCompaction ||
-    message.delegatedCompletion ||
-    message.workflowScript ||
-    (sender.messageId !== undefined && sender.messageId !== message.id) ||
-    message.text !== sender.text ||
-    message.text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
-  )
-    return;
-  const original = message.text.replace(/^Ultrathink:\n/, "");
-  const body = reusableBody(original);
-  if (!body) return;
-  const digest = createHash("sha256").update(body.replace(/\r\n?/g, "\n")).digest("hex");
-  const omitted =
-    body !== original || message.attachments.length > 0 || !!message.context?.records.length;
-  yield* sql`INSERT INTO personal_prompts (message_id, thread_id, item_id, owner, digest, body, omitted)
+export const makeRecorder = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const crypto = yield* Digest.Digest;
+  return Effect.fn("PersonalPrompts.record")(function* (
+    sender: PromptAuthor,
+    message: OrchestrationV2ConversationMessage,
+  ) {
+    if (
+      message.role !== "user" ||
+      message.createdBy !== "user" ||
+      !["web", "mobile"].includes(message.creationSource) ||
+      message.scheduledTaskId ||
+      message.context?.guest ||
+      message.senderThreadId ||
+      message.linkedSender ||
+      message.notification ||
+      message.idleCompaction ||
+      message.delegatedCompletion ||
+      message.workflowScript ||
+      (sender.messageId !== undefined && sender.messageId !== message.id) ||
+      message.text !== sender.text ||
+      message.text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+    )
+      return;
+    const original = message.text.replace(/^Ultrathink:\n/, "");
+    const body = reusableBody(original);
+    if (!body) return;
+    const digest = yield* crypto.digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(body.replace(/\r\n?/g, "\n")),
+    );
+    const omitted =
+      body !== original || message.attachments.length > 0 || !!message.context?.records.length;
+    yield* sql`INSERT INTO personal_prompts (message_id, thread_id, item_id, owner, digest, body, omitted)
     SELECT ${message.id}, ${message.threadId}, ${derive.userTurnItem({ messageId: message.id })},
       owner, ${digest}, ${body}, ${omitted ? 1 : 0}
     FROM (${ownerOf(sql, sender.sessionId)}) WHERE owner IS NOT NULL
     ON CONFLICT(message_id) DO NOTHING`;
+  });
 });
 
 const empty: PersonalPromptResult = { rows: [], more: false, body: null, unavailable: false };
@@ -177,6 +184,7 @@ export class PersonalPrompts extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
   const access = Effect.fn("PersonalPrompts.access")(
     function* (session: AuthenticatedSession, input: PersonalPromptRead | PersonalPromptWrite) {
       if (
@@ -293,7 +301,7 @@ const make = Effect.gen(function* () {
         // Re-favoriting a still-readable prompt is idempotent. A revoked copy
         // cannot be relinked: start fresh from the newly authorized text.
         yield* sql`INSERT INTO personal_prompt_favorites(owner,digest,source_id,name,body,revision,used_at)
-        VALUES (${owner},${digest},${messageId},'',${source.body},${randomUUID()},${now})
+        VALUES (${owner},${digest},${messageId},'',${source.body},${yield* random.uuidV4()},${now})
         ON CONFLICT(owner,digest) DO UPDATE SET
           source_id = excluded.source_id, name = excluded.name, body = excluded.body,
           revision = excluded.revision, used_at = excluded.used_at
@@ -308,14 +316,19 @@ const make = Effect.gen(function* () {
         )
           return yield* new PersonalPromptError({});
         yield* sql`UPDATE personal_prompt_favorites SET name = ${change.name}, body = ${change.body},
-        revision = ${randomUUID()} WHERE ${target}`;
+        revision = ${yield* random.uuidV4()} WHERE ${target}`;
       } else return unavailable;
       return empty;
     },
     (effect, _session, input) => {
       const operation = sql.withTransaction(effect);
       return ("request" in input ? operation.pipe(NodeSqliteClient.readOnly) : operation).pipe(
-        Effect.mapError(() => new PersonalPromptError({})),
+        // Database errors may carry bound private text. Only expose the reason category.
+        Effect.mapError((cause) =>
+          cause._tag === "PersonalPromptError"
+            ? cause
+            : new PersonalPromptError({ cause: cause.reason._tag }),
+        ),
       );
     },
   );

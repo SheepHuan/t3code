@@ -12,6 +12,8 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import type { createEnvironmentPresentationAtoms } from "./presentation.ts";
 import type { createOrchestrationEnvironmentAtoms } from "./orchestration.ts";
@@ -127,14 +129,12 @@ export function createPersonalPromptBrowser(options: {
   let notify: (() => void) | undefined;
   let accessState: Atom.Type<typeof access> | undefined;
   let pending = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let pages = new Map<EnvironmentId, number>();
   const update = (patch: Partial<State>) => {
     state = { ...state, ...patch };
     notify?.();
   };
   const cancel = () => {
-    clearTimeout(timer);
     pending.abort();
     pending = new AbortController();
     return pending.signal;
@@ -193,9 +193,9 @@ export function createPersonalPromptBrowser(options: {
     const sources = targets.filter(
       (target) => scope !== "project" || target.environmentId === environmentId,
     );
-    timer = setTimeout(
-      async () => {
-        if (!live(signal)) return;
+    void Effect.runPromiseExit(Effect.sleep(query && !more ? 180 : 0), { signal }).then(
+      async (exit) => {
+        if (Exit.isFailure(exit) || !live(signal)) return;
         const next = new Map<EnvironmentId, number>();
         const rows = new Map(state.rows.map((row) => [row.digest, row]));
         // A failed environment has no next cursor. Only a fresh search can clear its gap.
@@ -263,7 +263,6 @@ export function createPersonalPromptBrowser(options: {
         });
         if (sorted.length) void preview(selected);
       },
-      query && !more ? 180 : 0,
     );
   };
 

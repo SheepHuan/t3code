@@ -40,7 +40,7 @@ import { plainSearchText, rebuildMessageSearch } from "./messageSearchIndex.ts";
 import { resolveSearchThreadInput } from "../ws.ts";
 
 const layerTest = Layer.mergeAll(
-  PersonalPrompts.layer,
+  PersonalPrompts.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
   ThreadSearch.layer,
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
   ProjectStore.layer,

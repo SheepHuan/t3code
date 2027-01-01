@@ -1,4 +1,5 @@
 import * as NodeUtil from "node:util";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 
 import {
   CommandId,
@@ -25,6 +26,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -350,6 +352,7 @@ const matchesProviderThreadWithDefaults = (stored: string, expected: string) => 
 const layerBase: Layer.Layer<
   EventSinkV2,
   never,
+  | Digest.Digest
   | CommandReceiptStore.CommandReceiptStoreV2
   | EffectOutbox.EffectOutboxV2
   | EventStore.EventStoreV2
@@ -362,6 +365,7 @@ const layerBase: Layer.Layer<
   EventSinkV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const recordPersonalPrompt = yield* PersonalPrompts.makeRecorder;
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1411,7 +1415,7 @@ const layerBase: Layer.Layer<
             ) {
               for (const event of normalized) {
                 if (event.type === "message.updated" && event.threadId === input.threadId) {
-                  yield* PersonalPrompts.record(sql, sender, event.payload);
+                  yield* recordPersonalPrompt(sender, event.payload);
                 }
               }
             }
@@ -1970,13 +1974,13 @@ const layerBase: Layer.Layer<
 );
 
 /** Share the worker's outbox instance: enqueue wakeups are in-memory. */
-export const layerFromStores = layerBase;
+export const layerFromStores = layerBase.pipe(Layer.provide(NodeCrypto.layerDigest));
 
 export const layer: Layer.Layer<
   EventSinkV2,
   never,
   EventStore.EventStoreV2 | ProjectionStore.ProjectionStoreV2 | SqlClient.SqlClient
-> = layerBase.pipe(
+> = layerFromStores.pipe(
   Layer.provide(
     Layer.mergeAll(
       CommandReceiptStore.layer,

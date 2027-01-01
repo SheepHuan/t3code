@@ -67,7 +67,7 @@ export type PersonalPromptResult = typeof PersonalPromptResult.Type;
 
 export class PersonalPromptError extends Schema.TaggedError<PersonalPromptError>()(
   "PersonalPromptError",
-  {},
+  { cause: Schema.optionalKey(Schema.String) },
 ) {
   override get message() {
     return "Could not access personal prompts.";
