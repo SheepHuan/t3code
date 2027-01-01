@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isSourceControlProviderOffered } from "@t3tools/client-runtime/operations/projects";
+import { hostAccountRows } from "@t3tools/client-runtime/source-control-accounts";
 import {
   readHostCredentialSettings,
   configuredSourceControlTokenHosts,
   sourceControlClients,
   sourceControlHostTokenPatch,
   sourceControlHostSettingsFields,
-  sourceControlProviderReady,
   sourceControlProviderSummary,
   type SourceControlDefinition,
   type SourceControlHostCredentials,
@@ -52,7 +52,7 @@ export function GitStatusRow(props: { readonly git: VcsDiscoveryItem | undefined
   return (
     <ListRowLayout
       icon="arrow.triangle.branch"
-      label={git?.label ?? "Git"}
+      label={git?.label ?? gt`Version control`}
       description={
         !git
           ? m(msg("Git status is unavailable."))
@@ -64,18 +64,43 @@ export function GitStatusRow(props: { readonly git: VcsDiscoveryItem | undefined
   );
 }
 
-export function providerStatus(item: SourceControlProviderDiscoveryItem, m: M) {
+export function providerStatus(
+  item: SourceControlProviderDiscoveryItem,
+  environment: SettingsTarget,
+  m: M,
+) {
   const { auth } = item;
-  if (item.status === "missing") return m(msg("Not installed"));
-  if (auth.status === "unknown") return m(msg("Unknown"));
-  if (auth.status === "unauthenticated") return m(msg("Not signed in"));
-  return [
-    Option.getOrNull(auth.host),
-    !sourceControlClients.find(item.kind)?.credentials ? item.executable : null,
-    sourceControlProviderSummary({ ...item, auth: { ...auth, detail: Option.none() } }, m),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  if (item.status === "missing") return { ready: false, description: m(msg("Not installed")) };
+  if (auth.status === "unknown") return { ready: false, description: m(msg("Unknown")) };
+  const credentials = sourceControlClients.find(item.kind)?.credentials;
+  const host = Option.getOrNull(auth.host);
+  let account = auth.account;
+  if (credentials) {
+    const settings = readHostCredentialSettings(environment.serverConfig.settings, item.kind);
+    const row = hostAccountRows(item, credentials, settings).find(
+      (entry) => entry.group.host === host,
+    );
+    if (row?.unknown || (!row?.login && auth.status === "authenticated")) {
+      return { ready: false, description: m(msg("Unknown")) };
+    }
+    if (row?.login) account = Option.some(row.login);
+  }
+  if (auth.status === "unauthenticated") {
+    return { ready: false, description: m(msg("Not signed in")) };
+  }
+  return {
+    ready: true,
+    description: [
+      host,
+      !credentials ? item.executable : null,
+      sourceControlProviderSummary(
+        { ...item, auth: { ...auth, account, detail: Option.none() } },
+        m,
+      ),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  };
 }
 
 interface ProviderCell {
@@ -200,8 +225,7 @@ function EnvironmentProvider(
       }
       label={props.label}
       detail={Option.getOrNull(item.version)}
-      description={providerStatus(item, messages)}
-      ready={sourceControlProviderReady(item)}
+      {...providerStatus(item, environment, messages)}
       separated={props.separated}
       {...(definition
         ? {

@@ -134,7 +134,10 @@ export function SettingsSourceControlProviderRouteScreen({
             {item ? (
               <ListRowLayout
                 label={item.label}
-                description={[Option.getOrNull(item.version), providerStatus(item, messages)]
+                description={[
+                  Option.getOrNull(item.version),
+                  providerStatus(item, environment, messages).description,
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               />

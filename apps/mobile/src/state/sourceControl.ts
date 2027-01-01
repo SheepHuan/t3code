@@ -17,10 +17,13 @@ const discoveriesByIds = Atom.family((key: string) => {
     environmentId,
     query: sourceControlEnvironment.discovery({ environmentId, input: {} }),
   }));
-  return Atom.make((get) =>
-    new Map(
-      queries.map(({ environmentId, query }) => [environmentId, { query, result: get(query) }] as const),
-    ),
+  return Atom.make(
+    (get) =>
+      new Map(
+        queries.map(
+          ({ environmentId, query }) => [environmentId, { query, result: get(query) }] as const,
+        ),
+      ),
   );
 });
 

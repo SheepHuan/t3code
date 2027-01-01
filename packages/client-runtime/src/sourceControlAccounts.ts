@@ -53,6 +53,35 @@ export function nextHostAccountChoices(
   return { ...rest, [host]: { ...rules, enabled, ...(account === undefined ? {} : { account }) } };
 }
 
+function reportedCredential(
+  item: SourceControlProviderDiscoveryItem,
+  appName: string | undefined,
+): { source: "cli" | "environment" | "saved" | "app"; variable?: string } | null {
+  const detail = Option.getOrNull(item.auth.detail);
+  if (detail === null) return { source: "cli" };
+  const variable = detail.match(
+    /^(?:Using |GitHub refused the token in |Could not check the token in )((?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN)\b/u,
+  )?.[1];
+  if (variable) return { source: "environment", variable };
+  // GitHub's viewer probe checks saved credentials only on github.com. Elsewhere even a
+  // matching auth.host reports gh's login, not the identity behind a saved token.
+  if (item.kind !== "github" || Option.getOrNull(item.auth.host) !== "github.com") return null;
+  if (
+    detail.startsWith("Using the token saved in Settings;") ||
+    detail.startsWith("GitHub refused the token saved in Settings.")
+  ) {
+    return { source: "saved" };
+  }
+  if (
+    appName &&
+    (detail === `Signed in with ${appName}.` ||
+      detail.startsWith(`GitHub refused the ${appName} sign-in.`))
+  ) {
+    return { source: "app" };
+  }
+  return null;
+}
+
 export function hostAccountRows(
   item: SourceControlProviderDiscoveryItem,
   credentials: SourceControlHostCredentials,
@@ -64,6 +93,7 @@ export function hostAccountRows(
   const saved = configuredSourceControlTokenHosts(item.kind, tokens);
   const app = item.appSignIn ? credentials.appSignIn : undefined;
   const signedIn = app?.hosts.filter((host) => signIns[host]) ?? [];
+  const probe = reportedCredential(item, app?.appName);
   const groups = groupHostAccounts(accounts, [
     ...Object.keys(hosts),
     ...saved,
@@ -77,14 +107,7 @@ export function hostAccountRows(
     const pin = choice?.account ?? null;
     const stale = pin !== null && !selectable.includes(pin);
     const reported = host === primary;
-    const verified =
-      reported && auth.status === "authenticated" ? Option.getOrNull(auth.account) : null;
-    // The API probe can see an environment login even when gh doesn't list it. Never show raw probe text.
-    const variable =
-      group.environmentVariable ??
-      (reported
-        ? Option.getOrNull(auth.detail)?.match(/\b(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b/u)?.[0]
-        : undefined);
+    const variable = (reported ? probe?.variable : undefined) ?? group.environmentVariable;
     const source = saved.includes(host)
       ? "saved"
       : signedIn.includes(host)
@@ -92,14 +115,25 @@ export function hostAccountRows(
         : variable
           ? "environment"
           : "cli";
+    const matchesSource = reported && source === probe?.source;
+    const verified =
+      matchesSource && auth.status === "authenticated" ? Option.getOrNull(auth.account) : null;
     const login =
       source === "cli"
-        ? (stale ? null : pin) ?? group.activeAccount ?? verified
-        : source === "environment" && !reported
-          ? accounts.find(
-              (entry) => entry.host === host && entry.environmentVariable && entry.authenticated,
-            )?.account
+        ? ((stale ? null : pin) ?? group.activeAccount ?? verified)
+        : source === "environment" && !matchesSource
+          ? (accounts.find(
+              (entry) =>
+                entry.host === host &&
+                entry.environmentVariable === variable &&
+                entry.authenticated,
+            )?.account ?? null)
           : verified;
+    const signedOut =
+      (matchesSource && auth.status === "unauthenticated") ||
+      (source === "cli" &&
+        auth.accounts !== undefined &&
+        (!reported || auth.status === "unauthenticated"));
     return {
       group,
       enabled,
@@ -108,9 +142,7 @@ export function hostAccountRows(
       source,
       variable,
       login: enabled ? login : null,
-      unknown: reported
-        ? auth.status === "unknown"
-        : source === "saved" || source === "app" || auth.accounts === undefined,
+      unknown: login === null && !signedOut,
       hasOverrides:
         Object.keys(choice?.owners ?? {}).length > 0 ||
         Object.keys(choice?.repositories ?? {}).length > 0,
