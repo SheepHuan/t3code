@@ -443,6 +443,20 @@ describe("limitRecoveryCommand arming", () => {
             assert.deepInclude(armed, { explicitResume: true, autoResume: true });
           }
           if (archiveParent) {
+            const parent = turns.find((entry) => entry.turn.threadId === parentThreadId)!;
+            const parentTurn = (yield* orchestrator.getThreadProjection(parentThreadId))
+              .providerTurns[0]!;
+            // Archiving interrupts the still-running parent before detaching its session.
+            limitInFlight = Queue.offer(parent.events, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: parentTurn.providerThreadId,
+              providerTurnId: parentTurn.id,
+              runOrdinal: parent.turn.runOrdinal,
+              status: "interrupted",
+              failure: null,
+              threadDisposition: "reusable",
+            }).pipe(Effect.asVoid);
             yield* orchestrator.dispatch({
               type: "thread.archive",
               commandId: CommandId.make("archive-parent"),
