@@ -633,6 +633,14 @@ type DispatchCommand =
   | RunInterruptCommand
   | QueuedRunEditCommand;
 
+const isConditionalPullRequestWatchStop = (command: DispatchCommand): boolean =>
+  command.type === "thread.pull-request.watch" &&
+  !command.watching &&
+  (command.expectedWatchStartedAt !== undefined ||
+    command.expectedWatchRequestedAt !== undefined ||
+    command.skipIfAutoMerge === true ||
+    command.requireActiveWatchOnThreadId !== undefined);
+
 /** Chips that are words of the sentence. Rewording it may drop them, unlike something attached. */
 const SENTENCE_CHIP_KINDS = new Set(["mention", "skill", "environment"]);
 
@@ -662,6 +670,8 @@ function withQueuedContextLinks(
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+  /** Only a newly committed stop of an active watch can authorize a concurrent renewal. */
+  readonly stoppedWatchStartedAt?: IsoDateTime;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
 }
@@ -4111,6 +4121,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: queuedMessage.scheduledTaskId }),
+          ...(queuedMessage.scheduledTaskSilentWhenNoOp === undefined
+            ? {}
+            : { scheduledTaskSilentWhenNoOp: queuedMessage.scheduledTaskSilentWhenNoOp }),
           ...(queuedMessage.senderThreadId === undefined
             ? {}
             : { senderThreadId: queuedMessage.senderThreadId }),
@@ -4887,6 +4900,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(message.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: message.scheduledTaskId }),
+        ...(message.scheduledTaskSilentWhenNoOp === undefined
+          ? {}
+          : { scheduledTaskSilentWhenNoOp: message.scheduledTaskSilentWhenNoOp }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
       } as const;
@@ -6727,6 +6743,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         canonicalScratchTagIds = resolved;
       }
     }
+    // A cross-thread stop must observe the required thread's active watch under the same locks,
+    // so a watch cancelled while this command queued is never outrun.
+    const requireActiveWatchOnThreadId =
+      command.type === "thread.pull-request.watch" && !command.watching
+        ? command.requireActiveWatchOnThreadId
+        : undefined;
+    let activeWatchStillPresent = true;
+    if (
+      requireActiveWatchOnThreadId !== undefined &&
+      requireActiveWatchOnThreadId !== commandThreadId(command)
+    ) {
+      const requiredThread = yield* findThread(requireActiveWatchOnThreadId);
+      const requiredSnoozed =
+        requiredThread !== null &&
+        requiredThread.snoozedUntil != null &&
+        DateTime.isGreaterThan(requiredThread.snoozedUntil, now);
+      activeWatchStillPresent =
+        command.type === "thread.pull-request.watch" &&
+        requiredThread !== null &&
+        requiredThread.deletedAt === null &&
+        requiredThread.archivedAt === null &&
+        threadPullRequestsOf(requiredThread).some((link) => {
+          const key = normalizeThreadPullRequestKey(
+            command.link !== undefined ? { ...command, url: command.link.url } : command,
+          );
+          return (
+            link.source !== "stack-dismissed" &&
+            link.watch !== undefined &&
+            (!requiredSnoozed || link.watch.autoMerge !== undefined) &&
+            threadPullRequestKeysEqual(link, key)
+          );
+        });
+    }
+    let stoppedWatchStartedAt: IsoDateTime | undefined;
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -7266,13 +7316,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : linked;
           const existing = links.find(visible);
           if (existing === undefined) return thread;
+          const skipStop =
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            (!activeWatchStillPresent ||
+              (command.expectedWatchStartedAt !== undefined &&
+                existing.watch?.startedAt !== command.expectedWatchStartedAt) ||
+              (command.expectedWatchRequestedAt !== undefined &&
+                (existing.watch?.requestedAt ?? existing.watch?.startedAt) !==
+                  command.expectedWatchRequestedAt) ||
+              (command.skipIfAutoMerge === true && existing.watch?.autoMerge !== undefined));
           const watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
                 ? syncedPullRequestWatch(existing.watch, command)
                 : existing.watch
               : !command.watching
-                ? undefined
+                ? skipStop
+                  ? existing.watch
+                  : undefined
                 : command.autoMerge !== undefined
                   ? {
                       startedAt,
@@ -7342,10 +7404,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const clearingRewatchableAutoMergeCancel =
             command.type === "thread.pull-request.watch" &&
             !command.watching &&
+            !skipStop &&
+            !isConditionalPullRequestWatchStop(command) &&
             existing.watch === undefined &&
             isRewatchableAutoMergeCancellation(existing);
           if (watch === existing.watch && links === linked && !clearingRewatchableAutoMergeCancel) {
             return thread;
+          }
+          if (
+            command.type === "thread.pull-request.watch" &&
+            !command.watching &&
+            watch === undefined
+          ) {
+            stoppedWatchStartedAt = existing.watch?.startedAt;
           }
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
@@ -7455,6 +7526,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    if (
+      command.type === "thread.pull-request.watch" &&
+      !command.watching &&
+      updatedThread === thread
+    )
+      return;
     if (
       command.type === "thread.pull-request-link.sync" ||
       command.type === "thread.pull-request-watch.sync"
@@ -7890,7 +7967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
-    return abandonedEffects;
+    return { abandonedEffects, stoppedWatchStartedAt };
   });
 
   const dispatchProviderSessionDetach = Effect.fn("orchestrationV2.dispatch.providerSessionDetach")(
@@ -8567,6 +8644,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
     readonly creationSource: OrchestrationV2ConversationMessage["creationSource"];
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
+    readonly scheduledTaskSilentWhenNoOp?: OrchestrationV2ConversationMessage["scheduledTaskSilentWhenNoOp"];
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
@@ -8727,6 +8805,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: input.scheduledTaskId }),
+          ...(input.scheduledTaskSilentWhenNoOp === undefined
+            ? {}
+            : { scheduledTaskSilentWhenNoOp: input.scheduledTaskSilentWhenNoOp }),
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
@@ -8752,6 +8833,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.scheduledTaskId === undefined
             ? {}
             : { scheduledTaskId: input.scheduledTaskId }),
+          ...(input.scheduledTaskSilentWhenNoOp === undefined
+            ? {}
+            : { scheduledTaskSilentWhenNoOp: input.scheduledTaskSilentWhenNoOp }),
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
@@ -10514,6 +10598,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
+        ...(command.scheduledTaskSilentWhenNoOp === undefined
+          ? {}
+          : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -10890,6 +10977,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
+        ...(command.scheduledTaskSilentWhenNoOp === undefined
+          ? {}
+          : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -11018,6 +11108,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.scheduledTaskId === undefined
               ? {}
               : { scheduledTaskId: command.scheduledTaskId }),
+            ...(command.scheduledTaskSilentWhenNoOp === undefined
+              ? {}
+              : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
             ...(command.senderThreadId === undefined
               ? {}
               : { senderThreadId: command.senderThreadId }),
@@ -11355,6 +11448,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
+        ...(command.scheduledTaskSilentWhenNoOp === undefined
+          ? {}
+          : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -11379,6 +11475,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.scheduledTaskId === undefined
           ? {}
           : { scheduledTaskId: command.scheduledTaskId }),
+        ...(command.scheduledTaskSilentWhenNoOp === undefined
+          ? {}
+          : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -12226,6 +12325,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: command.scheduledTaskId }),
+      ...(command.scheduledTaskSilentWhenNoOp === undefined
+        ? {}
+        : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -12249,6 +12351,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: command.scheduledTaskId }),
+      ...(command.scheduledTaskSilentWhenNoOp === undefined
+        ? {}
+        : { scheduledTaskSilentWhenNoOp: command.scheduledTaskSilentWhenNoOp }),
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
@@ -14922,6 +15027,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        if (
+          thread.verificationRun &&
+          thread.verificationRun.runId !== (yield* VerificationDispatchRun) &&
+          (yield* verificationActive(thread))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The active verification run owns this thread.",
+          });
+        }
         if (runs.length === 0) answerModel = command.modelSelection;
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
@@ -15747,6 +15863,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.scheduledTaskId === undefined
         ? {}
         : { scheduledTaskId: queuedMessage.scheduledTaskId }),
+      ...(queuedMessage.scheduledTaskSilentWhenNoOp === undefined
+        ? {}
+        : { scheduledTaskSilentWhenNoOp: queuedMessage.scheduledTaskSilentWhenNoOp }),
       ...(queuedMessage.senderThreadId === undefined
         ? {}
         : { senderThreadId: queuedMessage.senderThreadId }),
@@ -18967,7 +19086,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    */
   const appOwnedSubagentParentThreadId = Effect.fn("Orchestrator.appOwnedSubagentParentThreadId")(
     function* (childThreadId: ThreadId) {
-      const childThread = yield* projectionStore.getThread(childThreadId);
+      const childThread = yield* projectionStore.findThread(childThreadId);
+      if (childThread === null) return undefined;
       const lineage = childThread.lineage;
       return lineage.relationshipToParent === "subagent" &&
         lineage.parentThreadId !== null &&
@@ -20433,6 +20553,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
       readonly drainAfterWorkspaceRelease?: true;
       readonly startsQueuedRun?: boolean;
+      readonly stoppedWatchStartedAt?: IsoDateTime;
     },
     OrchestratorV2Error
   > {
@@ -20452,6 +20573,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let stoppedWatchStartedAt: IsoDateTime | undefined;
     let drainAfterWorkspaceRelease: true | undefined;
     const recordDrainAfterWorkspaceRelease = () => {
       drainAfterWorkspaceRelease = true;
@@ -20713,7 +20835,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // The effects of the turns this archive stopped, which each thread's interrupt named.
         const abandoned = new Map<ThreadId, ReadonlyArray<OrchestrationEffectRequestV2["type"]>>();
         const own = yield* dispatchThreadMutation(command, events, effects);
-        if (own !== undefined) abandoned.set(command.threadId, own.effectTypes);
+        if (own?.abandonedEffects !== undefined)
+          abandoned.set(command.threadId, own.abandonedEffects.effectTypes);
         // Unarchive restores the side chats this parent's archive took, not ones archived before it.
         for (const threadId of cascadeIds) {
           const sideChatArchivedAt = (yield* findThread(threadId))?.archivedAt ?? null;
@@ -20737,7 +20860,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // A busy side chat stays active without blocking its parent's archive.
             "skip",
           );
-          if (sideChat !== undefined) abandoned.set(threadId, sideChat.effectTypes);
+          if (sideChat?.abandonedEffects !== undefined)
+            abandoned.set(threadId, sideChat.abandonedEffects.effectTypes);
         }
         if (abandoned.size > 0) {
           cancelUnsettledEffects = {
@@ -20773,9 +20897,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.runtime-mode.set":
       case "thread.interaction-mode.set":
       case "thread.model-selection.set":
-      case "provider.switch":
-        yield* dispatchThreadMutation(command, events, effects);
+      case "provider.switch": {
+        const mutation = yield* dispatchThreadMutation(command, events, effects);
+        stoppedWatchStartedAt = mutation?.stoppedWatchStartedAt;
         break;
+      }
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
         if (command.continuation !== undefined) {
@@ -21138,6 +21264,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
       ...(drainAfterWorkspaceRelease === undefined ? {} : { drainAfterWorkspaceRelease }),
+      ...(stoppedWatchStartedAt === undefined ? {} : { stoppedWatchStartedAt }),
       startsQueuedRun: yield* Ref.get(startsQueuedRun),
     };
   });
@@ -21345,6 +21472,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
+          // A client may already have ended the watch.
+          (command.type === "thread.pull-request.watch" && !command.watching) ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
@@ -21708,6 +21837,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
+      ...(committed.committed && plan.stoppedWatchStartedAt !== undefined
+        ? { stoppedWatchStartedAt: plan.stoppedWatchStartedAt }
+        : {}),
       ...(committed.committed ? {} : { replayed: true as const }),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);
@@ -21811,10 +21943,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLatestRunCapture(command.sourceThreadId);
     }
-    const threadCommand = threadDispatch.withLock(
-      commandThreadId(command),
-      dispatchWithReceiptEffect(command),
-    );
+    const requireActiveWatchOnThreadId =
+      command.type === "thread.pull-request.watch" &&
+      !command.watching &&
+      command.requireActiveWatchOnThreadId !== undefined &&
+      command.requireActiveWatchOnThreadId !== command.threadId
+        ? command.requireActiveWatchOnThreadId
+        : undefined;
+    const threadId = commandThreadId(command);
+    const threadCommand =
+      requireActiveWatchOnThreadId === undefined
+        ? threadDispatch.withLock(threadId, dispatchWithReceiptEffect(command))
+        : Effect.gen(function* () {
+            const requiredThreadId = requireActiveWatchOnThreadId;
+            const parentOf = (id: ThreadId) =>
+              appOwnedSubagentParentThreadId(id).pipe(
+                Effect.mapError(
+                  (cause) => new OrchestratorProjectionError({ threadId: id, cause }),
+                ),
+              );
+            // A subagent's follow-up takes its parent's lock first (withSubagentParentLock), so a
+            // stop spanning parent and subagent must use the same order or the two can deadlock.
+            const lockOrder =
+              (yield* parentOf(threadId)) === requiredThreadId
+                ? [requiredThreadId, threadId]
+                : (yield* parentOf(requiredThreadId)) === threadId
+                  ? [threadId, requiredThreadId]
+                  : [threadId, requiredThreadId].toSorted();
+            return yield* threadDispatch.withDeletionLock(
+              threadDispatch.withLock(
+                lockOrder[0]!,
+                threadDispatch.withLock(lockOrder[1]!, dispatchWithReceiptEffect(command)),
+              ),
+            );
+          });
     const dispatch =
       command.type === "thread.create" ||
       command.type === "thread.workspace.move" ||
@@ -21872,7 +22034,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.sideChat === true && source.lineage.sideChat === true);
       return yield* skipsSourceLock
         ? dispatch
-        : lockProjectWorkspace(threadDispatch.withLock(command.sourceThreadId, dispatch));
+        : lockProjectWorkspace(
+            threadDispatch.withDeletionLock(
+              threadDispatch.withLock(command.sourceThreadId, dispatch),
+            ),
+          );
     }
     if (
       command.type === "thread.delete" ||

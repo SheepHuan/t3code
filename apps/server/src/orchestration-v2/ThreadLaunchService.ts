@@ -125,6 +125,7 @@ export type ThreadLaunchWorkspaceStrategy =
 export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
+  readonly scheduledTaskSilentWhenNoOp?: boolean;
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
@@ -2214,6 +2215,11 @@ const make = Effect.gen(function* () {
               ...(input.initialMessage.scheduledTaskId === undefined
                 ? {}
                 : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+              ...(input.initialMessage.scheduledTaskSilentWhenNoOp === undefined
+                ? {}
+                : {
+                    scheduledTaskSilentWhenNoOp: input.initialMessage.scheduledTaskSilentWhenNoOp,
+                  }),
               ...(input.initialMessage.senderThreadId === undefined
                 ? {}
                 : { senderThreadId: input.initialMessage.senderThreadId }),
@@ -2648,6 +2654,9 @@ const make = Effect.gen(function* () {
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
+                ...(message.scheduledTaskSilentWhenNoOp === undefined
+                  ? {}
+                  : { scheduledTaskSilentWhenNoOp: message.scheduledTaskSilentWhenNoOp }),
                 ...(message.context ? { context: message.context } : {}),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
               },

@@ -1716,7 +1716,8 @@ const make = Effect.gen(function* () {
     return true;
   });
 
-  const flushWakes = Effect.fn("BotWatchReactor.flushWakes")(function* () {
+  // Untraced outer loop: avoid billing the 2s COALESCE_WINDOW sleep to the flushWakes span.
+  const flushWakes = Effect.fnUntraced(function* () {
     yield* Effect.sleep(COALESCE_WINDOW);
     const batch = pendingWakes;
     pendingWakes = [];
@@ -2564,6 +2565,7 @@ const make = Effect.gen(function* () {
         originalByFiltered,
       );
     }).pipe(
+      Effect.withSpan("BotWatchReactor.flushWakes"),
       Effect.ensuring(
         Effect.suspend(() => {
           activeDispatchInvalidationSinks.delete(invalidatedTargets);
@@ -2587,7 +2589,8 @@ const make = Effect.gen(function* () {
   });
 
   // Serialize lane flushes per targetThreadId so concurrent completion wakes cannot race on wake counts.
-  const flushLaneWakes = Effect.fn("BotWatchReactor.flushLaneWakes")(function* (
+  // Untraced outer loop: avoid billing the 2s COALESCE_WINDOW sleep to the flushLaneWakes span.
+  const flushLaneWakes = Effect.fnUntraced(function* (
     targetThreadId: ThreadId,
     flushToken: object,
   ) {
@@ -2601,6 +2604,7 @@ const make = Effect.gen(function* () {
         });
         if (batch.length > 0) {
           yield* processLaneWakeBatch(targetThreadId, batch).pipe(
+            Effect.withSpan("BotWatchReactor.flushLaneWakes"),
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
                 ? Effect.interrupt

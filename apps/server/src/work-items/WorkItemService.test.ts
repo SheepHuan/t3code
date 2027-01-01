@@ -4869,6 +4869,19 @@ it.effect("records Bot-launched provenance and watches started work item threads
     assert.equal(botLaunch?.initialMessage?.senderThreadId, botThreadId);
     assert.include((yield* settings.getSettings).botWatchedThreadIds, botExecution.threadId);
 
+    // A restart can replay the launch after the execution was saved but before outbox deletion.
+    const sql = yield* SqlClient.SqlClient;
+    yield* settings.updateBotSupervisionLists(() => ({
+      botWatchedThreadIds: [],
+      botExcludedThreadIds: [botExecution.threadId],
+    }));
+    yield* sql`INSERT INTO work_item_outbox (execution_id, work_item_id, effect_type, command_id, caller_thread_id)
+      VALUES (${botExecution.id}, ${botCreate.item.id}, 'launch', ${`work-item:${botExecution.id}:launch`}, ${botThreadId})`;
+    yield* service.drain();
+    const afterReplay = yield* settings.getSettings;
+    assert.include(afterReplay.botExcludedThreadIds, botExecution.threadId);
+    assert.notInclude(afterReplay.botWatchedThreadIds, botExecution.threadId);
+
     // 2. Bot lane caller: also watched.
     const laneCreate = yield* create(service, "watch-lane-create");
     const laneStarted = yield* service.mutate(
@@ -5722,7 +5735,10 @@ it.live(
       let nextTurnStatus: "completed" | "failed" | "interrupted" = "failed";
       let failSetupOnce = true;
       let stuckStop = false;
+      let onInterrupt: (() => void) | undefined;
       let touchProtectedOnce = false;
+      let failCheckpointOnce = false;
+      let addLiveAnswerOnce = false;
       const sentMessageIds: string[] = [];
       const sentTexts: string[] = [];
       const launchedThreadIds: string[] = [];
@@ -5796,12 +5812,36 @@ it.live(
                 status,
                 checkpointId: status === "completed" ? checkpointId : null,
               };
+              const failedCheckpoint = status === "completed" && failCheckpointOnce;
+              if (failedCheckpoint) failCheckpointOnce = false;
+              const liveReply = status === "completed" && addLiveAnswerOnce;
+              if (liveReply) addLiveAnswerOnce = false;
               current = {
                 ...current,
                 runs: [...current.runs, run],
+                messages: liveReply
+                  ? [
+                      ...current.messages,
+                      {
+                        id: MessageId.make("async-answer:req-1"),
+                        threadId: input.threadId,
+                        runId: id,
+                        nodeId: null,
+                        role: "user" as const,
+                        text: "Yes, keep going",
+                        attachments: [],
+                        streaming: false,
+                        createdBy: "user" as const,
+                        creationSource: "web" as const,
+                        createdAt: DateTime.makeUnsafe(now),
+                        updatedAt: DateTime.makeUnsafe(now),
+                      },
+                    ]
+                  : current.messages,
                 checkpoints:
                   status === "completed"
                     ? [
+                        ...current.checkpoints,
                         {
                           id: checkpointId,
                           threadId: input.threadId,
@@ -5809,15 +5849,15 @@ it.live(
                           runId: id,
                           nodeId: NodeId.make("root"),
                           parentCheckpointId: null,
-                          ordinalWithinScope: 1,
-                          appRunOrdinal: 1,
+                          ordinalWithinScope: current.checkpoints.length + 1,
+                          appRunOrdinal: current.checkpoints.length + 1,
                           ref: CheckpointRef.make("refs/test"),
-                          status: "ready",
+                          status: failedCheckpoint ? ("error" as const) : ("ready" as const),
                           files: [],
                           capturedAt: DateTime.makeUnsafe(now),
                         },
                       ]
-                    : [],
+                    : current.checkpoints,
               };
               return {
                 run,
@@ -5846,16 +5886,32 @@ it.live(
               run: current.runs.find((r) => r.id === input.runId) ?? null,
               timedOut: stuckStop,
             }),
-          interruptThread: (input) =>
-            Effect.succeed(
+          interruptThread: (input) => {
+            onInterrupt?.();
+            onInterrupt = undefined;
+            const target = current.runs.find((r) => r.id === input.runId);
+            if (!target && input.runId)
+              return Effect.fail(
+                new ThreadManagement.ThreadManagementRunNotFoundError({
+                  threadId: input.threadId,
+                  runId: input.runId,
+                }),
+              );
+            if (target?.status === "completed")
+              return Effect.succeed({
+                type: "already_terminal" as const,
+                run: { ...target, status: "completed" as const },
+              });
+            return Effect.succeed(
               stuckStop
                 ? {
                     type: "interrupt_requested" as const,
-                    run: current.runs.find((r) => r.id === input.runId) ?? current.runs[0]!,
+                    run: target ?? current.runs[0]!,
                     dispatch: { sequence: 1, storedEvents: [] },
                   }
                 : { type: "no_active_run" as const },
-            ),
+            );
+          },
           forceStopThread: () => Effect.succeed({ status: "releasing" } as never),
           stopDelegatedTasks: () => Effect.void,
         }),
@@ -5937,6 +5993,7 @@ it.live(
         });
         const passed = yield* settled(prepPaused.id);
         assert.equal(passed.status, "passed");
+        assert.isNull((yield* store.getAttempt(passed.verifiedAttemptId!))?.decisionMessage);
         assert.equal(sentMessageIds.length, 2);
         assert.isTrue(sentMessageIds[1]!.endsWith(":r1"));
         assert.equal(launchedThreadIds.length, 2);
@@ -6088,8 +6145,9 @@ it.live(
         });
         assert.equal(rotCancelled.run.status, "cancelled");
         assert.equal(rotCancelled.run.latestReasonCode, "cancelled");
+        assert.isNull(rotCancelled.run.pauseMessage);
 
-        // Active delegated subagent holds stop in stopping even when parent run is already terminal.
+        // The parent can finish and delegate between reading the projection and interrupting it.
         const subItem = (yield* create(service, "delegated-stop")).item;
         const subRun = yield* service.beginVerification({
           ...verificationInput(subItem, "delegated-stop"),
@@ -6130,6 +6188,15 @@ it.live(
               completionDelivery: null,
             } as never,
           ],
+        };
+        const delegated = current;
+        current = {
+          ...current,
+          runs: [{ ...completedParent, status: "running" }],
+          subagents: [],
+        };
+        onInterrupt = () => {
+          current = delegated;
         };
         const subRunning = yield* store.transitionRun({
           runId: subRun.id,
@@ -6226,6 +6293,7 @@ it.live(
         `;
         const protItem = (yield* create(service, "protected-resume")).item;
         touchProtectedOnce = true;
+        addLiveAnswerOnce = true;
         nextTurnStatus = "completed";
         const protStarted = yield* verification.start({
           commandId: command("start-protected-resume"),
@@ -6247,6 +6315,32 @@ it.live(
         const protPassed = yield* settled(protPaused.id);
         assert.equal(protPassed.status, "passed");
         assert.include(sentTexts.at(-1)!, "Protected path:");
+
+        // Persisted non-ready checkpoint pauses with checkpoint_unavailable; resume must dispatch a
+        // fresh :r1 retry turn instead of looping on the same failed checkpoint.
+        const ckptItem = (yield* create(service, "failed-ckpt-resume")).item;
+        failCheckpointOnce = true;
+        nextTurnStatus = "completed";
+        const ckptStarted = yield* verification.start({
+          commandId: command("start-failed-ckpt"),
+          workItemId: ckptItem.id,
+          specRevision: 1,
+          spec,
+          participant: verificationInput(ckptItem, "start-failed-ckpt").participant!,
+        });
+        const ckptPaused = yield* settled(ckptStarted.run.id);
+        assert.equal(ckptPaused.status, "paused");
+        assert.equal(ckptPaused.latestReasonCode, "checkpoint_unavailable");
+        const beforeRetryCount = sentMessageIds.length;
+        yield* verification.resume({
+          runId: ckptPaused.id,
+          expectedVersion: ckptPaused.version,
+          action: "resume",
+        });
+        const ckptPassed = yield* settled(ckptPaused.id);
+        assert.equal(ckptPassed.status, "passed");
+        assert.equal(sentMessageIds.length, beforeRetryCount + 1);
+        assert.isTrue(sentMessageIds.at(-1)!.endsWith(":r1"));
 
         // Revoking removes the approvals from inspectProject.
         const revokedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
