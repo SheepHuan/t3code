@@ -190,6 +190,7 @@ function setup() {
   vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.appActive.clear();
+  mocks.prepareTriage.mockReset();
   mocks.repositoryChoices.mockReturnValue({
     choices: [],
     tracksGitRepositories: false,
@@ -713,8 +714,8 @@ it("keeps a secret draft's selection and send target on the machine that saved i
 
 it("keeps a scratch draft when a secret import starts before the switch returns", async () => {
   using screen = setup();
-  const source = { ...project("one", "scratch-a"), isScratch: true };
-  const target = { ...project("two", "scratch-b"), isScratch: true };
+  const source = { ...project("one", "scratch-a"), isScratch: true } satisfies EnvironmentProject;
+  const target = { ...project("two", "scratch-b"), isScratch: true } satisfies EnvironmentProject;
   mocks.projects.mockReturnValue([source, target]);
   const opening = Promise.withResolvers<{ _tag: "Success"; value: EnvironmentProject }>();
   mocks.openScratch.mockReturnValue(opening.promise);
@@ -789,6 +790,63 @@ it("lets a newer switchEnvironment target supersede an in-flight switch on anoth
     expect(await switchB).toBe(false);
   });
   expect(screen.current.selectedProject).toEqual(scratchC);
+});
+
+it("moves a triage playbook to a projects-only machine only after preparation succeeds", async () => {
+  using screen = setup();
+  const scratch: EnvironmentProject = { ...project("one", "scratch"), isScratch: true };
+  const repo = project("two", "repo");
+  mocks.projects.mockReturnValue([scratch, repo]);
+  mocks.connectedEnvironments.mockReturnValue([
+    {
+      environmentId: repo.environmentId,
+      environmentLabel: "Projects only",
+      isEnabled: true,
+      connectionState: "connected",
+    },
+  ]);
+  await screen.render(true, scratch);
+  const original = "[triage-playbook.md](/one/triage-playbook.md)";
+  const prepared = "[triage-playbook.md](/two/triage-playbook.md)";
+  act(() => screen.current.setPrompt(original));
+  expect(screen.current.otherConnectedEnvironments[0]?.environmentId).toBe(repo.environmentId);
+  mocks.prepareTriage.mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error()) });
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(repo.environmentId)).toBe(false);
+  });
+  expect(screen.current.selectedProject).toEqual(scratch);
+  expect(screen.current.prompt).toBe(original);
+
+  const pending = Promise.withResolvers<{ _tag: "Success"; value: { prompt: string } }>();
+  mocks.prepareTriage.mockReturnValueOnce(pending.promise);
+  let switching!: Promise<boolean>;
+  act(() => {
+    switching = screen.current.switchEnvironment(repo.environmentId);
+  });
+  expect(screen.current.switchingToEnvironmentId).toBe(repo.environmentId);
+  act(() => screen.current.setPrompt(`${original} more details`));
+  await act(async () => {
+    pending.resolve({ _tag: "Success", value: { prompt: prepared } });
+    expect(await switching).toBe(true);
+  });
+  expect(screen.current.selectedProject).toEqual(repo);
+  expect(screen.current.prompt).toBe(`${prepared} more details`);
+  expect(mocks.prepareTriage).toHaveBeenLastCalledWith(repo.environmentId);
+  expect(mocks.openScratch).not.toHaveBeenCalled();
+
+  const returning = Promise.withResolvers<{ _tag: "Success"; value: { prompt: string } }>();
+  mocks.prepareTriage.mockReturnValueOnce(returning.promise);
+  act(() => {
+    switching = screen.current.switchEnvironment(scratch.environmentId);
+  });
+  expect(screen.current.switchingToEnvironmentId).toBe(scratch.environmentId);
+  act(() => screen.current.setSubmitting(true));
+  await act(async () => {
+    returning.resolve({ _tag: "Success", value: { prompt: original } });
+    expect(await switching).toBe(false);
+  });
+  expect(screen.current.selectedProject).toEqual(repo);
+  expect(screen.current.prompt).toBe(`${prepared} more details`);
 });
 
 it("invalidates an in-flight switchEnvironment on setProject and aborts draft operations across environments", async () => {
@@ -1109,6 +1167,19 @@ it("lists and switches multi-repo tasks across machines by reusing or composing 
   await screen.render(true, aGroup);
   expect(screen.current.environments.map((env) => env.environmentId)).toEqual([envA, envB, envC]);
 
+  const playbook = (machine: string) => `[triage-playbook.md](/${machine}/triage-playbook.md)`;
+  act(() => screen.current.setPrompt(playbook("a")));
+  mocks.prepareTriage.mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error()) });
+  await act(async () => {
+    expect(await screen.current.switchEnvironment(envB)).toBe(false);
+  });
+  expect(mocks.createProject).not.toHaveBeenCalled();
+  expect(screen.current.selectedProject).toEqual(aGroup);
+  mocks.prepareTriage.mockImplementation(async (id) => ({
+    _tag: "Success",
+    value: { prompt: playbook(id === envB ? "b" : "c") },
+  }));
+
   // First attempt to compose on envB fails; second attempt reuses the same projectId/commandId.
   const bCreated: EnvironmentProject = {
     ...project(envB, "b-created"),
@@ -1144,6 +1215,7 @@ it("lists and switches multi-repo tasks across machines by reusing or composing 
   });
   expect(screen.current.switchingToEnvironmentId).toBeNull();
 
+  expect(screen.current.prompt).toBe(playbook("a"));
   mocks.createProject.mockResolvedValueOnce({ _tag: "Success", value: { id: bCreated.id } });
   mocks.waitForProject.mockResolvedValueOnce(bCreated);
   await act(async () => {
@@ -1163,6 +1235,7 @@ it("lists and switches multi-repo tasks across machines by reusing or composing 
     undefined,
   );
 
+  expect(screen.current.prompt).toBe(playbook("b"));
   // Switching to envC reuses cGroup directly without calling createProject again.
   mocks.projects.mockReturnValue([aApi, aDocs, aGroup, bApi, bDocs, bCreated, cApi, cDocs, cGroup]);
   await screen.render(true);
@@ -1171,6 +1244,7 @@ it("lists and switches multi-repo tasks across machines by reusing or composing 
   });
   expect(mocks.createProject).toHaveBeenCalledTimes(2);
   expect(screen.current.selectedProject?.id).toBe(cGroup.id);
+  expect(screen.current.prompt).toBe(playbook("c"));
 });
 
 it("surfaces other connected environments without the selected project and switches to their project or scratch workspace", async () => {

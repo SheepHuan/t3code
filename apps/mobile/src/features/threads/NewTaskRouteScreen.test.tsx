@@ -3,7 +3,10 @@ import { act } from "react";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
+import {
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
+} from "@t3tools/client-runtime/secret-request";
 import { EnvironmentId, IsoDateTime, ProjectId, TagId, WorkspaceRootId } from "@t3tools/contracts";
 import { EMPTY_REPOSITORY_USAGE } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
@@ -51,6 +54,7 @@ const harness = vi.hoisted(() => ({
   draftKey: "new-task:live" as string | null,
   isScratchDraft: false,
   hasSecuredKeys: false,
+  isImportingContext: false,
   routeDraft: {
     text: "",
     attachments: [] as const,
@@ -65,6 +69,7 @@ const harness = vi.hoisted(() => ({
   tagRegistry: undefined as MergedTagRegistry | undefined,
   readNewThreadProject: vi.fn((project: EnvironmentProject) => project),
   setProject: vi.fn().mockReturnValue(true),
+  prepareTriageMove: vi.fn(),
   setComposerDraftInitialScratchTagIds: vi.fn(),
   openScratch: vi.fn(),
   createProject: vi.fn(),
@@ -87,6 +92,7 @@ const harness = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: harness.platform },
   Keyboard: { dismiss: vi.fn() },
+  BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: (props: {
@@ -223,14 +229,28 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/use-composer-drafts", () => ({
   createNewTaskDraft: vi.fn(() => "new-task:created"),
   retargetSavedNewTaskDraft: vi.fn(),
+  waitForComposerDraftsLoaded: () => Promise.resolve(),
+  getComposerDraftSnapshot: () => harness.routeDraft,
   setComposerDraftInitialScratchTagIds: (...args: unknown[]) =>
     harness.setComposerDraftInitialScratchTagIds(...args),
-  useDraftEnvironmentLock: (key: string | null) => ({
-    lockedEnvironmentId: key === null ? null : (harness.routeDraft.project?.environmentId ?? null),
-    hasSecuredKeys: key !== null && harness.routeDraft.text !== "",
-  }),
-  getLockedDraftEnvironmentId: () => harness.routeDraft.project?.environmentId ?? null,
+  useDraftEnvironmentLock: (key: string | null) => pickerDraftLock(key),
+  getLockedDraftEnvironmentId: (key: string) => pickerDraftLock(key).lockedEnvironmentId,
 }));
+
+function pickerDraftLock(key: string | null) {
+  const hasSecuredKeys =
+    key !== null && pastedSecretReferenceFiles(harness.routeDraft.text).length > 0;
+  const isImportingContext = key !== null && harness.isImportingContext;
+  return {
+    hasSecuredKeys,
+    isImportingContext,
+    lockedEnvironmentId:
+      hasSecuredKeys || isImportingContext
+        ? (harness.routeDraft.project?.environmentId ?? null)
+        : null,
+  };
+}
+
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({
     connectedEnvironments: [
@@ -271,6 +291,7 @@ vi.mock("./new-task-flow-provider", () => ({
     isScratchDraft: harness.isScratchDraft,
     hasSecuredKeys: harness.hasSecuredKeys,
     setProject: harness.setProject,
+    prepareTriageMove: harness.prepareTriageMove,
   }),
 }));
 
@@ -388,6 +409,73 @@ it("cancels the No project draft retarget when another project is picked", async
   expect(harness.selectDetail.mock.calls).toEqual(appDraftSelection);
 });
 
+it("waits for the chosen machine's triage session before moving live or recovered drafts", async () => {
+  const remote = { ...regular, environmentId: secondEnvironmentId };
+  harness.routeDraft = {
+    text: "[triage-playbook.md](/local/triage-playbook.md)",
+    attachments: [],
+    project: { environmentId, projectId: regular.id },
+  };
+  using _cleanup = {
+    [Symbol.dispose]() {
+      harness.isImportingContext = false;
+      harness.routeDraft = { text: "", attachments: [], project: undefined };
+    },
+  };
+  harness.readNewThreadProject.mockReturnValue(remote);
+  using screen = renderWithSavedDraft();
+  const apply = vi.fn();
+  const pending = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(pending.promise);
+  await act(async () => screen.row("app").click());
+  expect(harness.prepareTriageMove).toHaveBeenCalledWith(
+    "existing-draft",
+    secondEnvironmentId,
+    expect.any(Function),
+  );
+  expect(retargetSavedNewTaskDraft).not.toHaveBeenCalled();
+  await act(async () => pending.resolve(apply));
+  expect(harness.selectDetail).toHaveBeenCalledWith({
+    name: "Thread",
+    params: {
+      draft: {
+        environmentId: secondEnvironmentId,
+        projectId: regular.id,
+        draftId: "existing-draft",
+      },
+    },
+  });
+  expect(apply).toHaveBeenCalledOnce();
+
+  act(() => screen.root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  harness.setProject.mockClear();
+  harness.navigation.goBack.mockClear();
+  harness.prepareTriageMove.mockResolvedValueOnce(null);
+  await act(async () => screen.row("app").click());
+  expect(harness.setProject).not.toHaveBeenCalled();
+  expect(harness.navigation.goBack).not.toHaveBeenCalled();
+
+  const preparing = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(preparing.promise);
+  act(() => screen.row("app").click());
+  harness.isImportingContext = true;
+  await act(async () => preparing.resolve(apply));
+  expect(harness.setProject).not.toHaveBeenCalled();
+  expect(harness.navigation.goBack).not.toHaveBeenCalled();
+  expect(apply).toHaveBeenCalledOnce();
+  harness.isImportingContext = false;
+
+  const previous = Promise.withResolvers<() => void>();
+  harness.prepareTriageMove.mockReturnValueOnce(previous.promise);
+  act(() => screen.row("app").click());
+  harness.readNewThreadProject.mockReturnValue(regular);
+  await act(async () => screen.row("app").click());
+  await act(async () => previous.resolve(apply));
+  expect(harness.setProject.mock.calls).toEqual([[regular]]);
+  expect(harness.navigation.goBack).toHaveBeenCalledOnce();
+  expect(apply).toHaveBeenCalledOnce();
+});
+
 function renderProjectPicker(options?: {
   readonly projects?: readonly EnvironmentProject[];
   readonly multiRepositoryWorkspaces?: boolean;
@@ -474,7 +562,7 @@ if (harness.platform === "android") {
     const synchronized = Promise.withResolvers<EnvironmentProject>();
     harness.createProject
       .mockReturnValueOnce(response.promise)
-      .mockResolvedValue({ _tag: "Success" });
+      .mockResolvedValue({ _tag: "Success", value: { id: combinedProject.id } });
     harness.waitForProject.mockReturnValue(synchronized.promise);
     select();
     const confirm = () => screen.button("Create workspace and continue")!.click();

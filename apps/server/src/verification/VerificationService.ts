@@ -136,12 +136,18 @@ const make = Effect.gen(function* () {
   const registerRunArtifactsCleanup = Effect.fn("VerificationService.registerRunArtifactsCleanup")(
     function* (
       run: Run,
-      options: { readonly keepVerifiedRefs?: boolean; readonly includeLogDir?: boolean },
+      options: {
+        readonly keepVerifiedRefs?: boolean;
+        readonly includeLogDir?: boolean;
+        readonly baselineOnly?: boolean;
+      },
     ) {
       const entries: Materializer.VerificationResourceCleanupEntry[] = [];
       const binding = run.hostBindings?.[0];
       if (binding) {
-        const attempts = yield* store.listAttempts({ runId: run.id, limit: 20 });
+        const attempts = options.baselineOnly
+          ? []
+          : yield* store.listAttempts({ runId: run.id, limit: 20 });
         const keepRefs = new Set<string>();
         if (options.keepVerifiedRefs) {
           for (const snap of run.baselineManifest?.repoSnapshots ?? []) {
@@ -168,16 +174,18 @@ const make = Effect.gen(function* () {
           }
           addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-0`);
         }
-        const maxSequence = Math.min(
-          run.frozenSpec.budget.maxAttempts,
-          Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
-        );
-        for (let seq = 1; seq <= maxSequence; seq++) {
-          addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`);
-        }
-        for (const attempt of attempts) {
-          for (const snap of attempt.manifest?.repoSnapshots ?? []) {
-            addRef(snap.checkpointRef);
+        if (!options.baselineOnly) {
+          const maxSequence = Math.min(
+            run.frozenSpec.budget.maxAttempts,
+            Math.max(run.attemptCount + 1, ...attempts.map((a) => a.sequence)),
+          );
+          for (let seq = 1; seq <= maxSequence; seq++) {
+            addRef(`refs/t3/verification/${run.id}/${repoHash}/attempt-${seq}`);
+          }
+          for (const attempt of attempts) {
+            for (const snap of attempt.manifest?.repoSnapshots ?? []) {
+              addRef(snap.checkpointRef);
+            }
           }
         }
       }
@@ -256,6 +264,7 @@ const make = Effect.gen(function* () {
             expectedStatus: run.status,
             patch: {
               status: "cancelled",
+              pauseMessage: null,
               latestReasonCode: reason,
               ...(run.mode === "verify_only" && run.staleReason !== "spec_changed"
                 ? { staleReason: "workspace_changed" as const }
@@ -396,7 +405,7 @@ const make = Effect.gen(function* () {
           );
         if (recovering && !run.baselineManifest) {
           if (run.hostBindings) {
-            yield* registerRunArtifactsCleanup(run, {}).pipe(Effect.ignore);
+            yield* registerRunArtifactsCleanup(run, { baselineOnly: true }).pipe(Effect.ignore);
           }
           const nextThreadId = ThreadId.make(yield* random.uuidV4());
           const rotated = yield* transition(
@@ -432,6 +441,8 @@ const make = Effect.gen(function* () {
           }
           return yield* transition(run, { hostBindings: prepared.success.hostBindings });
         }
+        // Drain any deferred recovery cleanups before publishing the replacement baseline ref.
+        yield* workspaces.reclaimPendingCleanups(run.id);
         const baseline = yield* Effect.result(
           executor.captureBaseline(run).pipe(Effect.timeout(remaining)),
         );
@@ -564,11 +575,14 @@ const make = Effect.gen(function* () {
     const settleStop = Effect.gen(function* () {
       let delayMs = 2_000;
       while (true) {
-        const latest = yield* store.getRun(id);
-        if (!latest || latest.status !== "stopping") return;
-        const settled = yield* Effect.result(finishStop(latest));
-        if (settled._tag === "Success") return;
-        if (settled.failure.code === "not_found") return;
+        const latestResult = yield* Effect.result(store.getRun(id));
+        if (latestResult._tag === "Success") {
+          const latest = latestResult.success;
+          if (!latest || latest.status !== "stopping") return;
+          const settled = yield* Effect.result(finishStop(latest));
+          if (settled._tag === "Success") return;
+          if (settled.failure.code === "not_found") return;
+        }
         yield* Effect.sleep(`${delayMs} millis`);
         delayMs = Math.min(30_000, delayMs * 2);
       }
@@ -762,7 +776,7 @@ const make = Effect.gen(function* () {
                   : "agent_running";
             const rotatedPreparing = nextStatus === "preparing" && run.mode === "agent_loop";
             if (rotatedPreparing && run.hostBindings) {
-              yield* registerRunArtifactsCleanup(run, {}).pipe(Effect.ignore);
+              yield* registerRunArtifactsCleanup(run, { baselineOnly: true }).pipe(Effect.ignore);
             }
             const nextThreadId = rotatedPreparing
               ? ThreadId.make(yield* random.uuidV4())
@@ -795,6 +809,7 @@ const make = Effect.gen(function* () {
                     violatedPaths: [],
                     reasonCode: null,
                     decision: null,
+                    decisionMessage: null,
                     passed: null,
                     checks: [],
                     finishedAt: null,

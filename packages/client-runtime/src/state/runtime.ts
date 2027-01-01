@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -41,6 +42,7 @@ import {
   subscribe,
 } from "../rpc/client.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
 import type * as RpcSession from "../rpc/session.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
@@ -598,34 +600,63 @@ function runInEnvironment<A, E, R>(
 }
 
 /**
- * `Atom.makeRefreshOnSignal` subscribes to the signal, so a query that outlives its view on an
- * idle TTL still re-runs on every change. Reading the signal as a dependency instead lets the
- * registry re-run a mounted query right away and only mark an idle one stale, which then
- * refreshes on its next read.
+ * Reads `signal` as a dependency so idle queries stay quiet until read again rather than re-running
+ * on every change, and defers signal refreshes while hidden into one catch-up refresh on return.
  */
 const refreshOnSignalWhileRead =
-  <V>(signal: Atom.Atom<unknown>, isFinal: (value: V) => boolean) =>
+  <V>(
+    signal: Atom.Atom<unknown>,
+    isFinal: (value: V) => boolean,
+    visibleAtom?: Atom.Atom<boolean>,
+  ) =>
   <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
     // The signal value each registry's data was read under. Held outside the node because the
     // registry can sweep this node while `self` keeps the data, and the rebuilt node must still
     // see a change it missed.
-    const readUnder = new WeakMap<AtomRegistry.AtomRegistry, unknown>();
+    const states = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      {
+        hasRead: boolean;
+        readUnder: unknown;
+        pendingWhileHidden: boolean;
+      }
+    >();
     return Atom.transform(
       self,
       (get) => {
         const current = get(signal);
+        const visible = visibleAtom === undefined ? true : get(visibleAtom);
         const cacheAtom = self.initialValueTarget ?? self;
         // The held value, without building: an idle query can be stale already, and building it
         // here to refresh it right after would start two reads.
         const held = get.registry.getNodes().get(cacheAtom)?.valueOption() as
           | Option.Option<A>
           | undefined;
+        let state = states.get(get.registry);
+        if (state === undefined) {
+          state = { hasRead: false, readUnder: undefined, pendingWhileHidden: false };
+          states.set(get.registry, state);
+        }
         const changed =
+          held !== undefined && state.hasRead && !signal.equals(state.readUnder, current);
+        if (!visible) {
+          if (held === undefined) {
+            state.pendingWhileHidden = false;
+          } else if (changed && !Option.exists(held, isFinal)) {
+            state.pendingWhileHidden = true;
+          }
+          state.hasRead = true;
+          state.readUnder = current;
+          return get(self);
+        }
+        const shouldRefresh =
           held !== undefined &&
-          readUnder.has(get.registry) &&
-          !signal.equals(readUnder.get(get.registry), current);
-        readUnder.set(get.registry, current);
-        if (changed && !Option.exists(held, isFinal)) get.refresh(self);
+          (changed || state.pendingWhileHidden) &&
+          !Option.exists(held, isFinal);
+        state.hasRead = true;
+        state.readUnder = current;
+        state.pendingWhileHidden = false;
+        if (shouldRefresh) get.refresh(self);
         // A dependency, not a subscription: that would keep `self` observed, and polling, for as
         // long as an idle reader above holds this node.
         return get(self);
@@ -634,22 +665,112 @@ const refreshOnSignalWhileRead =
     );
   };
 
+const visibilityAtomsByRuntime = new WeakMap<object, Atom.Atom<boolean>>();
+
+function queryVisibilityAtom<R, ER>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+): Atom.Atom<boolean> {
+  const existing = visibilityAtomsByRuntime.get(runtime);
+  if (existing !== undefined) return existing;
+  const stream = Stream.unwrap(
+    Effect.serviceOption(ConnectionWakeups.ConnectionWakeups).pipe(
+      Effect.map((service) => {
+        const wakeups = Option.getOrUndefined(service);
+        const appState = wakeups?.appState;
+        const visibility: ConnectionWakeups.ClientVisibilitySource | undefined =
+          wakeups?.visibility ??
+          (appState === undefined
+            ? undefined
+            : {
+                current: () => appState.current() !== "background",
+                onChange: (listener) =>
+                  appState.onChange((state) => listener(state !== "background")),
+              });
+        if (visibility === undefined) return Stream.make(true);
+        return Stream.callback<boolean>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              const unsubscribe = visibility.onChange((visible) =>
+                Queue.offerUnsafe(queue, visible),
+              );
+              Queue.offerUnsafe(queue, visibility.current());
+              return unsubscribe;
+            }),
+            (unsubscribe) => Effect.sync(() => unsubscribe()),
+          ).pipe(Effect.asVoid),
+        ).pipe(Stream.changes);
+      }),
+    ),
+  );
+  const raw = runtime.atom(stream, { initialValue: true });
+  const atom = Atom.make((get) => AsyncResult.getOrElse(get(raw), () => true));
+  visibilityAtomsByRuntime.set(runtime, atom);
+  return atom;
+}
+
 const refreshEveryUntilFinal =
-  <V>(intervalMs: number, isFinal: (value: V) => boolean) =>
-  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> =>
-    Atom.transform(
+  <V extends AsyncResult.AsyncResult<unknown, unknown>>(
+    intervalMs: number,
+    isFinal: (value: V) => boolean,
+    visibleAtom?: Atom.Atom<boolean>,
+  ) =>
+  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
+    const states = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      {
+        wasHidden: boolean;
+        lastValue: A | undefined;
+        lastSettledAt: number | undefined;
+      }
+    >();
+    return Atom.transform(
       self,
       (get) => {
-        const value = get(self);
-        if (!isFinal(value)) {
-          // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
-          const handle = setTimeout(() => get.refresh(self), intervalMs);
-          get.addFinalizer(() => clearTimeout(handle));
+        let state = states.get(get.registry);
+        if (state === undefined) {
+          state = { wasHidden: false, lastValue: undefined, lastSettledAt: undefined };
+          states.set(get.registry, state);
         }
+        const value = get(self);
+        if (value !== state.lastValue) {
+          state.lastValue = value;
+          if (!value.waiting) {
+            // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+            state.lastSettledAt = value._tag === "Success" ? value.timestamp : Date.now();
+          }
+        }
+        if (Option.isNone(get.self())) {
+          // A remount revalidates on its own; firing the catch-up timer too would read twice.
+          state.wasHidden = false;
+        }
+        if (isFinal(value)) {
+          state.wasHidden = false;
+          return value;
+        }
+        const visible = visibleAtom === undefined ? true : get(visibleAtom);
+        if (!visible) {
+          state.wasHidden = true;
+          return value;
+        }
+        let delayMs = intervalMs;
+        if (state.wasHidden) {
+          state.wasHidden = false;
+          if (!value.waiting && state.lastSettledAt !== undefined) {
+            // Only the time still short of a full interval, so a quick app switch does not poll
+            // again at once, while a long hide catches up on return.
+            // oxlint-disable-next-line effecttsgo/global-date -- `AsyncResult` timestamps come from `Date.now`.
+            const elapsedMs = Math.max(0, Date.now() - state.lastSettledAt);
+            delayMs = Math.max(0, intervalMs - elapsedMs);
+          }
+        }
+        // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
+        const handle = setTimeout(() => get.refresh(self), delayMs);
+        get.addFinalizer(() => clearTimeout(handle));
         return value;
       },
       { initialValueTarget: self },
     );
+  };
 
 const isStale = (
   result: AsyncResult.AsyncResult<unknown, unknown>,
@@ -1039,17 +1160,23 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
       const stopIntervalRefresh = (result: AsyncResult.AsyncResult<A, unknown>) =>
         isFinal(result) ||
         (options.shouldRefreshOnInterval !== undefined && !options.shouldRefreshOnInterval(result));
+      const refreshTrigger = options.refreshTrigger?.(target, cache);
+      const visibleAtom =
+        options.refreshIntervalMs !== undefined || refreshTrigger !== undefined
+          ? queryVisibilityAtom(runtime)
+          : undefined;
       // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
       // polling and drop their subscription to `cache` immediately while `cache` stays warm.
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh));
-      const refreshTrigger = options.refreshTrigger?.(target, cache);
+          : cache.pipe(
+              refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh, visibleAtom),
+            );
       const active =
         refreshTrigger === undefined
           ? intervalQuery
-          : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal));
+          : intervalQuery.pipe(refreshOnSignalWhileRead(refreshTrigger, isFinal, visibleAtom));
       entry = { active, members: new Map() };
       entriesByCache.set(cache, entry);
     }
