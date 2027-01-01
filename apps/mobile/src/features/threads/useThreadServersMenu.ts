@@ -25,11 +25,12 @@ import { previewEnvironment } from "../../state/preview";
 import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { supportsThreadServerStop } from "./ThreadHeader.logic";
 
 function supportsStop(presentation: EnvironmentPresentation | null) {
   return (
     presentation?.connection.phase === "connected" &&
-    presentation.serverConfig?.environment.capabilities.localServerStop === true
+    supportsThreadServerStop(presentation.serverConfig?.environment.capabilities)
   );
 }
 
