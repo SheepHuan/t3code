@@ -1663,7 +1663,7 @@ it("starts exactly the approved host target and commands in an isolated worktree
   await screen.getByRole("button", { name: "Revoke approval" }).click();
   await expect.element(start).toBeDisabled();
   await screen.getByRole("combobox", { name: "Preset templates" }).click();
-  await screen.getByRole("option", { name: "Quick checks" }).click();
+  await page.getByRole("option", { name: "Quick checks" }).click();
   await expect.element(command).toHaveValue("vp test run src");
   await expect.element(start).toBeDisabled();
   await screen.getByRole("button", { name: "Approve specification" }).click();
