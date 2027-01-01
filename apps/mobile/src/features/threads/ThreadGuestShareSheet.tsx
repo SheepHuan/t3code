@@ -1,4 +1,7 @@
-import * as Schema from "effect/Schema";
+import {
+  guestShareConfirmation,
+  guestShareCreateInput,
+} from "@t3tools/client-runtime/state/guest-share";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -6,12 +9,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  GuestShareCreateError,
-  type EnvironmentId,
-  type ThreadGuestShare,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadGuestShare, ThreadId } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as DateTime from "effect/DateTime";
 import { useMemo, useState } from "react";
@@ -37,8 +35,6 @@ const COPY_FEEDBACK_DURATION_MS = 1200;
 const PENDING_MESSAGES_NOTICE = msg(
   "Send or dismiss pending guest messages in the thread before creating a new link.",
 );
-
-const isGuestShareCreateError = Schema.is(GuestShareCreateError);
 
 type CreateState =
   | { readonly status: "idle" }
@@ -91,13 +87,15 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
   usePreventRemove(creating, () => {});
 
   const create = async () => {
-    const confirmation = state.status === "confirm" ? { confirmedHttpsTunnel: state.tunnel } : {};
     if (hasPendingMessages) {
       Dialog.alert(gt`Guest messages are waiting`, m(PENDING_MESSAGES_NOTICE));
       return;
     }
     setState({ status: "creating" });
-    const result = await createGuestShare({ environmentId, input: { threadId, ...confirmation } });
+    const result = await createGuestShare({
+      environmentId,
+      input: guestShareCreateInput(threadId, state),
+    });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url, share: result.value.share });
       return;
@@ -107,8 +105,9 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       return;
     }
     const error = squashAtomCommandFailure(result);
-    if (isGuestShareCreateError(error) && error.availableHttpsTunnel) {
-      setState({ status: "confirm", tunnel: error.availableHttpsTunnel });
+    const confirmation = guestShareConfirmation(error);
+    if (confirmation) {
+      setState(confirmation);
       return;
     }
     setState({

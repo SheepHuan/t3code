@@ -51,6 +51,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -99,7 +100,11 @@ const layerOrchestration = Layer.mergeAll(
   ),
 );
 
-const layerConnect = (getHostname: Effect.Effect<string | null>, readyConnections: () => number) =>
+const layerConnect = (
+  getHostname: Effect.Effect<string | null>,
+  readyConnections: () => number,
+  lock: Semaphore.Semaphore,
+) =>
   Layer.succeed(
     CloudManagedEndpointRuntime,
     CloudManagedEndpointRuntime.of({
@@ -118,7 +123,7 @@ const layerConnect = (getHostname: Effect.Effect<string | null>, readyConnection
       restartConnector: () => Effect.succeed(false),
       tunnelConnected: Stream.empty,
       tunnelWanted: Stream.empty,
-      withLinkStateLock: (effect) => effect,
+      withLinkStateLock: lock.withPermits(1),
     }),
   );
 const layerProviders = ProviderRegistry.layerEmpty;
@@ -152,6 +157,7 @@ const layerCleanup = Layer.effect(
 const makeLayerTest = (
   getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test"),
   readyConnections = () => 1,
+  lock = Semaphore.makeUnsafe(1),
 ) =>
   GuestShareService.layer.pipe(
     Layer.provideMerge(ManagedPolicy.layerTest()),
@@ -167,7 +173,7 @@ const makeLayerTest = (
     ),
     Layer.provide(layerProviders),
     Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
-    Layer.provide(layerConnect(getHostname, readyConnections)),
+    Layer.provide(layerConnect(getHostname, readyConnections, lock)),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provide(DocumentText.layer),
     Layer.provideMerge(layerConfig),
@@ -557,6 +563,58 @@ it.live(
       ),
     ),
 );
+
+it.effect("waits for a failed relay switch to roll back before confirming the tunnel", () => {
+  const lock = Semaphore.makeUnsafe(1);
+  const hostname = Ref.makeUnsafe<string | null>("env.t3.test");
+  return Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const pending = yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        yield* Ref.set(hostname, "temporary.example.org");
+        const attempt = yield* guestShares
+          .create({ threadId, confirmedHttpsTunnel: "temporary.example.org" })
+          .pipe(
+            Effect.provideService(NoiseCaller, true),
+            Effect.flip,
+            Effect.forkChild({ startImmediately: true }),
+          );
+        yield* Ref.set(hostname, "env.t3.test");
+        return attempt;
+      }),
+    );
+    assert.equal((yield* Fiber.join(pending)).availableHttpsTunnel, "env.t3.test");
+    yield* guestShares.redeem({ credential, name: "Sam" });
+  }).pipe(Effect.provide(makeLayerTest(Ref.get(hostname), undefined, lock)));
+});
+
+it.effect("looks up the connector once when the guest page cannot use its tunnel", () => {
+  let inspections = 0;
+  const inspect = Effect.sync(() => {
+    inspections++;
+    return null;
+  });
+  return Effect.gen(function* () {
+    const shares = yield* GuestShareService.GuestShareService;
+    const refused = yield* shares
+      .create({ threadId })
+      .pipe(Effect.provideService(NoiseCaller, true), Effect.flip);
+    assert.equal(refused.reason, "connect_unavailable");
+    assert.equal(inspections, 1);
+  }).pipe(
+    Effect.provide(
+      makeLayerTest(inspect).pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { T3CODE_NOISE_GUEST_APP_ORIGIN: "https://guest.example.org" },
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("requires fresh consent after switching from Connect to a personal tunnel", () => {
   let ready = 1;

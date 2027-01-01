@@ -1,4 +1,7 @@
-import * as Schema from "effect/Schema";
+import {
+  guestShareConfirmation,
+  guestShareCreateInput,
+} from "@t3tools/client-runtime/state/guest-share";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
@@ -7,7 +10,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
-  GuestShareCreateError,
   type ChatAttachment,
   type GuestMessageId,
   type GuestShareId,
@@ -70,8 +72,6 @@ export function GuestShareDialogHost() {
   );
 }
 
-const isGuestShareCreateError = Schema.is(GuestShareCreateError);
-
 type CreateState =
   | { readonly status: "idle" }
   | { readonly status: "confirm"; readonly tunnel: string }
@@ -105,11 +105,10 @@ function GuestShareDialog({
   const [state, setState] = useState<CreateState>({ status: "idle" });
 
   const create = async () => {
-    const confirmation = state.status === "confirm" ? { confirmedHttpsTunnel: state.tunnel } : {};
     setState({ status: "creating" });
     const result = await createGuestShare({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, ...confirmation },
+      input: guestShareCreateInput(threadRef.threadId, state),
     });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url });
@@ -120,8 +119,9 @@ function GuestShareDialog({
       return;
     }
     const error = squashAtomCommandFailure(result);
-    if (isGuestShareCreateError(error) && error.availableHttpsTunnel) {
-      setState({ status: "confirm", tunnel: error.availableHttpsTunnel });
+    const confirmation = guestShareConfirmation(error);
+    if (confirmation) {
+      setState(confirmation);
       return;
     }
     setState({
