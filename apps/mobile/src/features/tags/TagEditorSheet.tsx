@@ -1,16 +1,15 @@
+import { buildTagEditorScopePatch } from "@t3tools/client-runtime/state/tags";
 import {
   computeCompatibleEnvironmentIds,
   type TagBoundRepositoryOption,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   MAX_TAG_DRAFT_SCOPE_REPOSITORIES,
-  normalizeTagDraftScopeDefault,
   normalizeTagIconName,
   normalizeTagName,
   resolveTagDraftScopeDefault,
   resolveTagPreferredEnvironmentId,
   resolveTagPreferredRepositoryKeys,
-  TrimmedNonEmptyString,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectIconColor,
@@ -88,7 +87,7 @@ export function TagEditorSheet(props: {
     readonly name: string;
     readonly color: ProjectIconColor;
     readonly icon: TagIconName | null;
-    readonly draftScopeDefault: TagDraftScopeDefault | null;
+    readonly draftScopeDefault?: TagDraftScopeDefault | null;
   }) => Promise<boolean>;
 }) {
   const gt = useGT();
@@ -106,7 +105,10 @@ export function TagEditorSheet(props: {
   const [rememberLastSelection, setRememberLastSelection] = useState(
     initialDefault.rememberLastSelection ?? false,
   );
-  const [lastSelection, setLastSelection] = useState(initialDefault.lastSelection);
+  const [selectionCleared, setSelectionCleared] = useState(false);
+  const currentTag =
+    props.existingTags.find((tag) => tag.id === props.initialTag?.id) ?? props.initialTag;
+  const lastSelection = selectionCleared ? undefined : currentTag?.draftScopeDefault?.lastSelection;
   const [preferredEnvironmentId, setPreferredEnvironmentId] = useState<EnvironmentId | null>(
     resolveTagPreferredEnvironmentId(props.initialTag),
   );
@@ -179,33 +181,6 @@ export function TagEditorSheet(props: {
   const canSave =
     trimmed.length > 0 && trimmed.length <= 40 && !duplicate && !requiresRepositories && !saving;
 
-  const buildDraftScopeDefault = (): TagDraftScopeDefault | null => {
-    const preferences = {
-      ...(preferredEnvironmentId === null ? {} : { preferredEnvironmentId }),
-      ...(rememberLastSelection ? { rememberLastSelection } : {}),
-      ...(lastSelection
-        ? {
-            lastSelection:
-              defaultMode === "scratch" ? { ...lastSelection, repositoryKeys: [] } : lastSelection,
-          }
-        : {}),
-    };
-    if (defaultMode === "scratch") {
-      return normalizeTagDraftScopeDefault({ mode: "scratch", ...preferences });
-    }
-    const repositoryKeys = (rememberLastSelection ? defaultRepoKeys : activeSelectedRepoKeys).map(
-      (key) => TrimmedNonEmptyString.make(key),
-    );
-    if (defaultMode === "repositories") {
-      return normalizeTagDraftScopeDefault({ mode: defaultMode, ...preferences, repositoryKeys });
-    }
-    return normalizeTagDraftScopeDefault({
-      mode: defaultMode,
-      ...preferences,
-      ...(repositoryKeys.length > 0 ? { repositoryKeys } : {}),
-    });
-  };
-
   const handleSelectPreferredEnvironment = (nextEnvId: EnvironmentId | null) => {
     if (saving) return;
     setPreferredEnvironmentId(nextEnvId);
@@ -246,7 +221,16 @@ export function TagEditorSheet(props: {
       name: trimmed,
       color,
       icon,
-      draftScopeDefault: buildDraftScopeDefault(),
+      ...buildTagEditorScopePatch({
+        initial: initialDefault,
+        mode: defaultMode,
+        preferredEnvironmentId,
+        rememberLastSelection,
+        repositoryKeys: defaultRepoKeys,
+        activeRepositoryKeys: activeSelectedRepoKeys,
+        lastSelection,
+        selectionCleared,
+      }),
     });
     setSaving(false);
     if (ok) {
@@ -432,7 +416,7 @@ export function TagEditorSheet(props: {
                   <Pressable
                     accessibilityRole="button"
                     disabled={saving}
-                    onPress={() => setLastSelection(undefined)}
+                    onPress={() => setSelectionCleared(true)}
                     className="px-1.5 py-1"
                   >
                     <Text className="text-xs font-t3-medium text-foreground">
