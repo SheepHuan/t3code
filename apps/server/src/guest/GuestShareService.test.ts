@@ -99,14 +99,14 @@ const layerOrchestration = Layer.mergeAll(
   ),
 );
 
-const layerConnect = (getHostname: Effect.Effect<string | null>) =>
+const layerConnect = (getHostname: Effect.Effect<string | null>, readyConnections: () => number) =>
   Layer.succeed(
     CloudManagedEndpointRuntime,
     CloudManagedEndpointRuntime.of({
       applyConfig: () => Effect.succeed({ status: "disabled" }),
       inspectConnector: Effect.map(getHostname, (value) => ({
         pid: 1,
-        readyConnections: 1,
+        readyConnections: readyConnections(),
         hostname: value,
         origin: null,
         protocol: "http2",
@@ -149,7 +149,10 @@ const layerCleanup = Layer.effect(
   Layer.provide(layerConfig),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
-const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test")) =>
+const makeLayerTest = (
+  getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test"),
+  readyConnections = () => 1,
+) =>
   GuestShareService.layer.pipe(
     Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(
@@ -164,7 +167,7 @@ const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succee
     ),
     Layer.provide(layerProviders),
     Layer.provideMerge(ServerSettings.layerTest({ guestSharingEnabled: true })),
-    Layer.provide(layerConnect(getHostname)),
+    Layer.provide(layerConnect(getHostname, readyConnections)),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provide(DocumentText.layer),
     Layer.provideMerge(layerConfig),
@@ -345,6 +348,13 @@ it.effect.each([
           .create({ threadId })
           .pipe(Effect.provideService(NoiseCaller, true), Effect.flip);
         assert.equal(refused.reason, "direct_unavailable");
+        assert.equal(refused.availableHttpsTunnel, strict ? undefined : "env.t3.test");
+        if (strict) {
+          const denied = yield* guestShares
+            .create({ threadId, confirmedHttpsTunnel: "env.t3.test" })
+            .pipe(Effect.provideService(NoiseCaller, true), Effect.flip);
+          assert.equal(denied.reason, "direct_unavailable");
+        }
         return;
       }
       const { credential: oldInvite } = yield* shareThread;
@@ -547,6 +557,38 @@ it.live(
       ),
     ),
 );
+
+it.effect("requires fresh consent after switching from Connect to a personal tunnel", () => {
+  let ready = 1;
+  const hostname = Ref.makeUnsafe<string | null>("env.t3.test");
+  return Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const offer = yield* guestShares
+      .create({ threadId })
+      .pipe(Effect.provideService(NoiseCaller, true), Effect.flip);
+    assert.equal(offer.availableHttpsTunnel, "env.t3.test");
+
+    const confirm = (confirmedHttpsTunnel: string) =>
+      guestShares
+        .create({ threadId, confirmedHttpsTunnel })
+        .pipe(Effect.provideService(NoiseCaller, true));
+    ready = 0;
+    assert.equal((yield* Effect.flip(confirm("env.t3.test"))).reason, "connect_unavailable");
+    ready = 1;
+    yield* guestShares.redeem({ credential, name: "Sam" });
+    const personal = "desk.tunnel.example.org";
+    yield* Ref.set(hostname, personal);
+    const changed = yield* Effect.flip(confirm("env.t3.test"));
+    assert.equal(changed.availableHttpsTunnel, personal);
+    const invite = new URL((yield* confirm(personal)).url);
+    assert.equal(invite.origin, `https://${personal}`);
+    assert.equal(invite.pathname, "/guest");
+    const guest = yield* guestShares.redeem({ credential: invite.hash.slice(1), name: "Lee" });
+    yield* Ref.set(hostname, null);
+    assert.isTrue(yield* Effect.isFailure(guestShares.check(guest.token)));
+    assert.equal((yield* Effect.flip(confirm(personal))).reason, "connect_unavailable");
+  }).pipe(Effect.provide(makeLayerTest(Ref.get(hostname), () => ready)));
+});
 
 it.effect("refuses guest requests once T3 Connect no longer serves the link's host", () => {
   const hostname = Ref.makeUnsafe<string | null>("env.t3.test");

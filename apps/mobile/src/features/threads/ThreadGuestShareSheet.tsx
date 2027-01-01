@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -5,7 +6,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadGuestShare, ThreadId } from "@t3tools/contracts";
+import {
+  GuestShareCreateError,
+  type EnvironmentId,
+  type ThreadGuestShare,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import * as DateTime from "effect/DateTime";
 import { useMemo, useState } from "react";
@@ -32,8 +38,11 @@ const PENDING_MESSAGES_NOTICE = msg(
   "Send or dismiss pending guest messages in the thread before creating a new link.",
 );
 
+const isGuestShareCreateError = Schema.is(GuestShareCreateError);
+
 type CreateState =
   | { readonly status: "idle" }
+  | { readonly status: "confirm"; readonly tunnel: string }
   | { readonly status: "creating" }
   | { readonly status: "created"; readonly url: string; readonly share: ThreadGuestShare }
   | { readonly status: "failed"; readonly message: string };
@@ -82,12 +91,13 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
   usePreventRemove(creating, () => {});
 
   const create = async () => {
+    const confirmation = state.status === "confirm" ? { confirmedHttpsTunnel: state.tunnel } : {};
     if (hasPendingMessages) {
       Dialog.alert(gt`Guest messages are waiting`, m(PENDING_MESSAGES_NOTICE));
       return;
     }
     setState({ status: "creating" });
-    const result = await createGuestShare({ environmentId, input: { threadId } });
+    const result = await createGuestShare({ environmentId, input: { threadId, ...confirmation } });
     if (result._tag === "Success") {
       setState({ status: "created", url: result.value.url, share: result.value.share });
       return;
@@ -97,6 +107,10 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       return;
     }
     const error = squashAtomCommandFailure(result);
+    if (isGuestShareCreateError(error) && error.availableHttpsTunnel) {
+      setState({ status: "confirm", tunnel: error.availableHttpsTunnel });
+      return;
+    }
     setState({
       status: "failed",
       message: error instanceof Error ? error.message : gt`Could not create a guest link.`,
@@ -211,6 +225,14 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             {hasPendingMessages ? (
               <Text className="text-sm text-foreground-muted">{m(PENDING_MESSAGES_NOTICE)}</Text>
             ) : null}
+            {state.status === "confirm" ? (
+              <Text
+                accessibilityRole="alert"
+                className="text-sm leading-normal text-foreground-secondary"
+              >
+                {gt`Guests will connect through ${{ tunnel: state.tunnel }} over HTTPS without end-to-end encryption. The tunnel provider can read the shared conversation.`}
+              </Text>
+            ) : null}
             {state.status === "failed" ? (
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 {state.message}
@@ -221,11 +243,13 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
             label={
               creating
                 ? gt`Creating link…`
-                : state.status === "failed"
-                  ? gt`Try again`
-                  : activeShare !== null
-                    ? gt`Create new link`
-                    : gt`Create link`
+                : state.status === "confirm"
+                  ? gt`Create HTTPS link`
+                  : state.status === "failed"
+                    ? gt`Try again`
+                    : activeShare !== null
+                      ? gt`Create new link`
+                      : gt`Create link`
             }
             tone="primary"
             fullWidth

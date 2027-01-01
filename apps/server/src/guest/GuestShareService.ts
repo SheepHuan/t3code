@@ -395,11 +395,24 @@ const make = Effect.gen(function* () {
     }
     const encrypted = yield* NoiseTrust.NoiseCaller;
     const destination = strictNoise || encrypted ? yield* guestDestination : null;
-    if (!destination && (strictNoise || (encrypted && directGuestOrigin === null)))
+    if (!destination && strictNoise)
       return yield* new GuestShareCreateError({ reason: "direct_unavailable" });
-    const host = destination?.marker ?? (encrypted ? directGuestOrigin : yield* connectHostname);
-    if (host === null) {
+    const direct = encrypted ? directGuestOrigin : null;
+    const tunnel = destination || direct ? null : yield* managedEndpoint.inspectConnector;
+    const host = destination?.marker ?? direct ?? tunnel?.hostname;
+    if (!host || tunnel?.readyConnections === 0) {
       return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
+    }
+    // Failover can change the active tunnel between the warning and the owner's confirmation.
+    if (
+      tunnel &&
+      (encrypted || input.confirmedHttpsTunnel !== undefined) &&
+      input.confirmedHttpsTunnel !== host
+    ) {
+      return yield* new GuestShareCreateError({
+        reason: "direct_unavailable",
+        availableHttpsTunnel: host,
+      });
     }
     const identity = destination
       ? yield* noiseHostIdentity.pipe(
@@ -441,7 +454,7 @@ const make = Effect.gen(function* () {
         }).toString()
       : credential;
     return {
-      url: `${destination?.app ?? (encrypted ? host : `https://${host}`)}/guest#${fragment}`,
+      url: `${destination?.app ?? direct ?? `https://${host}`}/guest#${fragment}`,
       share: thread.guestShare,
     };
   });
