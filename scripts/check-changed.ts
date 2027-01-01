@@ -182,6 +182,7 @@ const CacheEntry = Schema.fromJsonString(
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
@@ -412,7 +413,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const mismatch = staged.find((file) => unstaged.has(file));
     if (mismatch !== undefined) {
       return yield* Effect.fail(
-        `check:changed: staged and working tree versions differ for ${JSON.stringify(mismatch)}. ` +
+        `check:changed: staged and working tree versions differ for ${yield* encodeJson(mismatch)}. ` +
           "Resolve the difference or unstage the file, then rerun check:changed.",
       );
     }
@@ -453,7 +454,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       const info = yield* fs.stat(inRoot(file)).pipe(
         Effect.catchIf(
           (error) => error.reason._tag === "NotFound",
-          () => Effect.succeed(undefined),
+          () => Effect.undefined,
         ),
       );
       hash.update(`${info?.type ?? "missing"}\0`);
@@ -488,9 +489,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     if (files.length === 0) return undefined;
     const tracked = yield* hashFiles(
       trackedPaths,
-      needsPatch
-        ? yield* git(root, ["diff", "--binary", ...flags])
-        : Buffer.from(modes.join("\0")),
+      needsPatch ? yield* git(root, ["diff", "--binary", ...flags]) : Buffer.from(modes.join("\0")),
     );
     const ignored = yield* ignoredCheckInputs(root);
     const byCategory = {
@@ -512,7 +511,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     };
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    keyHash.update(`${process.version}\0${base}\0${ci}\0${JSON.stringify(files)}\0`);
+    keyHash.update(`${process.version}\0${base}\0${ci}\0${yield* encodeJson(files)}\0`);
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
