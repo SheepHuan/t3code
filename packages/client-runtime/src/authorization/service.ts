@@ -216,6 +216,7 @@ function sameTokenOwner(
   return (
     current.environmentId === expected.environmentId &&
     current.accountId === expected.accountId &&
+    current.relaySource === expected.relaySource &&
     current.dpopThumbprint === expected.dpopThumbprint
   );
 }
@@ -661,6 +662,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         environmentId: descriptor.environmentId,
         accountId: identity.accountId,
         label: descriptor.label,
+        ...(bootstrap.relaySource === undefined ? {} : { relaySource: bootstrap.relaySource }),
         endpoint: bootstrap.endpoint,
         accessToken: access.access_token,
         expiresAtEpochMs: issuedAt + access.expires_in * 1_000,
@@ -779,6 +781,13 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       return (
         token.environmentId === input.expectedEnvironmentId &&
         token.accountId === identity.accountId &&
+        (token.relaySource === undefined
+          ? relay.canReuseEnvironmentToken === undefined
+          : relay.canReuseEnvironmentToken?.(
+              identity.accountId,
+              token.environmentId,
+              token.relaySource,
+            ) === true) &&
         token.dpopThumbprint === thumbprint &&
         (owner?.accessToken !== token.accessToken || owner.identity === identity)
       );
