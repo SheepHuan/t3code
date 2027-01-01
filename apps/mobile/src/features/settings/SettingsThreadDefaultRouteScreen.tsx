@@ -7,12 +7,7 @@ import {
   type ServerSettingsPatch,
   type SettingsModelSelection,
 } from "@t3tools/contracts";
-import {
-  resolveVirtualModel,
-  virtualModelFitsRole,
-  virtualModelName,
-  virtualModelReference,
-} from "@t3tools/shared/virtualModels";
+import { virtualModelName, virtualModelReference } from "@t3tools/shared/virtualModels";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
 import { Keyboard, View } from "react-native";
@@ -25,7 +20,6 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListInputRow } from "../../components/ui/ListInputRow";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
-import { availableThreadModel, buildModelOptions } from "../../lib/modelOptions";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { filesystemEnvironment } from "../../state/filesystem";
@@ -74,14 +68,13 @@ function DefaultModelPicker(props: {
   const { catalogs, model, unavailable } = useThreadDefaultModels(props.targets);
   const first = catalogs[0]!;
   const current = model?.saved;
-  const options = buildModelOptions(first.config, null, undefined, first.projectId);
   const choices = [
     ...Object.entries(first.settings.virtualModels ?? {}).map(([id, entry]) => ({
       label: entry.name ?? virtualModelName(id, t),
       detail: t("Virtual models"),
       selection: virtualModelReference(id),
     })),
-    ...options.map(({ label, providerLabel, selection }) => ({
+    ...first.options().map(({ label, providerLabel, selection }) => ({
       label,
       detail:
         providerLabel === selection.instanceId
@@ -89,7 +82,7 @@ function DefaultModelPicker(props: {
           : `${providerLabel} · ${selection.instanceId}`,
       selection,
     })),
-  ];
+  ].filter(({ selection }) => catalogs.every((catalog) => catalog.supportsRoots(selection)));
   const needle = query.trim().toLocaleLowerCase();
   const rows = !needle
     ? choices
@@ -100,21 +93,11 @@ function DefaultModelPicker(props: {
       );
   const choose = (selection: SettingsModelSelection) => {
     const shown = first.config?.providers.find((p) => p.instanceId === selection.instanceId);
-    const missing = catalogs.filter(({ settings, projectId, config }) => {
-      const id = selection.virtualModelId;
-      if (
-        id &&
-        !virtualModelFitsRole(settings, id, "defaultModelSelection", projectId, config?.providers)
-      )
-        return true;
-      const resolved = resolveVirtualModel(
-        { ...settings, defaultModelSelection: selection },
-        selection,
-      );
-      const provider = availableThreadModel(config, projectId, resolved);
+    const missing = catalogs.filter((catalog) => {
+      const provider = catalog.providerForPick(selection);
       return (
         !provider ||
-        (!id &&
+        (!selection.virtualModelId &&
           (provider.driver !== shown?.driver ||
             (provider.customModelsOnly === true) !== (shown?.customModelsOnly === true)))
       );

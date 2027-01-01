@@ -5,6 +5,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ProjectScopedServerSettingKey,
+  type ProjectWorkspaceConfig,
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
@@ -23,6 +24,7 @@ export interface ScopedMobileSettingsTarget {
   readonly environment: SettingsTarget;
   readonly projectId: ProjectId | null;
   readonly workspaceRoot?: string;
+  readonly workspaceConfig?: ProjectWorkspaceConfig;
   readonly settings: ServerSettings;
   readonly sources: ReturnType<typeof resolveProjectSettings>["sources"];
 }
@@ -64,6 +66,7 @@ export function resolveMobileSettingsTargets(
         readonly environmentId: EnvironmentId;
         readonly id: ProjectId;
         readonly workspaceRoot?: string;
+        readonly workspaceConfig?: ProjectWorkspaceConfig | undefined;
       }[]
     | null,
 ): readonly ScopedMobileSettingsTarget[] {
@@ -83,6 +86,7 @@ export function resolveMobileSettingsTargets(
         environment,
         projectId: member.id,
         ...(member.workspaceRoot ? { workspaceRoot: member.workspaceRoot } : {}),
+        ...(member.workspaceConfig ? { workspaceConfig: member.workspaceConfig } : {}),
         ...resolveProjectSettings(environment.serverConfig.settings, member.id),
       },
     ];
