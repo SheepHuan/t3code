@@ -202,6 +202,20 @@ it.live(
         (yield* verificationGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/t3"])).trim(),
       ).toBe(baseline.repoSnapshots[0]!.checkpointRef);
 
+      // Re-registering a previously cleaned ref name after recreating it must reclaim the recreated ref.
+      yield* verificationGit(cwd, [
+        "update-ref",
+        snapshot.checkpointRef,
+        snapshot.candidateCommitSha,
+      ]);
+      yield* service.registerRunCleanups(runId, [
+        { kind: "git_ref", targetPath: cwd, refName: snapshot.checkpointRef },
+      ]);
+      yield* service.reclaimPendingCleanups(runId);
+      expect(
+        (yield* verificationGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/t3"])).trim(),
+      ).toBe(baseline.repoSnapshots[0]!.checkpointRef);
+
       // Reclaiming log_dir succeeds even when <baseDir>/verification-logs does not exist yet.
       const baseDir = (yield* ServerConfig.ServerConfig).baseDir;
       const managedLogsDir = path.join(baseDir, "verification-logs");
