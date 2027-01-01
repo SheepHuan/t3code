@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -49,6 +50,7 @@ import { readBotStatus } from "../../../assistant/botStatus.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { SKILL_REQUIRES_NEW_TURN } from "../../../orchestration-v2/UserFacingErrors.ts";
 import {
   readOptionalUpdateBotSupervisionLists,
   watchBotLaunchedThreadInSettings,
@@ -98,6 +100,73 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
     .dispatch(command({ commandId: yield* newCommandId(), threadId: projection.thread.id }))
     .pipe(Effect.mapError(dispatchFailure));
   return { sequence: result.sequence };
+});
+
+const encodeApproval = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const promoteQueuedMessage = Effect.fn("mcp.promoteQueuedMessage")(function* (
+  threadId: ThreadId | undefined,
+  queuedRunId: RunId,
+  targetRunId: RunId,
+) {
+  const key = "restart-for-skill";
+  const reply = yield* McpClientInput.answered(key);
+  const { threads, projection } = yield* readThread(threadId, ["runs", "messages"], {
+    runIds: [queuedRunId, targetRunId],
+    messageRunIds: [queuedRunId],
+    messageRoles: ["user"],
+  });
+  const target = projection.runs.find((run) => run.id === targetRunId);
+  const queued = projection.runs.find((run) => run.id === queuedRunId);
+  const message = projection.messages.find((entry) => entry.id === queued?.userMessageId);
+  const attempt = target?.activeAttemptId;
+  const ids = { threadId: projection.thread.id, queuedRunId, targetRunId };
+  // A sessionless approval repeats the tool call. Never steer an edited message on that retry.
+  if (!reply) {
+    const result = yield* threads
+      .dispatch({
+        ...ids,
+        commandId: yield* newCommandId(),
+        type: "queued-message.promote-to-steer",
+      })
+      .pipe(Effect.mapError(dispatchFailure), Effect.result);
+    if (result._tag === "Success") return { sequence: result.success.sequence };
+    if (result.failure.message !== SKILL_REQUIRES_NEW_TURN) return yield* result.failure;
+  }
+  if (!attempt || !message || queued?.status !== "queued" || target.status !== "running")
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "The turn or queue changed. Check the queue and try again.",
+    });
+  const expectedMessageVersion = message.queuedEditVersion ?? 0;
+  const state = yield* encodeApproval([
+    key,
+    ids.threadId,
+    queuedRunId,
+    targetRunId,
+    attempt,
+    expectedMessageVersion,
+  ]).pipe(Effect.orDie);
+  const approved = reply
+    ? reply.answer === "accepted" && reply.state === state
+    : (yield* McpClientInput.askApproval({
+        key,
+        state,
+        message:
+          "Stop the current turn and run the first queued skill now? Cancel to keep it queued.",
+      })) === "accepted";
+  if (!approved)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "No current approval to stop this turn. Check the queue before trying again.",
+    });
+  return yield* dispatch(ids.threadId, (common) => ({
+    ...common,
+    type: "queued-message.restart-for-skill",
+    queuedRunId,
+    targetRunId,
+    restartForSkillAttemptId: attempt,
+    expectedMessageVersion,
+  }));
 });
 
 /**
@@ -671,31 +740,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               beforeRunId,
             }));
           }
-          case "restart_for_skill": {
-            const targetRunId = yield* required(input.targetRunId, "targetRunId");
-            const restartForSkillAttemptId = yield* required(
-              input.restartForSkillAttemptId,
-              "restartForSkillAttemptId",
-            );
-            const expectedMessageVersion = yield* required(input.messageVersion, "messageVersion");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-message.restart-for-skill",
-              queuedRunId: runId,
-              targetRunId,
-              restartForSkillAttemptId,
-              expectedMessageVersion,
-            }));
-          }
           case "promote_to_steer": {
             const { targetRunId } = input;
-            if (input.restartForSkillAttemptId !== undefined) {
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message:
-                  "List the queue and confirm the current skill before using restart_for_skill.",
-              });
-            }
             if (targetRunId === undefined) {
               const { threads, projection } = yield* readThread(input.threadId);
               const steered = yield* threads
@@ -712,12 +758,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   "The thread has no running turn that can take this message now, so it stays queued.",
               });
             }
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-message.promote-to-steer",
-              queuedRunId: runId,
-              targetRunId,
-            }));
+            return yield* promoteQueuedMessage(input.threadId, runId, targetRunId);
           }
           default:
             return yield* dispatch(input.threadId, (common) => ({
