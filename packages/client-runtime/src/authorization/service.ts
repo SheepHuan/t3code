@@ -1371,14 +1371,14 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         return yield* mapDpopSocketError(failure, via);
       }
       yield* assertSession(selected.identity);
-      // A gateway failure can make the endpoint stale while the credential still works over LAN.
-      if (isEndpointUnavailable(failure)) {
-        yield* markEndpointStale(selected.token);
-        ({ selected, socket, staleRelayDescriptor } = yield* refreshed);
-      } else if (
-        renewingSameAddress &&
-        selected === first &&
-        failure._tag === "EnvironmentAuthInvalidError"
+      if (isEndpointUnavailable(failure)) yield* markEndpointStale(selected.token);
+      // A tunnel can return an HTML error page with status 200. Rediscover the endpoint
+      // without rejecting a credential that may still work over LAN.
+      if (
+        !isTicketRefusal(failure) ||
+        (renewingSameAddress &&
+          selected === first &&
+          failure._tag === "EnvironmentAuthInvalidError")
       ) {
         ({ selected, socket, staleRelayDescriptor } = yield* refreshed);
       } else {
