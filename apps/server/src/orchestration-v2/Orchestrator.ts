@@ -2624,6 +2624,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .findThread(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
+  const hasClosedLimitRecoveryAncestor = Effect.fn("Orchestrator.hasClosedLimitRecoveryAncestor")(
+    function* (thread: OrchestrationV2AppThread) {
+      let owner = thread;
+      const visited = new Set<ThreadId>();
+      while (
+        owner.lineage.relationshipToParent === "subagent" &&
+        owner.lineage.parentThreadId !== null
+      ) {
+        if (visited.has(owner.id)) return true;
+        visited.add(owner.id);
+        const parent = yield* findThread(owner.lineage.parentThreadId);
+        if (
+          !parent ||
+          parent.archivedAt !== null ||
+          parent.deletedAt !== null ||
+          parent.settledOverride === "settled" ||
+          (parent.settledAt !== null && parent.settledOverride !== "active")
+        )
+          return true;
+        owner = parent;
+      }
+      return false;
+    },
+  );
+
   // Immutable run ancestry orders source/workspace locks; node ancestry must not reverse parent locks.
   const inheritsRunHistoryFrom = Effect.fn("Orchestrator.inheritsRunHistoryFrom")(function* (
     thread: OrchestrationV2AppThread,
@@ -9772,43 +9797,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         return;
       }
+      // An explicit choice overrides the environment default, not the owner's lifecycle.
+      let disabled = false;
       if (!explicitLimitResume(recovery)) {
         const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-        let owner = projection.thread;
-        let abandoned = !settings.autoResumeLimitedThreads || owner.lineage.workflowStep === true;
-        const visited = new Set<ThreadId>();
-        while (
-          !abandoned &&
-          owner.lineage.relationshipToParent === "subagent" &&
-          owner.lineage.parentThreadId !== null &&
-          !visited.has(owner.id)
-        ) {
-          visited.add(owner.id);
-          const parent = yield* findThread(owner.lineage.parentThreadId);
-          if (!parent) break;
-          owner = parent;
-          abandoned =
-            parent.settledOverride === "settled" ||
-            (parent.settledAt !== null && parent.settledOverride !== "active") ||
-            parent.archivedAt !== null ||
-            parent.deletedAt !== null;
-        }
-        if (abandoned) {
-          yield* emit(
-            events,
-            command,
-          )({
-            type: "thread.metadata-updated",
-            threadId: command.threadId,
-            occurredAt: now,
-            payload: {
-              ...projection.thread,
-              limitRecovery: { ...recovery, autoResume: false, snooze: false },
-              updatedAt: now,
-            },
-          });
-          return;
-        }
+        disabled =
+          !settings.autoResumeLimitedThreads || projection.thread.lineage.workflowStep === true;
+      }
+      if (disabled || (yield* hasClosedLimitRecoveryAncestor(projection.thread))) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            limitRecovery: { ...recovery, autoResume: false, snooze: false },
+            updatedAt: now,
+          },
+        });
+        return;
       }
     }
 
@@ -10673,7 +10683,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       limited &&
       limited.providerInstanceId === modelSelection.instanceId &&
       (projection.thread.settledOverride === "settled" ||
-        (yield* resumesAfterUsageLimit(command.threadId, limited.id).pipe(mapDispatchError(command))))
+        (yield* resumesAfterUsageLimit(projection.thread, limited.id).pipe(
+          mapDispatchError(command),
+        )))
         ? limited
         : undefined;
     const queueBehindRun =
@@ -19448,9 +19460,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   const resumesAfterUsageLimit = Effect.fn("Orchestrator.resumesAfterUsageLimit")(function* (
-    threadId: ThreadId,
+    thread: OrchestrationV2AppThread,
     limitedRunId: RunId,
   ) {
+    const threadId = thread.id;
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const now = yield* DateTime.now;
     const [candidate] = yield* projectionStore.getLimitRecoveryCandidates({
@@ -19460,7 +19473,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       snooze: settings.snoozeLimitedThreads,
       includePendingResumes: true,
     });
-    if (candidate?.latestRunId !== limitedRunId) return false;
+    if (candidate?.latestRunId !== limitedRunId || (yield* hasClosedLimitRecoveryAncestor(thread)))
+      return false;
     const { limitRecovery } = candidate;
     if (
       limitRecovery?.autoResume &&
@@ -19551,7 +19565,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : [],
         ),
       );
-      if (!queuedTasks.size || (yield* resumesAfterUsageLimit(threadId, latest.id)))
+      if (!queuedTasks.size || (yield* resumesAfterUsageLimit(records.thread, latest.id)))
         return { limitedRunIds, subagents };
       return {
         limitedRunIds,
@@ -20687,9 +20701,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
           if (latestRootProviderFailure(latest, turnItems)?.class === "usage_limit") {
             // Arming and settlement share this lock, including commits at the snapshot's timestamp.
-            if (
-              yield* resumesAfterUsageLimit(thread.id, latest.id).pipe(mapDispatchError(command))
-            ) {
+            if (yield* resumesAfterUsageLimit(thread, latest.id).pipe(mapDispatchError(command))) {
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
                 commandType: command.type,
@@ -21707,7 +21719,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.settle" ||
         command.type === "provider.switch" ||
         command.type === "thread.model-selection.set" ||
-        (command.type === "message.dispatch" && command.usageLimitContinuationOfRunId !== undefined)) &&
+        (command.type === "message.dispatch" &&
+          command.usageLimitContinuationOfRunId !== undefined)) &&
         committed.storedEvents.some(
           ({ event }) =>
             (event.type === "thread.metadata-updated" ||
