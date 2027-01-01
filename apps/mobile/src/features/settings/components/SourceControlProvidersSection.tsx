@@ -7,6 +7,7 @@ import {
   sourceControlClients,
   sourceControlHostTokenPatch,
   sourceControlHostSettingsFields,
+  sourceControlProviderReady,
   sourceControlProviderSummary,
   type SourceControlDefinition,
   type SourceControlHostCredentials,
@@ -89,7 +90,7 @@ export function providerStatus(
     return { ready: false, description: m(msg("Not signed in")) };
   }
   return {
-    ready: true,
+    ready: sourceControlProviderReady(item),
     description: [
       host,
       !credentials ? item.executable : null,
