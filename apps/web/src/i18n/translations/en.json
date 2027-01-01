@@ -15411,6 +15411,7 @@
   "c00775d498d71156": "Preview access is unavailable for this client.",
   "c014d27805c34e8e": ["assigned ", ["person"]],
   "c01765f188188dcf": "Failed to create pairing URL.",
+  "c0397fa1652367e5": "Storage may be full. Copy your text before you reload or close T3 Code.",
   "c041f453eaaa51e6": "Waiting on your decision above before continuing.",
   "c046472a4d7893f5": "change the update track on that machine",
   "c048b6296e3ff6f9": "waiting",
@@ -19060,6 +19061,7 @@
   "eaa3e59bdbab5a0c": "Mo",
   "eab3518a87ea573f": [["name"], " settings"],
   "eab3fd75efb1fbee": "Could not revoke bridge token",
+  "eab743bce3abce63": "Draft not saved",
   "eac65cde738ddd07": "Enable Workflows in Automations settings for this server to start using automated runs.",
   "eacca1311c486942": [["name"], " download"],
   "ead08e66b5cca9e2": [
